@@ -627,7 +627,13 @@ export default function App() {
   }, []);
 
   // Modals state
-  const [aboutModalOpen, setAboutModalOpen] = useState<boolean>(false);
+  const [aboutModalOpen, setAboutModalOpen] = useState<boolean>(() => {
+    try {
+      return !sessionStorage.getItem('angelica_about_modal_seen');
+    } catch {
+      return true;
+    }
+  });
   const [faqModalOpen, setFaqModalOpen] = useState<boolean>(false);
   const [manualBookingModalOpen, setManualBookingModalOpen] = useState<boolean>(false);
   const [blockModalOpen, setBlockModalOpen] = useState<boolean>(false);
@@ -1325,11 +1331,15 @@ export default function App() {
 
       {/* Global Modals */}
       <AboutModal
-        isOpen={aboutModalOpen}
-        onClose={() => setAboutModalOpen(false)}
+        isOpen={appMode === 'public' && aboutModalOpen}
+        onClose={() => {
+          try { sessionStorage.setItem('angelica_about_modal_seen', '1'); } catch {}
+          setAboutModalOpen(false);
+        }}
         onBookNow={() => {
-          const el = document.getElementById('wizard-agendamento');
-          el?.scrollIntoView({ behavior: 'smooth' });
+          try { sessionStorage.setItem('angelica_about_modal_seen', '1'); } catch {}
+          setAboutModalOpen(false);
+          setBookingModalOpen(true);
         }}
       />
 

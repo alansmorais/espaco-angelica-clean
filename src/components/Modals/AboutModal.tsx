@@ -1,11 +1,12 @@
 import React from 'react';
-import { BRAND_ASSETS } from '../../data/mockData';
 
 interface AboutModalProps {
   isOpen: boolean;
   onClose: () => void;
   onBookNow: () => void;
 }
+
+const ANGELICA_PHOTO = 'https://raw.githubusercontent.com/alansmorais/espaco-angelica-clean/refs/heads/main/src/IMG-20261123-WA0048.jpg';
 
 export const AboutModal: React.FC<AboutModalProps> = ({
   isOpen,
@@ -15,84 +16,72 @@ export const AboutModal: React.FC<AboutModalProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-[#49382E]/50 backdrop-blur-md flex items-center justify-center p-4">
-      <div className="bg-[#FFFFFF] p-6 sm:p-8 rounded-3xl max-w-2xl w-full border border-[#E8D9B5] shadow-2xl relative max-h-[90vh] overflow-y-auto">
+    <div className="fixed inset-0 z-[90] bg-[#49382E]/60 backdrop-blur-md flex items-center justify-center p-4">
+      <section
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="angelica-welcome-title"
+        className="relative w-full max-w-md max-h-[92vh] overflow-y-auto rounded-[2rem] border border-[#E8D9B5] bg-[#FFFEFC] px-6 py-8 sm:px-9 sm:py-9 text-center shadow-2xl"
+      >
         <button
           type="button"
           onClick={onClose}
-          aria-label="Fechar modal"
-          className="absolute top-4 right-4 w-11 h-11 min-w-[44px] min-h-[44px] rounded-full bg-[#F7EFEA] border border-[#E8D9B5] flex items-center justify-center text-[#786C63] hover:text-[#49382E] transition-colors cursor-pointer active:scale-95"
+          aria-label="Fechar apresentação"
+          className="absolute right-4 top-4 flex h-10 w-10 items-center justify-center rounded-full border border-[#E8D9B5] bg-[#F7EFEA] text-[#786C63] transition-colors hover:text-[#49382E]"
         >
           <span className="material-symbols-outlined text-[20px]">close</span>
         </button>
 
-        <div className="flex items-center gap-3 mb-6">
-          <div className="p-1.5 rounded-xl bg-[#0B0A0A] border border-[#E8D9B5] inline-flex shadow-xs">
-            <img
-              src={BRAND_ASSETS.logoGold}
-              alt="Logo Angelica do Carmo"
-              className="h-9 w-auto object-contain"
-            />
-          </div>
-          <div>
-            <h3 className="font-syne text-xl sm:text-2xl text-[#49382E] font-bold">
-              Angélica do Carmo
-            </h3>
-            <span className="font-jakarta text-xs text-[#D4AF37] uppercase tracking-wider font-bold">
-              Master Nail Artist &amp; Educadora
-            </span>
-          </div>
+        <div className="mx-auto mb-5 h-32 w-32 overflow-hidden rounded-full border-[3px] border-[#D4AF37] bg-[#F7EFEA] p-1 shadow-lg sm:h-36 sm:w-36">
+          <img
+            src={ANGELICA_PHOTO}
+            alt="Angélica do Carmo"
+            referrerPolicy="no-referrer"
+            className="h-full w-full rounded-full object-cover object-center"
+          />
         </div>
 
-        <div className="space-y-4 font-jakarta text-xs sm:text-sm text-[#786C63] leading-relaxed">
+        <p className="mb-2 font-jakarta text-[10px] font-bold uppercase tracking-[0.24em] text-[#B18B2D]">
+          Seja bem-vinda ao Espaço
+        </p>
+        <h2 id="angelica-welcome-title" className="font-syne text-2xl font-bold text-[#49382E] sm:text-3xl">
+          Angélica do Carmo
+        </h2>
+        <p className="mt-2 font-jakarta text-xs font-semibold uppercase tracking-[0.16em] text-[#A58B70]">
+          Manicure • Pedicure • Nail Designer
+        </p>
+
+        <div className="mx-auto mt-6 max-w-sm space-y-3 text-left font-jakarta text-sm leading-relaxed text-[#786C63]">
           <p>
-            Com mais de 8 anos de dedicação exclusiva à alta estética das mãos, Angélica do Carmo especializou-se na técnica europeia de curvatura C anatômica em fibra de vidro slim e na cutilagem combinada russa com brocas diamantadas.
+            Sou Angélica do Carmo, manicure e pedicure há mais de 12 anos e Nail Designer desde 2017, especialista em alongamentos de unhas na fibra com naturalidade.
           </p>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 py-2">
-            <div className="p-4 rounded-xl bg-[#FDFBF9] border border-[#E8D9B5]">
-              <span className="font-syne text-sm text-[#D4AF37] font-bold block mb-1">
-                Esterilização em Autoclave
-              </span>
-              <p className="text-xs text-[#786C63]">
-                Todos os instrumentais são embalados em papel grau cirúrgico e abertos estritamente na presença de cada cliente.
-              </p>
-            </div>
-            <div className="p-4 rounded-xl bg-[#FDFBF9] border border-[#E8D9B5]">
-              <span className="font-syne text-sm text-[#D4AF37] font-bold block mb-1">
-                Géis Livres de Tolueno &amp; DBP
-              </span>
-              <p className="text-xs text-[#786C63]">
-                Utilizamos exclusivamente matérias-primas dermatologicamente testadas (Vòlia e Cuccio) de alta biocompatibilidade.
-              </p>
-            </div>
-          </div>
-
           <p>
-            O espaço no Pontal da Cruz, em São Sebastião - SP, foi idealizado como uma verdadeira galeria intimista: apenas um atendimento por vez, climatização impecável, serviço de café gourmet e espumante cortesia.
+            Meu propósito é unir beleza, delicadeza e qualidade, proporcionando momentos especiais de cuidado, autoestima e bem-estar. Cada atendimento é pensado com carinho para valorizar sua beleza e tornar sua experiência única.
           </p>
         </div>
 
-        <div className="mt-8 pt-4 border-t border-[#E8D9B5] flex flex-col sm:flex-row items-center justify-end gap-3">
+        <p className="mt-5 font-syne text-sm font-semibold text-[#A88732]">
+          Angélica do Carmo. Felicidade é fazer as unhas. ✨
+        </p>
+
+        <div className="mt-7 space-y-3">
+          <button
+            type="button"
+            onClick={onBookNow}
+            className="flex min-h-12 w-full items-center justify-center gap-2 rounded-full border border-[#D4AF37] bg-[#D4AF37] px-6 py-3 font-jakarta text-sm font-bold text-[#3C2F00] shadow-md transition-all hover:bg-[#E5C158] active:scale-[0.98]"
+          >
+            <span className="material-symbols-outlined text-[19px]">calendar_month</span>
+            Agendar horário
+          </button>
           <button
             type="button"
             onClick={onClose}
-            className="w-full sm:w-auto px-5 py-2.5 rounded-full bg-[#F7EFEA] hover:bg-[#E8D3C7] text-[#49382E] font-jakarta text-xs font-semibold cursor-pointer border border-[#E8D9B5] transition-colors"
+            className="w-full py-2 font-jakarta text-xs font-medium text-[#9A8878] transition-colors hover:text-[#49382E]"
           >
-            Fechar
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              onClose();
-              onBookNow();
-            }}
-            className="w-full sm:w-auto px-6 py-2.5 rounded-full bg-[#D4AF37] text-[#3C2F00] font-jakarta text-xs font-bold hover:bg-[#E5C158] transition-all cursor-pointer shadow-md"
-          >
-            Agendar com a Angélica
+            Continuar conhecendo o Espaço
           </button>
         </div>
-      </div>
+      </section>
     </div>
   );
 };

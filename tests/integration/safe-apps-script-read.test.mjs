@@ -38,6 +38,17 @@ test('Google Apps Script live read: getServices returns official catalogue', asy
   const manutencao = data.services.find(s => s.id === 'manutencao-fibra-vidro');
   assert.ok(manutencao, 'manutencao-fibra-vidro must exist in official services catalog');
   assert.strictEqual(manutencao.price, 120);
+
+  assert.strictEqual(data.diagnostics?.spreadsheetId, '1dB23gq_EiQtCT-TQcdEK1yHV0lk5X0TkkIZKbnqTRs0');
+  assert.strictEqual(data.diagnostics?.depilationSheetFound, true);
+  assert.strictEqual(data.diagnostics?.depilationSheetName, 'Depilação');
+  assert.ok(data.diagnostics?.depilationServices >= 19, 'Expected at least 19 depilation services');
+
+  const virilha = data.services.find(s => s.id === 'depilacao-virilha-completa');
+  assert.ok(virilha, 'depilacao-virilha-completa must exist in official catalog');
+  assert.strictEqual(virilha.category, 'depilacao');
+  assert.strictEqual(virilha.price, 70);
+  assert.strictEqual(virilha.duration, '45min');
 });
 
 test('Google Apps Script live read: getPublicStudioAddress returns official studio address', async () => {

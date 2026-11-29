@@ -88,12 +88,90 @@ function cfsParseAdditionalIds_(value) {
   return null;
 }
 
+function cfsResolveOfficialCatalogSheets_(spreadsheet) {
+  if (typeof resolveOfficialServiceCatalogSheets_ === "function") {
+    return resolveOfficialServiceCatalogSheets_(spreadsheet);
+  }
+  if (!spreadsheet) {
+    return { ok: false, sheets: [], entries: [], candidates: [], errorCode: "SPREADSHEET_UNAVAILABLE", message: "Planilha oficial indisponível." };
+  }
+  function resolveSingle(expectedKey, fallbackNames, displayLabel) {
+    var matches = [];
+    var matchedSheets = [];
+    if (typeof spreadsheet.getSheets === "function") {
+      var all = spreadsheet.getSheets() || [];
+      for (var i = 0; i < all.length; i++) {
+        var s = all[i];
+        if (s && typeof s.getName === "function" && cfsNormalize_(s.getName()) === expectedKey) {
+          matches.push({ sheet: s, name: String(s.getName() || "") });
+          matchedSheets.push(s);
+        }
+      }
+    } else {
+      for (var f = 0; f < fallbackNames.length; f++) {
+        var found = spreadsheet.getSheetByName(fallbackNames[f]);
+        if (found && matchedSheets.indexOf(found) === -1) {
+          var foundName = typeof found.getName === "function" ? String(found.getName() || "") : fallbackNames[f];
+          matches.push({ sheet: found, name: foundName });
+          matchedSheets.push(found);
+        }
+      }
+    }
+    var names = matches.map(function(m) { return m.name; });
+    if (matches.length > 1) {
+      return {
+        ok: false,
+        sheet: null,
+        name: "",
+        candidates: names,
+        errorCode: "AMBIGUOUS_SHEETS",
+        message: "Múltiplas abas candidatas encontradas para " + displayLabel + ": " + names.join(", ") + "."
+      };
+    }
+    if (matches.length === 0) {
+      return { ok: false, sheet: null, name: "", candidates: [], errorCode: "SHEET_NOT_FOUND", message: "" };
+    }
+    return { ok: true, sheet: matches[0].sheet, name: matches[0].name, candidates: names, errorCode: "", message: "" };
+  }
+  var general = resolveSingle("servicos", ["Serviços", "Servicos"], "'Serviços' ou 'Servicos'");
+  if (general.errorCode === "AMBIGUOUS_SHEETS") return general;
+  var depilation = resolveSingle("depilacao", ["Depilação", "Depilacao"], "'Depilação' ou 'Depilacao'");
+  if (depilation.errorCode === "AMBIGUOUS_SHEETS") return depilation;
+  var sheets = [];
+  var entries = [];
+  if (general.ok && general.sheet) {
+    sheets.push(general.sheet);
+    entries.push({ sheet: general.sheet, name: general.name });
+  }
+  if (depilation.ok && depilation.sheet) {
+    sheets.push(depilation.sheet);
+    entries.push({ sheet: depilation.sheet, name: depilation.name });
+  }
+  return {
+    ok: sheets.length > 0,
+    sheets: sheets,
+    entries: entries,
+    general: general,
+    depilation: depilation,
+    candidates: entries.map(function(e) { return e.name; }),
+    errorCode: sheets.length > 0 ? "" : "SHEET_NOT_FOUND",
+    message: sheets.length > 0 ? "" : "Abas oficiais de serviços não encontradas."
+  };
+}
+
 function cfsReadCatalog_(spreadsheet) {
-  var names = ["Serviços", "Servicos", "Depilação", "Depilacao"];
+  var resolution = cfsResolveOfficialCatalogSheets_(spreadsheet);
+  if (resolution.errorCode === "AMBIGUOUS_SHEETS") {
+    throw new Error(resolution.message);
+  }
+  var entries = resolution.entries || (resolution.sheets || []).map(function(s) {
+    return { sheet: s, name: typeof s.getName === "function" ? String(s.getName() || "") : "" };
+  });
   var byId = {}, byTitle = {}, tabsRead = [];
-  names.forEach(function(name) {
-    var sheet = spreadsheet.getSheetByName(name);
+  entries.forEach(function(entry) {
+    var sheet = entry.sheet;
     if (!sheet || sheet.getLastRow() < 2) return;
+    var name = entry.name || (typeof sheet.getName === "function" ? String(sheet.getName() || "") : "");
     tabsRead.push(name);
     var values = sheet.getDataRange().getValues();
     for (var i = 1; i < values.length; i++) {
@@ -1135,9 +1213,14 @@ function auditCalendarFirstSyncConfig() {
         report.eventIdHeader = String(ag.getRange(1, CFS_EVENT_ID_COLUMN).getDisplayValue() || "").trim();
         report.originalStartHeader = String(ag.getRange(1, CFS_ORIGINAL_START_COLUMN).getDisplayValue() || "").trim();
       }
-      ["Serviços", "Servicos", "Depilação", "Depilacao"].forEach(function(name) {
-        if (ss.getSheetByName(name)) report.serviceTabs.push(name);
-      });
+      var catalogTabsRes = cfsResolveOfficialCatalogSheets_(ss);
+      if (catalogTabsRes.errorCode === "AMBIGUOUS_SHEETS") {
+        report.blockers.push(catalogTabsRes.message);
+      } else {
+        (catalogTabsRes.candidates || []).forEach(function(tabName) {
+          if (tabName) report.serviceTabs.push(tabName);
+        });
+      }
     } catch (e) {
       report.blockers.push("Planilha inacessível: " + String(e.message || e));
     }

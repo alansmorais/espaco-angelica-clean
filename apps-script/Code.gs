@@ -127,18 +127,196 @@ function ensureOptionalBookingHeaders(sheet) {
   }
 }
 
-function getServicesSheets() {
+/**
+ * Normalizes tab names and category keys for strict comparison:
+ * removes diacritics (NFC/NFD-safe), collapses and trims whitespace, and lowercases.
+ */
+function normalizeOfficialTabKey_(value) {
+  return String(value === null || value === undefined ? "" : value)
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+/**
+ * Centralized, strict official catalog tab resolver.
+ * Matches only exact normalized names ("depilacao" or "servicos").
+ * Never creates sheets automatically, never matches unrelated categories by approximation,
+ * and stops with an explicit AMBIGUOUS_SHEETS error if multiple candidate tabs exist.
+ */
+function resolveOfficialCatalogSheet_(ss, targetKey) {
+  if (!ss) {
+    return {
+      ok: false,
+      sheet: null,
+      candidates: [],
+      errorCode: "SPREADSHEET_UNAVAILABLE",
+      message: "Não foi possível abrir a planilha oficial de serviços."
+    };
+  }
+
+  var normalizedTarget = normalizeOfficialTabKey_(targetKey);
+  var expectedCanonical = normalizedTarget === "depilacao" ? "depilacao" : "servicos";
+  var displayLabel = expectedCanonical === "depilacao"
+    ? "'Depilação' ou 'Depilacao'"
+    : "'Serviços' ou 'Servicos'";
+
+  var matches = [];
+  var matchedNames = [];
+  if (typeof ss.getSheets === "function") {
+    var allSheets = ss.getSheets() || [];
+    for (var i = 0; i < allSheets.length; i++) {
+      var candidate = allSheets[i];
+      if (!candidate || typeof candidate.getName !== "function") continue;
+      if (normalizeOfficialTabKey_(candidate.getName()) === expectedCanonical) {
+        matches.push(candidate);
+        matchedNames.push(String(candidate.getName() || ""));
+      }
+    }
+  } else {
+    var fallbackNames = expectedCanonical === "depilacao"
+      ? ["Depilação", "Depilacao"]
+      : ["Serviços", "Servicos"];
+    for (var f = 0; f < fallbackNames.length; f++) {
+      var fallbackSheet = ss.getSheetByName(fallbackNames[f]);
+      if (fallbackSheet && matches.indexOf(fallbackSheet) === -1) {
+        matches.push(fallbackSheet);
+        matchedNames.push(typeof fallbackSheet.getName === "function" ? String(fallbackSheet.getName() || "") : fallbackNames[f]);
+      }
+    }
+  }
+
+  var candidateNames = matchedNames.slice();
+
+  if (matches.length === 0) {
+    return {
+      ok: false,
+      sheet: null,
+      candidates: [],
+      errorCode: "SHEET_NOT_FOUND",
+      message: expectedCanonical === "depilacao"
+        ? "Aba oficial 'Depilação' ou 'Depilacao' não encontrada na planilha."
+        : "Aba oficial de serviços gerais ('Serviços' ou 'Servicos') não encontrada na planilha."
+    };
+  }
+
+  if (matches.length > 1) {
+    var ambiguityMessage = "Múltiplas abas candidatas encontradas para " + displayLabel +
+      ": " + candidateNames.join(", ") +
+      ". Revise a planilha oficial para manter apenas uma aba.";
+    console.error("[OfficialSheetResolver] " + ambiguityMessage);
+    return {
+      ok: false,
+      sheet: null,
+      candidates: candidateNames,
+      errorCode: "AMBIGUOUS_SHEETS",
+      message: ambiguityMessage
+    };
+  }
+
+  return {
+    ok: true,
+    sheet: matches[0],
+    candidates: candidateNames,
+    errorCode: "",
+    message: ""
+  };
+}
+
+/**
+ * Resolves both official service catalogue tabs ("Serviços"/"Servicos" and "Depilação"/"Depilacao").
+ * Fails closed if multiple candidate sheets exist for either category.
+ */
+function resolveOfficialServiceCatalogSheets_(ss) {
+  if (!ss) {
+    return {
+      ok: false,
+      sheets: [],
+      general: null,
+      depilation: null,
+      candidates: [],
+      errorCode: "SPREADSHEET_UNAVAILABLE",
+      message: "Não foi possível abrir a planilha oficial de serviços."
+    };
+  }
+
+  var general = resolveOfficialCatalogSheet_(ss, "servicos");
+  if (general.errorCode === "AMBIGUOUS_SHEETS") {
+    return {
+      ok: false,
+      sheets: [],
+      general: general,
+      depilation: null,
+      candidates: general.candidates,
+      errorCode: "AMBIGUOUS_SHEETS",
+      message: general.message
+    };
+  }
+
+  var depilation = resolveOfficialCatalogSheet_(ss, "depilacao");
+  if (depilation.errorCode === "AMBIGUOUS_SHEETS") {
+    return {
+      ok: false,
+      sheets: [],
+      general: general,
+      depilation: depilation,
+      candidates: depilation.candidates,
+      errorCode: "AMBIGUOUS_SHEETS",
+      message: depilation.message
+    };
+  }
+
+  var sheets = [];
+  if (general.ok && general.sheet) sheets.push(general.sheet);
+  if (depilation.ok && depilation.sheet) sheets.push(depilation.sheet);
+
+  if (!sheets.length) {
+    return {
+      ok: false,
+      sheets: [],
+      general: general,
+      depilation: depilation,
+      candidates: [],
+      errorCode: "SHEET_NOT_FOUND",
+      message: "Nenhuma aba oficial de serviços encontrada. Verifique os nomes Serviços, Servicos, Depilação ou Depilacao."
+    };
+  }
+
+  return {
+    ok: true,
+    sheets: sheets,
+    general: general,
+    depilation: depilation,
+    candidates: sheets.map(function(sheet) { return String(sheet.getName() || ""); }),
+    errorCode: "",
+    message: ""
+  };
+}
+
+function resolveServicesSheetForCategory_(category, ssOverride) {
   try {
-    var ss = SpreadsheetApp.openById(TARGET_SPREADSHEET_ID);
-    if (!ss) return [];
-    // Read existing official tabs only. Do not create or seed a replacement catalogue.
-    var names = ["Serviços", "Servicos", "Depilação", "Depilacao"];
-    var sheets = [];
-    names.forEach(function(name) {
-      var sheet = ss.getSheetByName(name);
-      if (sheet && sheets.indexOf(sheet) === -1) sheets.push(sheet);
-    });
-    return sheets;
+    var ss = ssOverride || SpreadsheetApp.openById(TARGET_SPREADSHEET_ID);
+    var targetKey = normalizeOfficialTabKey_(category) === "depilacao" ? "depilacao" : "servicos";
+    return resolveOfficialCatalogSheet_(ss, targetKey);
+  } catch (e) {
+    console.error("[OfficialSheetResolver] Failed to open spreadsheet: " + e);
+    return {
+      ok: false,
+      sheet: null,
+      candidates: [],
+      errorCode: "SPREADSHEET_UNAVAILABLE",
+      message: "Não foi possível abrir a planilha oficial de serviços."
+    };
+  }
+}
+
+function getServicesSheets(ssOverride) {
+  try {
+    var ss = ssOverride || SpreadsheetApp.openById(TARGET_SPREADSHEET_ID);
+    var resolved = resolveOfficialServiceCatalogSheets_(ss);
+    return resolved.ok ? resolved.sheets : [];
   } catch (e) {
     return [];
   }
@@ -147,16 +325,8 @@ function getServicesSheets() {
 // Resolve the official sheet by service category so depilation services and their photos
 // are persisted back to the same catalogue tab from which they are loaded.
 function getServicesSheetForCategory(category) {
-  var sheets = getServicesSheets();
-  var normalized = String(category || "").normalize("NFD").replace(/[\\u0300-\\u036f]/g, "").toLowerCase();
-  var isDepilation = normalized === "depilacao";
-  for (var i = 0; i < sheets.length; i++) {
-    var sheetName = String(sheets[i].getName() || "").normalize("NFD").replace(/[\\u0300-\\u036f]/g, "").toLowerCase();
-    var sheetIsDepilation = sheetName === "depilacao";
-    if (sheetIsDepilation === isDepilation) return sheets[i];
-  }
-  // Do not write a depilation service into the general services sheet (or vice versa).
-  return null;
+  var resolved = resolveServicesSheetForCategory_(category);
+  return resolved.ok ? resolved.sheet : null;
 }
 
 // Legacy write paths continue targeting the main services tab only.
@@ -411,24 +581,21 @@ function getOfficialServicesCatalogueResponse() {
   try {
     var ss = SpreadsheetApp.openById(TARGET_SPREADSHEET_ID);
     if (!ss) {
-      return { status: "error", message: "Não foi possível abrir a planilha oficial de serviços.", apiVersion: SERVICE_CATALOG_API_VERSION };
+      return { status: "error", code: "SPREADSHEET_UNAVAILABLE", message: "Não foi possível abrir a planilha oficial de serviços.", apiVersion: SERVICE_CATALOG_API_VERSION };
     }
 
-    var expectedNames = ["Serviços", "Servicos", "Depilação", "Depilacao"];
-    var serviceSheets = [];
-    expectedNames.forEach(function(name) {
-      var sheet = ss.getSheetByName(name);
-      if (sheet && serviceSheets.indexOf(sheet) === -1) serviceSheets.push(sheet);
-    });
-
-    if (!serviceSheets.length) {
+    var catalogSheetsResolution = resolveOfficialServiceCatalogSheets_(ss);
+    if (!catalogSheetsResolution.ok) {
       return {
         status: "error",
-        message: "Nenhuma aba oficial de serviços encontrada. Verifique os nomes Serviços, Servicos, Depilação ou Depilacao.",
+        code: catalogSheetsResolution.errorCode,
+        candidates: catalogSheetsResolution.candidates,
+        message: catalogSheetsResolution.message,
         apiVersion: SERVICE_CATALOG_API_VERSION,
         total: 0
       };
     }
+    var serviceSheets = catalogSheetsResolution.sheets;
 
     var servicesList = [];
     var sheetServicesById = {};
@@ -436,7 +603,7 @@ function getOfficialServicesCatalogueResponse() {
     var skippedRows = 0;
     serviceSheets.forEach(function(servSheet) {
       var sRows = servSheet.getDataRange().getValues();
-      var isDepilationSheet = /^depila[cç][aã]o$/i.test(String(servSheet.getName() || "").trim());
+      var isDepilationSheet = normalizeOfficialTabKey_(servSheet.getName()) === "depilacao";
       for (var s = 1; s < sRows.length; s++) {
         var sRow = sRows[s];
         var sId = String(sRow[0] || "").trim();
@@ -511,13 +678,18 @@ function getOfficialServicesCatalogueResponse() {
       addonsTotal: officialAddons.length,
       apiVersion: SERVICE_CATALOG_API_VERSION,
       diagnostics: {
+        spreadsheetId: TARGET_SPREADSHEET_ID,
         sheetsRead: serviceSheets.map(function(sheet) { return sheet.getName(); }),
+        depilationSheetFound: Boolean(catalogSheetsResolution.depilation && catalogSheetsResolution.depilation.ok),
+        depilationSheetName: (catalogSheetsResolution.depilation && catalogSheetsResolution.depilation.ok && catalogSheetsResolution.depilation.sheet)
+          ? catalogSheetsResolution.depilation.sheet.getName()
+          : null,
         rowsSkipped: skippedRows,
         depilationServices: servicesList.filter(function(service) {
-          return String(service.category || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase() === "depilacao";
+          return normalizeOfficialTabKey_(service.category) === "depilacao";
         }).length,
         depilationImages: servicesList.filter(function(service) {
-          return String(service.category || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase() === "depilacao" && !!String(service.imageUrl || "").trim();
+          return normalizeOfficialTabKey_(service.category) === "depilacao" && !!String(service.imageUrl || "").trim();
         }).length
       }
     };
@@ -2097,12 +2269,16 @@ function doPost(e) {
       }
 
       try {
-        var saveServSheet = getServicesSheetForCategory(data.category);
-        if (!saveServSheet) {
-          return responseJSON({ status: "error", message: String(data.category || "").toLowerCase() === "depilacao"
-            ? "Aba oficial 'Depilação' ou 'Depilacao' não encontrada na planilha."
-            : "Aba oficial de serviços gerais ('Serviços' ou 'Servicos') não encontrada na planilha." });
+        var saveSheetResolution = resolveServicesSheetForCategory_(data.category);
+        if (!saveSheetResolution.ok || !saveSheetResolution.sheet) {
+          return responseJSON({
+            status: "error",
+            code: saveSheetResolution.errorCode,
+            candidates: saveSheetResolution.candidates,
+            message: saveSheetResolution.message
+          });
         }
+        var saveServSheet = saveSheetResolution.sheet;
 
         var existingRows = saveServSheet.getDataRange().getValues();
         var foundServRow = -1;
@@ -2165,17 +2341,40 @@ function doPost(e) {
       }
 
       try {
-        var delServSheet = getServicesSheet();
-        if (!delServSheet) {
-          return responseJSON({ status: "error", message: "Aba 'Serviços' (ou 'Servicos') não encontrada na planilha oficial." });
+        var targetDeleteSheets = [];
+        if (data.category !== undefined && String(data.category || "").trim()) {
+          var deleteCatRes = resolveServicesSheetForCategory_(data.category);
+          if (!deleteCatRes.ok || !deleteCatRes.sheet) {
+            return responseJSON({
+              status: "error",
+              code: deleteCatRes.errorCode,
+              candidates: deleteCatRes.candidates,
+              message: deleteCatRes.message
+            });
+          }
+          targetDeleteSheets = [deleteCatRes.sheet];
+        } else {
+          var deleteAllRes = resolveOfficialServiceCatalogSheets_(SpreadsheetApp.openById(TARGET_SPREADSHEET_ID));
+          if (!deleteAllRes.ok) {
+            return responseJSON({
+              status: "error",
+              code: deleteAllRes.errorCode,
+              candidates: deleteAllRes.candidates,
+              message: deleteAllRes.message
+            });
+          }
+          targetDeleteSheets = deleteAllRes.sheets;
         }
 
-        var allServRows = delServSheet.getDataRange().getValues();
         var deletedServCount = 0;
-        for (var ds = allServRows.length - 1; ds >= 1; ds--) {
-          if (String(allServRows[ds][0] || '').trim().toLowerCase() === sIdToDelete.toLowerCase()) {
-            delServSheet.deleteRow(ds + 1);
-            deletedServCount++;
+        for (var delSheetIdx = 0; delSheetIdx < targetDeleteSheets.length; delSheetIdx++) {
+          var delServSheet = targetDeleteSheets[delSheetIdx];
+          var allServRows = delServSheet.getDataRange().getValues();
+          for (var ds = allServRows.length - 1; ds >= 1; ds--) {
+            if (String(allServRows[ds][0] || '').trim().toLowerCase() === sIdToDelete.toLowerCase()) {
+              delServSheet.deleteRow(ds + 1);
+              deletedServCount++;
+            }
           }
         }
 
@@ -2403,12 +2602,18 @@ function doPost(e) {
         });
       }
 
-      // 7. Validação financeira baseada exclusivamente na aba oficial 'Serviços'.
-// Não aceitar preços ou títulos enviados pelo navegador como fonte de verdade.
-      var serviceSheetsForBooking = getServicesSheets();
-      if (!serviceSheetsForBooking.length) {
-        return responseJSON({ status: "error", message: "Nenhuma aba oficial de serviços encontrada. Nenhum agendamento foi gravado." });
+      // 7. Validação financeira baseada exclusivamente nas abas oficiais de catálogo.
+      // Não aceitar preços ou títulos enviados pelo navegador como fonte de verdade.
+      var bookingSheetsResolution = resolveOfficialServiceCatalogSheets_(SpreadsheetApp.openById(TARGET_SPREADSHEET_ID));
+      if (!bookingSheetsResolution.ok) {
+        return responseJSON({
+          status: "error",
+          code: bookingSheetsResolution.errorCode,
+          candidates: bookingSheetsResolution.candidates,
+          message: bookingSheetsResolution.message + " Nenhum agendamento foi gravado."
+        });
       }
+      var serviceSheetsForBooking = bookingSheetsResolution.sheets;
 
       var hasAnyServiceRows = serviceSheetsForBooking.some(function(sheet) {
         return sheet.getLastRow() > 1;
@@ -2421,7 +2626,7 @@ function doPost(e) {
       // used by the public catalogue. The browser never supplies authoritative prices.
       var cachedServiceSheetRows = serviceSheetsForBooking.map(function(sheet) {
         return {
-          isDepilation: /^depila[cç][aã]o$/i.test(String(sheet.getName() || "").trim()),
+          isDepilation: normalizeOfficialTabKey_(sheet.getName()) === "depilacao",
           rows: sheet.getDataRange().getValues()
         };
       });

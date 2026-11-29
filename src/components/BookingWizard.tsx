@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { Service, Appointment, TimeSlotConfig, BlacklistEntry, StudioAddressConfig, PaymentConfig, RecurrenceConfig, DayScheduleConfig } from '../types';
+import { Service, FinishingAddon, Appointment, TimeSlotConfig, BlacklistEntry, StudioAddressConfig, PaymentConfig, RecurrenceConfig, DayScheduleConfig } from '../types';
 import {
   buildOfficialWhatsAppUrl,
   calculateDeposit40,
@@ -16,6 +16,7 @@ import {
 } from '../services/durationService';
 import { triggerNewPreBookingEmailNotification, lookupPublicClientByPhone, fetchPublicAvailability } from '../services/emailNotificationService';
 import { isServiceInCategory } from '../services/catalogService';
+import { getEligibleFinishingAddons, normalizeAdditionalServiceIds } from '../services/addonService';
 
 interface BookingWizardProps {
   selectedService: Service;
@@ -26,6 +27,7 @@ interface BookingWizardProps {
   studioAddress?: StudioAddressConfig;
   paymentConfig?: PaymentConfig;
   services?: Service[];
+  addons?: FinishingAddon[];
   onSelectService?: (service: Service) => void;
   appointments?: Appointment[];
   blockedDates?: string[];
@@ -41,6 +43,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
   studioAddress = { street: '', number: '', neighborhood: '', city: '', state: '', fullAddress: '', mapsUrl: '', wazeUrl: '' },
   paymentConfig = { pixKey: '', pixBeneficiary: '', depositAmount: 40 },
   services = [],
+  addons = [],
   onSelectService,
   appointments = [],
   blockedDates = [],
@@ -219,51 +222,23 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
     if (bookingStep === 1 && supportsAddons) setShowAdditionalServices(true);
   }, [bookingStep, supportsAddons]);
 
-  // Add-ons are a code-defined price catalog supplied by Angélica.
-  // They do not need to exist in the Google Sheets service catalog.
-  const addonRules = selectedIsExtension
-    ? [
-        { id: 'addon-gel', label: 'Esmaltação em Gel', price: 25 },
-        { id: 'addon-gel-decoracao', label: 'Esmaltação em Gel + decoração simples (ex.: francesinha)', price: 30 },
-        { id: 'addon-tradicional', label: 'Esmaltação tradicional (esmalte comum)', price: 15 },
-        { id: 'addon-baby-boomer', label: 'Baby boomer', price: 30 },
-        { id: 'addon-encapsulada', label: 'Encapsulada', price: 30 },
-        { id: 'addon-cromado', label: 'Cromado', price: 30 },
-        { id: 'addon-espelhado', label: 'Espelhado', price: 30 },
-        { id: 'addon-olho-gato', label: 'Olho de gato', price: 30 },
-        { id: 'addon-degrade', label: 'Degradê', price: 30 },
-        { id: 'addon-marmorizado', label: 'Marmorizado', price: 30 },
-        { id: 'addon-holografico', label: 'Holográfico', price: 30 },
-        { id: 'addon-reversa-3d', label: 'Reversa 3D (R$ 40 por unidade)', price: 40 }
-      ]
-    : [
-        { id: 'addon-gel', label: 'Esmaltação em Gel', price: 25 },
-        { id: 'addon-gel-decoracao', label: 'Esmaltação em Gel + decoração simples (ex.: francesinha)', price: 30 },
-        { id: 'addon-tradicional', label: 'Esmaltação tradicional (esmalte comum)', price: 15 },
-        { id: 'addon-encapsulada', label: 'Encapsulada', price: 30 },
-        { id: 'addon-cromado', label: 'Cromado', price: 30 },
-        { id: 'addon-espelhado', label: 'Espelhado', price: 30 },
-        { id: 'addon-olho-gato', label: 'Olho de gato', price: 30 },
-        { id: 'addon-degrade', label: 'Degradê', price: 30 },
-        { id: 'addon-marmorizado', label: 'Marmorizado', price: 30 },
-        { id: 'addon-holografico', label: 'Holográfico', price: 30 }
-      ];
-  const eligibleAdditionalServices = addonRules.map(rule => ({
-    id: rule.id,
-    title: rule.label,
-    category: 'nailart' as const,
-    price: rule.price,
-    priceFormatted: `R$ ${formatBRL(rule.price)}`,
-    // These are price-only finishing options; appointment duration remains
-    // the official duration of the main procedure, without invented minutes.
-    duration: selectedService.duration,
-    specs: [],
-    description: '',
-    note: '',
-    imageUrl: '',
-    active: true
-  }));
+  // Official finishing add-ons come exclusively from the server catalogue (`getServices.addons`).
+  // Prices, canonical IDs, and active status are never duplicated in the frontend.
+  // Finishing add-ons are price-only options and never alter the main service's official duration.
+  const eligibleAdditionalServices = getEligibleFinishingAddons(selectedService, addons);
+  useEffect(() => {
+    const eligibleIds = new Set(eligibleAdditionalServices.map(addon => addon.id));
+    setAdditionalServiceIds(current => {
+      const normalized = normalizeAdditionalServiceIds(current, selectedService.id, addons)
+        .filter(id => eligibleIds.has(id));
+      if (normalized.length === current.length && normalized.every((id, index) => id === current[index])) {
+        return current;
+      }
+      return normalized;
+    });
+  }, [selectedService.id, addons]);
   const additionalServices = eligibleAdditionalServices.filter(service => additionalServiceIds.includes(service.id));
+  const canonicalAdditionalServiceIds = additionalServices.map(service => service.id);
   const procedureDuration = calculateProcedureDuration(selectedService);
   const combinedDurationMinutes = procedureDuration.totalMinutes || 0;
   const isDurationValid = procedureDuration.isValid && combinedDurationMinutes > 0;
@@ -549,7 +524,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
       nailCondition,
       notes: clientNotes || undefined,
       serviceId: selectedService.id,
-      additionalServiceIds,
+      additionalServiceIds: canonicalAdditionalServiceIds,
       customRequest: customRequest.trim() || undefined,
       appointmentLocation,
       homeAddress: appointmentLocation === 'home' ? homeAddress.trim() : undefined,
@@ -968,9 +943,11 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                       {showAdditionalServices && (
                         <div className="absolute left-0 right-0 top-full z-30 mt-2 max-h-72 overflow-y-auto rounded-xl border border-[#E8D9B5] bg-white p-3 shadow-xl">
                           <p className="mb-2 text-xs text-[#786C63]">Marque todas as opções desejadas:</p>
-                          {eligibleAdditionalServices.map(service => (
+                          {eligibleAdditionalServices.length === 0 ? (
+                            <p className="py-3 text-center text-xs text-[#786C63]">Nenhum adicional ativo disponível no catálogo oficial para este procedimento.</p>
+                          ) : eligibleAdditionalServices.map(service => (
                             <label key={service.id} className="flex cursor-pointer items-start gap-3 border-b border-[#E8D9B5] py-3 text-xs last:border-0">
-                              <input type="checkbox" checked={additionalServiceIds.includes(service.id)} onChange={event => setAdditionalServiceIds(current => event.target.checked ? Array.from(new Set([...current, service.id])) : current.filter(id => id !== service.id))} className="mt-0.5 h-4 w-4 accent-[#D4AF37]" />
+                              <input type="checkbox" checked={additionalServiceIds.includes(service.id)} onChange={event => setAdditionalServiceIds(current => event.target.checked ? normalizeAdditionalServiceIds([...current, service.id], selectedService.id, addons) : current.filter(id => id !== service.id))} className="mt-0.5 h-4 w-4 accent-[#D4AF37]" />
                               <span className="min-w-0 flex-1 font-semibold text-[#49382E]">{service.title}</span>
                               <strong className="whitespace-nowrap text-[#49382E]">{service.priceFormatted}</strong>
                             </label>

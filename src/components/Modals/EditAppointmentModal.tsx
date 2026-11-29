@@ -1,9 +1,13 @@
 import React, { useState, useEffect } from 'react';
-import { Appointment, Service, SlotStatus } from '../../types';
+import { Appointment, Service, FinishingAddon, SlotStatus } from '../../types';
 import {
   calculateProcedureDuration,
   OFFICIAL_DURATION_MISSING_ERROR
 } from '../../services/durationService';
+import {
+  getEligibleFinishingAddons,
+  normalizeAdditionalServiceIds
+} from '../../services/addonService';
 
 interface EditAppointmentModalProps {
   isOpen: boolean;
@@ -11,6 +15,7 @@ interface EditAppointmentModalProps {
   onClose: () => void;
   onSave: (updated: Appointment) => Promise<void>;
   services?: Service[];
+  addons?: FinishingAddon[];
 }
 
 export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
@@ -18,7 +23,8 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
   appointment,
   onClose,
   onSave,
-  services = []
+  services = [],
+  addons = []
 }) => {
   const [clientName, setClientName] = useState('');
   const [clientPhone, setClientPhone] = useState('');
@@ -56,7 +62,9 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
         setServiceTitle(initialTitle);
       }
 
-      setAdditionalServiceIds(appointment.additionalServiceIds || []);
+      setAdditionalServiceIds(
+        normalizeAdditionalServiceIds(appointment.additionalServiceIds || [], matchedInitial?.id || appointment.serviceId, addons)
+      );
       setCustomRequest(appointment.customRequest || '');
       setAppointmentLocation(appointment.appointmentLocation || 'salon');
       setHomeAddress(appointment.homeAddress || '');
@@ -113,16 +121,28 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
       services.find(s => s.title.trim().toLowerCase() === serviceTitle.trim().toLowerCase());
 
     const chosenTitle = matchedService ? matchedService.title : serviceTitle.trim();
-    const additionalServices = services.filter(service => additionalServiceIds.includes(service.id) && service.id !== matchedService?.id);
-    const combinedPrice = matchedService ? matchedService.price + additionalServices.reduce((sum, service) => sum + service.price, 0) : undefined;
-    const procedureDuration = matchedService ? calculateProcedureDuration(matchedService, additionalServices) : null;
+    const normalizedAdditionalIds = normalizeAdditionalServiceIds(additionalServiceIds, matchedService?.id, addons);
+    const eligibleFinishingAddons = getEligibleFinishingAddons(matchedService, addons);
+    const selectedFinishingAddons = eligibleFinishingAddons.filter(addon => normalizedAdditionalIds.includes(addon.id));
+    const additionalCatalogServices = services.filter(service => normalizedAdditionalIds.includes(service.id) && service.id !== matchedService?.id);
+    const combinedPrice = matchedService
+      ? matchedService.price +
+        selectedFinishingAddons.reduce((sum, addon) => sum + addon.price, 0) +
+        additionalCatalogServices.reduce((sum, service) => sum + service.price, 0)
+      : undefined;
+    // Price-only finishing add-ons never alter the main procedure's official duration.
+    const procedureDuration = matchedService ? calculateProcedureDuration(matchedService, additionalCatalogServices) : null;
     if (matchedService && (!procedureDuration || !procedureDuration.isValid)) {
       setSubmitError(procedureDuration?.error || OFFICIAL_DURATION_MISSING_ERROR);
       setIsSubmitting(false);
       return;
     }
 
-    const fullTitle = [chosenTitle, ...additionalServices.map(service => service.title)].filter(Boolean).join(' + ');
+    const fullTitle = [
+      chosenTitle,
+      ...selectedFinishingAddons.map(addon => addon.title),
+      ...additionalCatalogServices.map(service => service.title)
+    ].filter(Boolean).join(' + ');
 
     const updatedApt: Appointment = {
       ...appointment,
@@ -135,7 +155,7 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
         servicePrice: combinedPrice === undefined ? matchedService.priceFormatted : `R$ ${combinedPrice.toFixed(2).replace('.', ',')}`,
         serviceDuration: procedureDuration?.formatted || matchedService.duration
       }),
-      additionalServiceIds,
+      additionalServiceIds: normalizedAdditionalIds,
       customRequest: customRequest.trim() || undefined,
       appointmentLocation,
       homeAddress: appointmentLocation === 'home' ? homeAddress.trim() : undefined,
@@ -337,13 +357,28 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
 
           <div className="rounded-xl border border-[#E8D9B5] p-3 space-y-3">
             <label className="block text-[#49382E] font-bold mb-1">Serviços adicionais</label>
-            {services.filter(service => service.active !== false && service.id !== selectedServiceId).map(service => (
-              <label key={service.id} className="flex items-center gap-2">
-                <input type="checkbox" checked={additionalServiceIds.includes(service.id)}
-                  onChange={e => setAdditionalServiceIds(current => e.target.checked ? [...current, service.id] : current.filter(id => id !== service.id))} />
-                <span className="flex-1">{service.title}</span><span>{service.priceFormatted}</span>
-              </label>
-            ))}
+            {(() => {
+              const currentMain = services.find(s => s.id === selectedServiceId);
+              const currentFinishingAddons = getEligibleFinishingAddons(currentMain, addons);
+              return (
+                <>
+                  {currentFinishingAddons.map(addon => (
+                    <label key={addon.id} className="flex items-center gap-2">
+                      <input type="checkbox" checked={additionalServiceIds.includes(addon.id)}
+                        onChange={e => setAdditionalServiceIds(current => e.target.checked ? normalizeAdditionalServiceIds([...current, addon.id], selectedServiceId, addons) : current.filter(id => id !== addon.id))} />
+                      <span className="flex-1">{addon.title}</span><span>{addon.priceFormatted}</span>
+                    </label>
+                  ))}
+                  {services.filter(service => service.active !== false && service.id !== selectedServiceId).map(service => (
+                    <label key={service.id} className="flex items-center gap-2">
+                      <input type="checkbox" checked={additionalServiceIds.includes(service.id)}
+                        onChange={e => setAdditionalServiceIds(current => e.target.checked ? normalizeAdditionalServiceIds([...current, service.id], selectedServiceId, addons) : current.filter(id => id !== service.id))} />
+                      <span className="flex-1">{service.title}</span><span>{service.priceFormatted}</span>
+                    </label>
+                  ))}
+                </>
+              );
+            })()}
             <label className="block text-[#49382E] font-bold">Pedido personalizado (preço sujeito à confirmação)
               <textarea value={customRequest} onChange={e => setCustomRequest(e.target.value)} rows={2}
                 className="mt-1 w-full px-3 py-2 rounded-xl bg-white border border-[#E8D9B5]" />

@@ -7,6 +7,7 @@ import React, { useState, useEffect } from 'react';
 
 import {
   Service,
+  FinishingAddon,
   Appointment,
   ClientProfile,
   TimeSlotConfig,
@@ -26,7 +27,7 @@ import {
   fetchPublicAvailability,
   submitBlockSchedule,
   fetchRemoteBlockedDates,
-  fetchRemoteServices,
+  fetchRemoteCatalog,
   saveRemoteService,
   deleteRemoteService,
   createAdminSession,
@@ -192,6 +193,7 @@ export default function App() {
 
   // 1 & 2: Services State (Shared between Public Catalog & Admin Price/Photo Manager)
   const [services, setServices] = useState<Service[]>([]);
+  const [finishingAddons, setFinishingAddons] = useState<FinishingAddon[]>([]);
   const [serviceCatalogError, setServiceCatalogError] = useState<string | null>(null);
   const [serviceCatalogLoaded, setServiceCatalogLoaded] = useState(false);
 
@@ -543,17 +545,19 @@ export default function App() {
     let isMounted = true;
     const syncServices = async () => {
       try {
-        const remoteServices = await fetchRemoteServices();
+        const remoteCatalog = await fetchRemoteCatalog();
         if (!isMounted) return;
-        setServices(remoteServices);
+        setServices(remoteCatalog.services);
+        setFinishingAddons(remoteCatalog.addons);
         setServiceCatalogError(null);
         setServiceCatalogLoaded(true);
-        if (remoteServices.length > 0) {
-          setSelectedService(current => remoteServices.find(service => service.id === current?.id) || remoteServices[0]);
+        if (remoteCatalog.services.length > 0) {
+          setSelectedService(current => remoteCatalog.services.find(service => service.id === current?.id) || remoteCatalog.services[0]);
         }
       } catch (error) {
         if (isMounted) {
           setServices([]);
+          setFinishingAddons([]);
           setServiceCatalogError(error instanceof Error ? error.message : 'Não foi possível carregar o catálogo oficial.');
           setServiceCatalogLoaded(true);
         }
@@ -958,6 +962,7 @@ export default function App() {
                 studioAddress={studioAddress}
                 paymentConfig={paymentConfig}
                 services={activeServices}
+                addons={finishingAddons}
                 onSelectService={handleSelectService}
                 appointments={publicAvailability}
                 blockedDates={publicBlockedDates}
@@ -1257,6 +1262,7 @@ export default function App() {
                   appointments={appointments}
                   timeSlots={timeSlots}
                   services={services}
+                  addons={finishingAddons}
                   onUpdateAppointment={handleUpdateAppointment}
                   onDeleteAppointment={handleDeleteAppointment}
                   onSyncCalendar={() => void refreshRemoteAppointments(true)}
@@ -1341,6 +1347,7 @@ export default function App() {
         onClose={() => setManualBookingModalOpen(false)}
         onSaveAppointment={handleManualBookingSave}
         services={services}
+        addons={finishingAddons}
         blacklist={blacklist}
         adminSessionToken={adminSessionToken}
         paymentConfig={paymentConfig}

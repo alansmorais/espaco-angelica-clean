@@ -167,7 +167,245 @@ function getServicesSheet() {
 
 // Public, read-only service catalogue shared by GET and POST.
 // Keep this action unauthenticated; admin/write actions remain protected.
-var SERVICE_CATALOG_API_VERSION = "2026-10-25-depilacao-fix-1";
+var SERVICE_CATALOG_API_VERSION = "2026-11-29-canonical-addons-1";
+
+// Authoritative server-side catalog for price-only finishing add-ons.
+// Single source of truth: prices, titles, active state, group eligibility, and legacy aliases
+// are defined and validated strictly on the server and exposed via getServices (`addons`).
+// Finishing add-ons never add extra minutes to the main procedure's official Column F duration.
+var OFFICIAL_FINISHING_ADDONS = [
+  {
+    id: "adicional-esmaltacao-em-gel",
+    title: "Esmaltação em Gel",
+    price: 25,
+    priceFormatted: "R$ 25,00",
+    durationMinutes: 0,
+    active: true,
+    eligibleGroups: ["alongamento", "gel"],
+    legacyIds: ["addon-gel"]
+  },
+  {
+    id: "adicional-esmaltacao-em-gel-decoracao",
+    title: "Esmaltação em Gel + decoração simples (ex.: francesinha)",
+    price: 30,
+    priceFormatted: "R$ 30,00",
+    durationMinutes: 0,
+    active: true,
+    eligibleGroups: ["alongamento", "gel"],
+    legacyIds: ["addon-gel-decoracao"]
+  },
+  {
+    id: "adicional-esmaltacao-tradicional",
+    title: "Esmaltação tradicional (esmalte comum)",
+    price: 15,
+    priceFormatted: "R$ 15,00",
+    durationMinutes: 0,
+    active: true,
+    eligibleGroups: ["alongamento", "gel"],
+    legacyIds: ["addon-tradicional"]
+  },
+  {
+    id: "adicional-baby-boomer",
+    title: "Baby boomer",
+    price: 30,
+    priceFormatted: "R$ 30,00",
+    durationMinutes: 0,
+    active: true,
+    eligibleGroups: ["alongamento"],
+    legacyIds: ["addon-baby-boomer"]
+  },
+  {
+    id: "adicional-encapsulada",
+    title: "Encapsulada",
+    price: 30,
+    priceFormatted: "R$ 30,00",
+    durationMinutes: 0,
+    active: true,
+    eligibleGroups: ["alongamento", "gel"],
+    legacyIds: ["addon-encapsulada"]
+  },
+  {
+    id: "adicional-cromado",
+    title: "Cromado",
+    price: 30,
+    priceFormatted: "R$ 30,00",
+    durationMinutes: 0,
+    active: true,
+    eligibleGroups: ["alongamento", "gel"],
+    legacyIds: ["addon-cromado"]
+  },
+  {
+    id: "adicional-espelhado",
+    title: "Espelhado",
+    price: 30,
+    priceFormatted: "R$ 30,00",
+    durationMinutes: 0,
+    active: true,
+    eligibleGroups: ["alongamento", "gel"],
+    legacyIds: ["addon-espelhado"]
+  },
+  {
+    id: "adicional-olho-de-gato",
+    title: "Olho de gato",
+    price: 30,
+    priceFormatted: "R$ 30,00",
+    durationMinutes: 0,
+    active: true,
+    eligibleGroups: ["alongamento", "gel"],
+    legacyIds: ["addon-olho-gato"]
+  },
+  {
+    id: "adicional-degrade",
+    title: "Degradê",
+    price: 30,
+    priceFormatted: "R$ 30,00",
+    durationMinutes: 0,
+    active: true,
+    eligibleGroups: ["alongamento", "gel"],
+    legacyIds: ["addon-degrade"]
+  },
+  {
+    id: "adicional-marmorizado",
+    title: "Marmorizado",
+    price: 30,
+    priceFormatted: "R$ 30,00",
+    durationMinutes: 0,
+    active: true,
+    eligibleGroups: ["alongamento", "gel"],
+    legacyIds: ["addon-marmorizado"]
+  },
+  {
+    id: "adicional-holografico",
+    title: "Holográfico",
+    price: 30,
+    priceFormatted: "R$ 30,00",
+    durationMinutes: 0,
+    active: true,
+    eligibleGroups: ["alongamento", "gel"],
+    legacyIds: ["addon-holografico"]
+  },
+  {
+    id: "adicional-reversa-3d",
+    title: "Reversa 3D (R$ 40 por unidade)",
+    price: 40,
+    priceFormatted: "R$ 40,00",
+    durationMinutes: 0,
+    active: true,
+    eligibleGroups: ["alongamento"],
+    legacyIds: ["addon-reversa-3d"]
+  }
+];
+
+function resolveOfficialFinishingAddon_(rawId, allowInactive) {
+  var key = String(rawId || "").trim().toLowerCase();
+  if (!key) return null;
+  for (var i = 0; i < OFFICIAL_FINISHING_ADDONS.length; i++) {
+    var item = OFFICIAL_FINISHING_ADDONS[i];
+    if (!item || !item.id) continue;
+    var matchesCanonical = String(item.id).toLowerCase() === key;
+    var matchesLegacy = Array.isArray(item.legacyIds) && item.legacyIds.some(function(alias) {
+      return String(alias || "").trim().toLowerCase() === key;
+    });
+    if (!matchesCanonical && !matchesLegacy) continue;
+    var isActive = item.active !== false;
+    if (!allowInactive && !isActive) return null;
+    return {
+      id: item.id,
+      title: item.title,
+      price: Number(item.price),
+      priceFormatted: item.priceFormatted || ("R$ " + Number(item.price).toFixed(2).replace(".", ",")),
+      durationMinutes: 0,
+      active: isActive,
+      eligibleGroups: Array.isArray(item.eligibleGroups) ? item.eligibleGroups.slice() : [],
+      legacyIds: Array.isArray(item.legacyIds) ? item.legacyIds.slice() : [],
+      isFinishingAddon: true
+    };
+  }
+  return null;
+}
+
+function getOfficialFinishingAddons_(sheetServicesById) {
+  var list = [];
+  for (var i = 0; i < OFFICIAL_FINISHING_ADDONS.length; i++) {
+    var base = OFFICIAL_FINISHING_ADDONS[i];
+    if (!base || !base.id) continue;
+    var override = sheetServicesById && sheetServicesById[String(base.id).toLowerCase()] ? sheetServicesById[String(base.id).toLowerCase()] : null;
+    var isActive = override ? override.active !== false : base.active !== false;
+    if (!isActive) continue;
+    var price = override && isFinite(Number(override.price)) ? Number(override.price) : Number(base.price);
+    var title = override && String(override.title || "").trim() ? String(override.title).trim() : base.title;
+    var priceFormatted = override && String(override.priceFormatted || "").trim()
+      ? String(override.priceFormatted).trim()
+      : ("R$ " + price.toFixed(2).replace(".", ","));
+    list.push({
+      id: base.id,
+      title: title,
+      price: price,
+      priceFormatted: priceFormatted,
+      durationMinutes: 0,
+      active: true,
+      eligibleGroups: Array.isArray(base.eligibleGroups) ? base.eligibleGroups.slice() : [],
+      legacyIds: Array.isArray(base.legacyIds) ? base.legacyIds.slice() : []
+    });
+  }
+  return list;
+}
+
+function getServiceAddonGroup_(service) {
+  if (!service) return null;
+  var cat = String(service.category || "").toLowerCase().trim();
+  var id = String(service.id || "").toLowerCase().trim();
+  var title = String(service.title || "").toLowerCase().trim();
+  var isDepilacao = cat === "depilacao" || id.indexOf("depilacao") === 0 || title.indexOf("depilação") >= 0 || title.indexOf("depilacao") >= 0;
+  if (isDepilacao) return null;
+  var isAlongamento = cat === "alongamento" || id.indexOf("alongamento") >= 0 || title.indexOf("alongamento") >= 0 || title.indexOf("fibra") >= 0;
+  if (isAlongamento) return "alongamento";
+  var isGel = cat === "gel" || cat === "unha-em-gel" || cat === "procedimentos-em-gel" || cat === "manutencao" ||
+    cat === "esmaltacao" || cat === "banho-gel" || cat === "blindagem" ||
+    id === "manutencao-fibra-vidro" || id === "esmaltacao-gel-premium" || id === "serv-1793851523054" ||
+    id === "banho-em-gel" || id === "blindagem-homens-incolor" || id === "aplicacao-por-unha" ||
+    title.indexOf("gel") >= 0 || title.indexOf("manutenção de crescimento") >= 0 ||
+    title.indexOf("manutencao de crescimento") >= 0 || title.indexOf("blindagem") >= 0;
+  return isGel ? "gel" : null;
+}
+
+function normalizeAdditionalServiceIdsForStorage_(rawList) {
+  if (!Array.isArray(rawList)) return [];
+  var result = [];
+  var seen = {};
+  for (var i = 0; i < rawList.length; i++) {
+    var raw = String(rawList[i] || "").trim();
+    if (!raw) continue;
+    var addon = resolveOfficialFinishingAddon_(raw, true);
+    var canonicalId = addon ? addon.id : raw;
+    var key = canonicalId.toLowerCase();
+    if (seen[key]) continue;
+    seen[key] = true;
+    result.push(canonicalId);
+  }
+  return result;
+}
+
+function parseOfficialCurrencyNumber_(value) {
+  if (typeof value === "number") return isFinite(value) ? value : null;
+  var raw = String(value === null || value === undefined ? "" : value).trim();
+  if (!raw) return null;
+  var cleaned = raw.replace(/^r\$\s*/i, "").replace(/\s+/g, "");
+  if (!cleaned || !/^-?[\d.,]+$/.test(cleaned)) return null;
+  var hasComma = cleaned.indexOf(",") >= 0;
+  var hasDot = cleaned.indexOf(".") >= 0;
+  if (hasComma && hasDot) {
+    if (cleaned.lastIndexOf(",") > cleaned.lastIndexOf(".")) {
+      cleaned = cleaned.replace(/\./g, "").replace(",", ".");
+    } else {
+      cleaned = cleaned.replace(/,/g, "");
+    }
+  } else if (hasComma) {
+    cleaned = cleaned.replace(",", ".");
+  }
+  var parsed = Number(cleaned);
+  return isFinite(parsed) ? parsed : null;
+}
 
 function getOfficialServicesCatalogueResponse() {
   try {
@@ -193,6 +431,7 @@ function getOfficialServicesCatalogueResponse() {
     }
 
     var servicesList = [];
+    var sheetServicesById = {};
     var seenServiceIds = {};
     var skippedRows = 0;
     serviceSheets.forEach(function(servSheet) {
@@ -206,6 +445,18 @@ function getOfficialServicesCatalogueResponse() {
         var category = isDepilationSheet ? "depilacao" : sCategory;
         var sPriceRaw = sRow[3];
         var sDuration = String(sRow[5] || "").trim();
+        var sActive = sRow[11] !== false && String(sRow[11]).toLowerCase() !== "false";
+
+        if (sId && !sheetServicesById[sId.toLowerCase()]) {
+          var parsedSheetPrice = parseOfficialCurrencyNumber_(sPriceRaw);
+          sheetServicesById[sId.toLowerCase()] = {
+            id: sId,
+            title: sTitle,
+            price: parsedSheetPrice !== null ? parsedSheetPrice : Number(sPriceRaw),
+            priceFormatted: String(sRow[4] || ""),
+            active: sActive
+          };
+        }
 
         // Sheet name is authoritative for Depilação; all other tabs require a category in column C.
         if (!sId || !sTitle || !category || sPriceRaw === "" || sPriceRaw === null ||
@@ -244,16 +495,20 @@ function getOfficialServicesCatalogueResponse() {
           note: String(sRow[8] || ""),
           imageUrl: String(sRow[9] || ""),
           specs: specsArr,
-          active: sRow[11] !== false && String(sRow[11]).toLowerCase() !== "false",
+          active: sActive,
           updatedAt: updatedAt
         });
       }
     });
 
+    var officialAddons = getOfficialFinishingAddons_(sheetServicesById);
+
     return {
       status: "success",
       services: servicesList,
+      addons: officialAddons,
       total: servicesList.length,
+      addonsTotal: officialAddons.length,
       apiVersion: SERVICE_CATALOG_API_VERSION,
       diagnostics: {
         sheetsRead: serviceSheets.map(function(sheet) { return sheet.getName(); }),
@@ -728,7 +983,9 @@ function getPublicAvailabilityData() {
       var additionalIds = row[13] ? JSON.parse(String(row[13])) : [];
       if (Array.isArray(additionalIds)) {
         for (var aIdx = 0; aIdx < additionalIds.length; aIdx++) {
-          var addDur = durationLookup.resolve(String(additionalIds[aIdx] || ""), "");
+          var pubAddId = String(additionalIds[aIdx] || "").trim();
+          if (resolveOfficialFinishingAddon_(pubAddId, true)) continue;
+          var addDur = durationLookup.resolve(pubAddId, "");
           if (addDur) totalDuration += addDur;
         }
       }
@@ -1713,7 +1970,13 @@ function doPost(e) {
           } catch (e) {}
           if (Array.isArray(targetAdditionalIds)) {
             for (var td = 0; td < targetAdditionalIds.length; td++) {
-              var addDur = getServiceDurationMinutes(String(targetAdditionalIds[td] || ""), "");
+              var rawTargetAddId = String(targetAdditionalIds[td] || "").trim();
+              if (!rawTargetAddId) continue;
+              if (resolveOfficialFinishingAddon_(rawTargetAddId, true)) {
+                // Finishing add-on does not alter the main procedure's official duration.
+                continue;
+              }
+              var addDur = getServiceDurationMinutes(rawTargetAddId, "");
               if (!addDur || addDur <= 0) {
                 return responseJSON({
                   status: "error",
@@ -1762,7 +2025,9 @@ function doPost(e) {
                 var otherAdds = otherRow[13] ? JSON.parse(String(otherRow[13])) : [];
                 if (Array.isArray(otherAdds)) {
                   for (var oai = 0; oai < otherAdds.length; oai++) {
-                    var oAddDur = getServiceDurationMinutes(String(otherAdds[oai] || ""), "");
+                    var oAddId = String(otherAdds[oai] || "").trim();
+                    if (resolveOfficialFinishingAddon_(oAddId, true)) continue;
+                    var oAddDur = getServiceDurationMinutes(oAddId, "");
                     if (oAddDur) otherDuration = (otherDuration || 0) + oAddDur;
                   }
                 }
@@ -1793,7 +2058,7 @@ function doPost(e) {
         if (data.notes !== undefined) updateSheet.getRange(foundRowIndex, 11).setValue(String(data.notes).trim());
         if (data.appointmentLocation !== undefined) updateSheet.getRange(foundRowIndex, 12).setValue(String(data.appointmentLocation).trim());
         if (data.homeAddress !== undefined) updateSheet.getRange(foundRowIndex, 13).setValue(String(data.homeAddress).trim());
-        if (data.additionalServiceIds !== undefined) updateSheet.getRange(foundRowIndex, 14).setValue(JSON.stringify(Array.isArray(data.additionalServiceIds) ? data.additionalServiceIds : []));
+        if (data.additionalServiceIds !== undefined) updateSheet.getRange(foundRowIndex, 14).setValue(JSON.stringify(normalizeAdditionalServiceIdsForStorage_(data.additionalServiceIds)));
         if (data.customRequest !== undefined) updateSheet.getRange(foundRowIndex, 15).setValue(String(data.customRequest).trim());
         if (data.serviceId !== undefined) updateSheet.getRange(foundRowIndex, 16).setValue(String(data.serviceId).trim());
         if (data.clientBirthDate !== undefined) updateSheet.getRange(foundRowIndex, 17).setValue(String(data.clientBirthDate || "").trim());
@@ -2154,18 +2419,29 @@ function doPost(e) {
 
       // Resolve main-catalog and Depilação services against the same official tabs
       // used by the public catalogue. The browser never supplies authoritative prices.
-      function findOfficialService(serviceId, serviceTitle) {
+      var cachedServiceSheetRows = serviceSheetsForBooking.map(function(sheet) {
+        return {
+          isDepilation: /^depila[cç][aã]o$/i.test(String(sheet.getName() || "").trim()),
+          rows: sheet.getDataRange().getValues()
+        };
+      });
+
+      function findOfficialServiceWithStatus(serviceId, serviceTitle, allowInactive) {
         var idToFind = String(serviceId || "").trim().toLowerCase();
         var titleToFind = String(serviceTitle || "").trim().toLowerCase();
-        for (var sheetIndex = 0; sheetIndex < serviceSheetsForBooking.length; sheetIndex++) {
-          var serviceRowsForBooking = serviceSheetsForBooking[sheetIndex].getDataRange().getValues();
+        for (var sheetIndex = 0; sheetIndex < cachedServiceSheetRows.length; sheetIndex++) {
+          var sheetEntry = cachedServiceSheetRows[sheetIndex];
+          var serviceRowsForBooking = sheetEntry.rows;
           for (var rowIndex = 1; rowIndex < serviceRowsForBooking.length; rowIndex++) {
             var serviceRow = serviceRowsForBooking[rowIndex];
             var rowId = String(serviceRow[0] || "").trim();
             if (!rowId) continue;
             var isActive = serviceRow[11] !== false && String(serviceRow[11]).toLowerCase() !== "false";
-            if (!isActive) continue;
+            if (!allowInactive && !isActive) continue;
             var rowTitle = String(serviceRow[1] || "").trim();
+            var rowCategory = sheetEntry.isDepilation ? "depilacao" : String(serviceRow[2] || "").trim();
+            var parsedRowPrice = parseOfficialCurrencyNumber_(serviceRow[3]);
+            var rowPrice = parsedRowPrice !== null ? parsedRowPrice : Number(serviceRow[3]);
             var matchesId = idToFind && (
               rowId.toLowerCase() === idToFind ||
               (idToFind === "blindagem" && rowId.toLowerCase() === "blindagem-homens-incolor")
@@ -2175,14 +2451,18 @@ function doPost(e) {
               (titleToFind === "blindagem" && (rowId.toLowerCase() === "blindagem-homens-incolor" || rowTitle.toLowerCase().indexOf("blindagem") >= 0))
             );
             if (matchesId) {
-              return { id: rowId, title: rowTitle, price: Number(serviceRow[3]), active: true };
+              return { id: rowId, title: rowTitle, category: rowCategory, price: rowPrice, active: isActive };
             }
             if (!idToFind && matchesTitle) {
-              return { id: rowId, title: rowTitle, price: Number(serviceRow[3]), active: true };
+              return { id: rowId, title: rowTitle, category: rowCategory, price: rowPrice, active: isActive };
             }
           }
         }
         return null;
+      }
+
+      function findOfficialService(serviceId, serviceTitle) {
+        return findOfficialServiceWithStatus(serviceId, serviceTitle, false);
       }
 
       var serviceKey = data.serviceId ? String(data.serviceId).trim() : "";
@@ -2191,52 +2471,120 @@ function doPost(e) {
         return responseJSON({ status: "error", message: "Procedimento não encontrado, inativo ou com preço inválido no catálogo oficial. Nenhum agendamento foi gravado." });
       }
 
-      var additionalIds = Array.isArray(data.additionalServiceIds) ? data.additionalServiceIds : [];
+      var rawAdditionalIds = Array.isArray(data.additionalServiceIds) ? data.additionalServiceIds : [];
+      var canonicalAdditionalIds = [];
+      var additionalItems = [];
       var additionalTitles = [];
       var additionalTotal = 0;
       var seenAdditionalIds = {};
-      for (var ai = 0; ai < additionalIds.length; ai++) {
-        var additionalId = String(additionalIds[ai] || "").trim();
-        var additionalIdKey = additionalId.toLowerCase();
-        if (!additionalId || additionalIdKey === String(canonical.id).toLowerCase() || seenAdditionalIds[additionalIdKey]) {
+      var mainAddonGroup = getServiceAddonGroup_(canonical);
+      for (var ai = 0; ai < rawAdditionalIds.length; ai++) {
+        var rawAdditionalId = String(rawAdditionalIds[ai] || "").trim();
+        if (!rawAdditionalId) {
           return responseJSON({ status: "error", message: "Serviço adicional inválido ou duplicado." });
         }
-        seenAdditionalIds[additionalIdKey] = true;
-        var additionalCanonical = findOfficialService(additionalId, "");
-        if (!additionalCanonical || !additionalCanonical.title || !isFinite(additionalCanonical.price) || additionalCanonical.price < 0) {
-          return responseJSON({ status: "error", message: "Serviço adicional não encontrado, inativo ou com preço inválido no catálogo oficial: " + additionalId });
+
+        // Resolve official finishing add-ons (with safe canonicalization of legacy aliases like addon-gel)
+        // or active standalone services from Google Sheets.
+        var finishingAddon = resolveOfficialFinishingAddon_(rawAdditionalId, true);
+        var additionalCanonical = null;
+        if (finishingAddon) {
+          var sheetOverride = findOfficialServiceWithStatus(finishingAddon.id, "", true);
+          if (sheetOverride) {
+            if (!sheetOverride.active || !isFinite(sheetOverride.price) || sheetOverride.price < 0) {
+              return responseJSON({ status: "error", message: "Serviço adicional não encontrado, inativo ou com preço inválido no catálogo oficial: " + rawAdditionalId });
+            }
+            additionalCanonical = {
+              id: sheetOverride.id,
+              title: sheetOverride.title || finishingAddon.title,
+              price: sheetOverride.price,
+              active: true,
+              isFinishingAddon: true,
+              durationMinutes: 0
+            };
+          } else {
+            if (!finishingAddon.active || !isFinite(finishingAddon.price) || finishingAddon.price < 0) {
+              return responseJSON({ status: "error", message: "Serviço adicional não encontrado, inativo ou com preço inválido no catálogo oficial: " + rawAdditionalId });
+            }
+            if (!mainAddonGroup || finishingAddon.eligibleGroups.indexOf(mainAddonGroup) === -1) {
+              return responseJSON({ status: "error", message: "O adicional informado não é compatível com o procedimento principal selecionado: " + finishingAddon.title });
+            }
+            additionalCanonical = finishingAddon;
+          }
+        } else {
+          additionalCanonical = findOfficialService(rawAdditionalId, "");
         }
+
+        if (!additionalCanonical || !additionalCanonical.title || !isFinite(additionalCanonical.price) || additionalCanonical.price < 0) {
+          return responseJSON({ status: "error", message: "Serviço adicional não encontrado, inativo ou com preço inválido no catálogo oficial: " + rawAdditionalId });
+        }
+
+        // Deduplicate strictly by canonical ID so legacy aliases (e.g. addon-gel + adicional-esmaltacao-em-gel)
+        // can never create duplicate add-ons.
+        var canonicalAdditionalKey = String(additionalCanonical.id).toLowerCase();
+        if (canonicalAdditionalKey === String(canonical.id).toLowerCase() || seenAdditionalIds[canonicalAdditionalKey]) {
+          return responseJSON({ status: "error", message: "Serviço adicional inválido ou duplicado." });
+        }
+        seenAdditionalIds[canonicalAdditionalKey] = true;
+        canonicalAdditionalIds.push(additionalCanonical.id);
+        additionalItems.push(additionalCanonical);
         additionalTitles.push(additionalCanonical.title);
         additionalTotal += additionalCanonical.price;
       }
 
-      var referencePrice = canonical.price + additionalTotal;
+      var referencePrice = Math.round((canonical.price + additionalTotal) * 100) / 100;
       var bookingSettings = getAppSettingsData().settings || {};
       var bookingPaymentConfig = bookingSettings.PAYMENT_CONFIG && typeof bookingSettings.PAYMENT_CONFIG === "object" ? bookingSettings.PAYMENT_CONFIG : {};
       if (!String(bookingPaymentConfig.pixKey || "").trim() || !String(bookingPaymentConfig.pixBeneficiary || "").trim()) {
         return responseJSON({ status: "error", persisted: false, configurationError: true, message: "Os dados oficiais de Pix ainda não estão configurados. Nenhum agendamento foi gravado." });
       }
       var expectedServiceTitle = [canonical.title].concat(additionalTitles).join(" + ");
-      var isBlindagemTitleMatch = (String(data.serviceTitle || "").trim().toLowerCase() === "blindagem" && canonical.id === "blindagem-homens-incolor");
+      var isBlindagemTitleMatch = (String(data.serviceTitle || "").trim().toLowerCase() === "blindagem" && canonical.id === "blindagem-homens-incolor" && canonicalAdditionalIds.length === 0);
       if (!isBlindagemTitleMatch && String(data.serviceTitle || "").trim().toLowerCase() !== expectedServiceTitle.toLowerCase()) {
         return responseJSON({ status: "error", message: "Os serviços informados não correspondem ao catálogo oficial." });
       }
-      var expected40 = Math.round(referencePrice * 0.4 * 100) / 100;
-      var expected100 = Math.round(referencePrice * 100) / 100;
+
+      // Never trust browser-submitted prices. If servicePrice was sent, reject any mismatch with server total.
+      if (data.servicePrice !== undefined && data.servicePrice !== null && String(data.servicePrice).trim() !== "") {
+        var submittedPrice = parseOfficialCurrencyNumber_(data.servicePrice);
+        if (submittedPrice === null || Math.abs(submittedPrice - referencePrice) > 0.01) {
+          return responseJSON({
+            status: "error",
+            success: false,
+            persisted: false,
+            code: "INVALID_PRICE",
+            message: "O valor informado diverge do preço oficial do catálogo. Nenhum agendamento foi gravado."
+          });
+        }
+      }
+
+      var configuredDepositPercent = Number(bookingPaymentConfig.depositAmount === undefined ? 40 : bookingPaymentConfig.depositAmount);
+      var safeDepositPercent = (isFinite(configuredDepositPercent) && configuredDepositPercent > 0 && configuredDepositPercent <= 100) ? configuredDepositPercent : 40;
+      var resolvedMode = data.paymentMode || "sinal_40";
+      var expectedDeposit = resolvedMode === "pre_pagamento_100"
+        ? Math.round(referencePrice * 100) / 100
+        : Math.round(referencePrice * (safeDepositPercent / 100) * 100) / 100;
       var depositNum = Number(data.depositAmount);
 
       if (isNaN(depositNum) || !isFinite(depositNum) || depositNum <= 0) {
         return responseJSON({ status: "error", message: "Valor do sinal/pagamento inválido ou ausente." });
       }
+      if (Math.abs(depositNum - expectedDeposit) > 0.01) {
+        return responseJSON({
+          status: "error",
+          success: false,
+          persisted: false,
+          code: "INVALID_DEPOSIT_AMOUNT",
+          message: "O valor do sinal informado diverge do preço oficial do catálogo. Nenhum agendamento foi gravado."
+        });
+      }
 
-      // O sinal é uma orientação de pagamento; não rejeitar a reserva por divergência percentual.
-      var matches100 = data.paymentMode === "pre_pagamento_100";
-      var resolvedMode = data.paymentMode || "sinal_40";
+      depositNum = expectedDeposit;
       var serviceTitle = isBlindagemTitleMatch ? "Blindagem" : expectedServiceTitle;
-      var balanceNum = resolvedMode === "pre_pagamento_100" ? 0 : Math.max(0, referencePrice - depositNum);
+      var balanceNum = resolvedMode === "pre_pagamento_100" ? 0 : Math.max(0, Math.round((referencePrice - depositNum) * 100) / 100);
       var amountFormatted = depositNum.toFixed(2).replace(".", ",");
       var balanceFormatted = balanceNum.toFixed(2).replace(".", ",");
-      var paymentLabel = resolvedMode === "pre_pagamento_100" ? "Pré-pagamento Pix (100%)" : "Sinal Pix (40%)";
+      var paymentLabel = resolvedMode === "pre_pagamento_100" ? "Pré-pagamento Pix (100%)" : ("Sinal Pix (" + safeDepositPercent + "%)");
 
       // 8. Validação de data, horário e local no servidor (fuso oficial do estúdio)
       var bookingDate = data.date ? String(data.date).trim() : "";
@@ -2247,13 +2595,18 @@ function doPost(e) {
 
       var requestedDateKey = normalizeBookingDate(bookingDate);
       var requestedTimeKey = normalizeBookingTime(bookingTime);
-      // The occupied interval includes the main service and every additional service.
-      var requestedServiceDuration = getConfiguredServiceDurationMinutes(data.serviceId, canonical.title);
+      // The occupied interval includes the main service and any standalone additional procedures.
+      // Price-only finishing add-ons (durationMinutes === 0) must not alter the main service duration.
+      var requestedServiceDuration = getConfiguredServiceDurationMinutes(canonical.id, canonical.title);
       if (!requestedServiceDuration || requestedServiceDuration <= 0) {
         return responseJSON({ status: "error", success: false, persisted: false, message: "A duração oficial do procedimento não está configurada na planilha oficial. Entre em contato com o atelier." });
       }
-      for (var durationIndex = 0; durationIndex < additionalIds.length; durationIndex++) {
-        var additionalDuration = getConfiguredServiceDurationMinutes(additionalIds[durationIndex], additionalTitles[durationIndex]);
+      for (var durationIndex = 0; durationIndex < additionalItems.length; durationIndex++) {
+        var additionalItem = additionalItems[durationIndex];
+        if (additionalItem.isFinishingAddon) {
+          continue;
+        }
+        var additionalDuration = getConfiguredServiceDurationMinutes(additionalItem.id, additionalItem.title);
         if (!additionalDuration || additionalDuration <= 0) {
           return responseJSON({ status: "error", success: false, persisted: false, message: "A duração oficial do procedimento não está configurada na planilha oficial. Entre em contato com o atelier." });
         }
@@ -2372,7 +2725,9 @@ function doPost(e) {
             }
             if (!Array.isArray(existingAdditionalIds)) existingAdditionalIds = [];
             for (var existingAdditionalIndex = 0; existingAdditionalIndex < existingAdditionalIds.length; existingAdditionalIndex++) {
-              var existingAdditionalDuration = getServiceDurationMinutes(existingAdditionalIds[existingAdditionalIndex], '');
+              var existingAddId = String(existingAdditionalIds[existingAdditionalIndex] || '').trim();
+              if (resolveOfficialFinishingAddon_(existingAddId, true)) continue;
+              var existingAdditionalDuration = getServiceDurationMinutes(existingAddId, '');
               if (existingAdditionalDuration) existingDuration = (existingDuration || 0) + existingAdditionalDuration;
             }
             if (existingDuration && existingDuration > 0) {
@@ -2415,9 +2770,9 @@ function doPost(e) {
         data.notes ? String(data.notes).trim() : '',
         location,
         location === 'home' ? homeAddress : '',
-        JSON.stringify(Array.isArray(data.additionalServiceIds) ? data.additionalServiceIds : []),
+        JSON.stringify(canonicalAdditionalIds),
         data.customRequest ? String(data.customRequest).trim() : '',
-        data.serviceId ? String(data.serviceId).trim() : '',
+        canonical.id,
         data.clientBirthDate ? String(data.clientBirthDate).trim() : '',
         data.paymentMethod ? String(data.paymentMethod).trim() : '',
         data.recurrence ? JSON.stringify(data.recurrence) : ''
@@ -2563,7 +2918,14 @@ function doPost(e) {
         message: isE2EExecution
           ? "Reserva de teste E2E gravada com sucesso no Sheets (e-mails e notificações suprimidos)."
           : "Reserva registrada com sucesso no Sheets.",
-        appointmentId: rawId
+        appointmentId: rawId,
+        serviceId: canonical.id,
+        serviceTitle: serviceTitle,
+        additionalServiceIds: canonicalAdditionalIds,
+        totalPrice: referencePrice,
+        servicePrice: "R$ " + referencePrice.toFixed(2).replace(".", ","),
+        depositAmount: depositNum,
+        durationMinutes: requestedServiceDuration
       });
     } finally {
       lock.releaseLock();
@@ -2633,9 +2995,10 @@ function fetchAppointmentsFromSheet(calendarSyncMeta) {
 
     var mainDur = durationLookup.resolve(String(row[15] || ''), String(row[4] || ''));
     var totalDur = mainDur || 0;
-    var addServiceIds = (function() { try { var parsed = JSON.parse(String(row[13] || '[]')); return Array.isArray(parsed) ? parsed : []; } catch (e) { return []; } })();
+    var addServiceIds = (function() { try { var parsed = JSON.parse(String(row[13] || '[]')); return Array.isArray(parsed) ? normalizeAdditionalServiceIdsForStorage_(parsed) : []; } catch (e) { return []; } })();
     if (Array.isArray(addServiceIds)) {
       for (var a = 0; a < addServiceIds.length; a++) {
+        if (resolveOfficialFinishingAddon_(String(addServiceIds[a] || ''), true)) continue;
         var aDur = durationLookup.resolve(String(addServiceIds[a] || ''), '');
         if (aDur) totalDur += aDur;
       }

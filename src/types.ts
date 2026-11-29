@@ -1,5 +1,18 @@
 export type ServiceCategory = 'alongamento' | 'blindagem' | 'nailart' | 'spa' | 'depilacao';
 
+export type AddonEligibleGroup = 'alongamento' | 'gel';
+
+export interface FinishingAddon {
+  id: string;
+  title: string;
+  price: number;
+  priceFormatted: string;
+  durationMinutes: number;
+  active: boolean;
+  eligibleGroups: AddonEligibleGroup[];
+  legacyIds?: string[];
+}
+
 export interface Service {
   id: string;
   title: string;

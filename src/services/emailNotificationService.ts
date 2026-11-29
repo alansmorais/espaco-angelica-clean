@@ -1,4 +1,5 @@
-import { Appointment, Service, ClientProfile, StudioAddressConfig, BlacklistEntry, WhatsAppConfig, PaymentConfig, RecurrenceConfig } from '../types';
+import { Appointment, Service, FinishingAddon, ClientProfile, StudioAddressConfig, BlacklistEntry, WhatsAppConfig, PaymentConfig, RecurrenceConfig } from '../types';
+import { normalizeAdditionalServiceIds } from './addonService';
 import { expandRecurringAppointments } from './recurrenceService';
 import {
   AUTHORIZED_SENDER_EMAIL,
@@ -118,6 +119,9 @@ export function buildPreBookingEmailPayload(apt: Appointment): EmailNotification
     (typeof apt.id === 'string' && apt.id.startsWith('test-')) ||
     (typeof apt.clientName === 'string' && apt.clientName.toLowerCase().includes('teste_sistema'))
   );
+  const normalizedAdditionalServiceIds = Array.isArray(apt.additionalServiceIds)
+    ? normalizeAdditionalServiceIds(apt.additionalServiceIds, apt.serviceId)
+    : undefined;
 
   return {
     from: AUTHORIZED_SENDER_EMAIL,
@@ -130,7 +134,7 @@ export function buildPreBookingEmailPayload(apt: Appointment): EmailNotification
     clientBirthDate: apt.clientBirthDate,
     paymentMethod: apt.paymentMethod,
     serviceId: apt.serviceId,
-    additionalServiceIds: apt.additionalServiceIds,
+    additionalServiceIds: normalizedAdditionalServiceIds,
     customRequest: apt.customRequest,
     appointmentLocation: apt.appointmentLocation,
     homeAddress: apt.homeAddress,
@@ -148,7 +152,7 @@ export function buildPreBookingEmailPayload(apt: Appointment): EmailNotification
       apt.notes,
       apt.appointmentLocation ? `Local: ${apt.appointmentLocation === 'home' ? 'Domicílio' : 'Salão'}` : '',
       apt.appointmentLocation === 'home' && apt.homeAddress ? `Endereço: ${apt.homeAddress}` : '',
-      apt.additionalServiceIds?.length ? `Serviços adicionais (IDs): ${apt.additionalServiceIds.join(', ')}` : '',
+      normalizedAdditionalServiceIds?.length ? `Serviços adicionais (IDs): ${normalizedAdditionalServiceIds.join(', ')}` : '',
       apt.customRequest ? `Pedido personalizado (confirmar preço): ${apt.customRequest}` : ''
     ].filter(Boolean).join('\n') || undefined,
     recurrence: apt.recurrence,
@@ -963,7 +967,12 @@ export async function deleteRemoteClient(
   }
 }
 
-export async function fetchRemoteServices(): Promise<Service[]> {
+export interface OfficialCatalogResult {
+  services: Service[];
+  addons: FinishingAddon[];
+}
+
+export async function fetchRemoteCatalog(): Promise<OfficialCatalogResult> {
   // The GitHub Pages preview may read the public catalogue from the existing
   // Apps Script deployment. This is a read-only action; do not relax the URL
   // guard used by admin or booking mutations.
@@ -975,7 +984,18 @@ export async function fetchRemoteServices(): Promise<Service[]> {
   if (!endpoint) throw new Error('URL do Google Apps Script não configurada.');
   const data = await postAppsScriptAction(endpoint, 'getServices');
   if (!Array.isArray(data.services)) throw new Error('Resposta do Apps Script sem catálogo oficial de serviços.');
-  return data.services as Service[];
+  const addons = Array.isArray(data.addons)
+    ? (data.addons as FinishingAddon[]).filter(item => Boolean(item && item.id && item.active !== false))
+    : [];
+  return {
+    services: data.services as Service[],
+    addons
+  };
+}
+
+export async function fetchRemoteServices(): Promise<Service[]> {
+  const catalog = await fetchRemoteCatalog();
+  return catalog.services;
 }
 
 export async function saveRemoteService(

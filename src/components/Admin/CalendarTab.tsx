@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Appointment, TimeSlotConfig, Service } from '../../types';
+import { Appointment, TimeSlotConfig, Service, FinishingAddon } from '../../types';
 import { sendAppointmentWhatsAppConfirmation } from '../../services/whatsappService';
 import { formatBRL, areDatesEqual } from '../../services/notificationTemplates';
 import {
@@ -18,6 +18,7 @@ interface CalendarTabProps {
   appointments?: Appointment[];
   timeSlots?: TimeSlotConfig[];
   services?: Service[];
+  addons?: FinishingAddon[];
   onUpdateAppointment?: (apt: Appointment) => Promise<void> | void;
   onDeleteAppointment?: (apt: Appointment) => Promise<void>;
   onSyncCalendar?: () => Promise<void> | void;
@@ -31,6 +32,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
   appointments = [],
   timeSlots = [],
   services = [],
+  addons = [],
   onUpdateAppointment,
   onDeleteAppointment,
   onSyncCalendar,
@@ -852,6 +854,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
         onClose={() => setEditingAppointment(null)}
         onSave={handleSaveEditedAppointment}
         services={services}
+        addons={addons}
       />
     </div>
   );

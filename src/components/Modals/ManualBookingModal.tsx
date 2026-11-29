@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Appointment, Service, BlacklistEntry, PaymentConfig, RecurrenceConfig, ClientProfile, DayScheduleConfig } from '../../types';
+import { Appointment, Service, FinishingAddon, BlacklistEntry, PaymentConfig, RecurrenceConfig, ClientProfile, DayScheduleConfig } from '../../types';
 import { sendAppointmentWhatsAppConfirmation } from '../../services/whatsappService';
 import { calculateDeposit40, calculateFullPrepayment, formatBRL } from '../../services/notificationTemplates';
 import { fetchPublicAvailability, submitManualBooking } from '../../services/emailNotificationService';
@@ -10,12 +10,17 @@ import {
   calculateEndTime,
   OFFICIAL_DURATION_MISSING_ERROR
 } from '../../services/durationService';
+import {
+  getEligibleFinishingAddons,
+  normalizeAdditionalServiceIds
+} from '../../services/addonService';
 
 interface ManualBookingModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSaveAppointment: (apt: Appointment) => void;
   services?: Service[];
+  addons?: FinishingAddon[];
   blacklist?: BlacklistEntry[];
   adminSessionToken?: string;
   paymentConfig?: PaymentConfig;
@@ -30,6 +35,7 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
   onClose,
   onSaveAppointment,
   services = [],
+  addons = [],
   blacklist = [],
   adminSessionToken,
   paymentConfig = { pixKey: '', pixBeneficiary: '', depositAmount: 40 },
@@ -104,8 +110,17 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
 
   const serv = services.find(s => s.id === selectedServiceId) || services[0];
   if (!serv) return null;
-  const additionalServices = services.filter(service => additionalServiceIds.includes(service.id) && service.id !== serv.id);
-  const procedureDuration = calculateProcedureDuration(serv, additionalServices);
+  const eligibleFinishingAddons = getEligibleFinishingAddons(serv, addons);
+  const normalizedAdditionalIds = normalizeAdditionalServiceIds(additionalServiceIds, serv.id, addons);
+  const selectedFinishingAddons = eligibleFinishingAddons.filter(addon => normalizedAdditionalIds.includes(addon.id));
+  const additionalCatalogServices = services.filter(service => normalizedAdditionalIds.includes(service.id) && service.id !== serv.id);
+  const additionalServices = [
+    ...selectedFinishingAddons.map(addon => ({ id: addon.id, title: addon.title, price: addon.price, priceFormatted: addon.priceFormatted })),
+    ...additionalCatalogServices.map(service => ({ id: service.id, title: service.title, price: service.price, priceFormatted: service.priceFormatted }))
+  ];
+  const canonicalAdditionalServiceIds = additionalServices.map(item => item.id);
+  // Price-only finishing add-ons never alter the main procedure's official duration.
+  const procedureDuration = calculateProcedureDuration(serv, additionalCatalogServices);
   const totalPrice = serv.price + additionalServices.reduce((sum, service) => sum + service.price, 0);
   const standardDeposit = calculateDeposit40(totalPrice, paymentConfig.depositAmount);
   const fullPrepayment = calculateFullPrepayment(totalPrice);
@@ -297,7 +312,7 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
       clientBirthDate,
       paymentMethod,
       serviceId: serv.id,
-      additionalServiceIds,
+      additionalServiceIds: canonicalAdditionalServiceIds,
       customRequest: customRequest.trim() || undefined,
       appointmentLocation,
       homeAddress: appointmentLocation === 'home' ? homeAddress.trim() : undefined,
@@ -560,14 +575,21 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
               <div role="dialog" aria-modal="true" aria-label="Serviços adicionais" className="w-full max-w-md max-h-[80vh] overflow-y-auto rounded-2xl bg-white border border-[#E8D9B5] p-5 shadow-2xl">
                 <div className="flex items-center justify-between gap-3 mb-3"><h4 className="font-bold text-sm text-[#49382E]">Adicionar serviços ao agendamento</h4><button type="button" onClick={() => setShowAdditionalServices(false)} className="rounded-full px-3 py-2 border border-[#E8D9B5]">Fechar</button></div>
                 <p className="text-xs text-[#786C63] mb-3">Os valores exibidos são os já cadastrados. Complementos sem preço cadastrado podem ser descritos no pedido personalizado, sem alterar o total automaticamente.</p>
+                {eligibleFinishingAddons.map(addon => (
+                  <label key={addon.id} className="flex items-start gap-2 py-3 border-b border-[#E8D9B5] text-xs">
+                    <input type="checkbox" checked={canonicalAdditionalServiceIds.includes(addon.id)}
+                      onChange={event => setAdditionalServiceIds(current => event.target.checked ? normalizeAdditionalServiceIds([...current, addon.id], serv.id, addons) : current.filter(id => id !== addon.id))} />
+                    <span className="flex-1"><span className="block font-semibold">{addon.title}</span><span className="block text-[#786C63]">Adicional de acabamento (não altera a duração do procedimento)</span></span><span className="font-semibold whitespace-nowrap">{addon.priceFormatted}</span>
+                  </label>
+                ))}
                 {services.filter(service => service.active !== false && service.id !== serv.id).map(service => (
                   <label key={service.id} className="flex items-start gap-2 py-3 border-b border-[#E8D9B5] text-xs">
-                    <input type="checkbox" checked={additionalServiceIds.includes(service.id)}
-                      onChange={event => setAdditionalServiceIds(current => event.target.checked ? Array.from(new Set([...current, service.id])) : current.filter(id => id !== service.id))} />
+                    <input type="checkbox" checked={canonicalAdditionalServiceIds.includes(service.id)}
+                      onChange={event => setAdditionalServiceIds(current => event.target.checked ? normalizeAdditionalServiceIds([...current, service.id], serv.id, addons) : current.filter(id => id !== service.id))} />
                     <span className="flex-1"><span className="block font-semibold">{service.title}</span><span className="block text-[#786C63]">{service.description}</span></span><span className="font-semibold whitespace-nowrap">{service.priceFormatted}</span>
                   </label>
                 ))}
-                {services.filter(service => service.active !== false && service.id !== serv.id).length === 0 && <p className="text-xs text-[#786C63] py-3">Não há outros serviços ativos cadastrados.</p>}
+                {eligibleFinishingAddons.length === 0 && services.filter(service => service.active !== false && service.id !== serv.id).length === 0 && <p className="text-xs text-[#786C63] py-3">Não há outros serviços ativos cadastrados.</p>}
                 <button type="button" onClick={() => setShowAdditionalServices(false)} className="mt-4 w-full rounded-full bg-[#D4AF37] px-4 py-3 font-bold text-[#49382E]">Confirmar seleção</button>
               </div>
             </div>}

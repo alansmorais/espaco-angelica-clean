@@ -116,6 +116,49 @@ function cfsReadCatalog_(spreadsheet) {
   return { byId: byId, byTitle: byTitle, tabsRead: tabsRead };
 }
 
+var CFS_FINISHING_ADDON_ID_ALIASES_ = {
+  "adicional-esmaltacao-em-gel": "adicional-esmaltacao-em-gel",
+  "addon-gel": "adicional-esmaltacao-em-gel",
+  "adicional-esmaltacao-em-gel-decoracao": "adicional-esmaltacao-em-gel-decoracao",
+  "addon-gel-decoracao": "adicional-esmaltacao-em-gel-decoracao",
+  "adicional-esmaltacao-tradicional": "adicional-esmaltacao-tradicional",
+  "addon-tradicional": "adicional-esmaltacao-tradicional",
+  "adicional-baby-boomer": "adicional-baby-boomer",
+  "addon-baby-boomer": "adicional-baby-boomer",
+  "adicional-encapsulada": "adicional-encapsulada",
+  "addon-encapsulada": "adicional-encapsulada",
+  "adicional-cromado": "adicional-cromado",
+  "addon-cromado": "adicional-cromado",
+  "adicional-espelhado": "adicional-espelhado",
+  "addon-espelhado": "adicional-espelhado",
+  "adicional-olho-de-gato": "adicional-olho-de-gato",
+  "addon-olho-gato": "adicional-olho-de-gato",
+  "adicional-degrade": "adicional-degrade",
+  "addon-degrade": "adicional-degrade",
+  "adicional-marmorizado": "adicional-marmorizado",
+  "addon-marmorizado": "adicional-marmorizado",
+  "adicional-holografico": "adicional-holografico",
+  "addon-holografico": "adicional-holografico",
+  "adicional-reversa-3d": "adicional-reversa-3d",
+  "addon-reversa-3d": "adicional-reversa-3d"
+};
+
+function cfsResolveFinishingAddonDuration_(rawId) {
+  var key = String(rawId || "").trim().toLowerCase();
+  if (!key) return null;
+  if (typeof resolveOfficialFinishingAddon_ === "function") {
+    var official = resolveOfficialFinishingAddon_(key, true);
+    if (official) {
+      return { id: official.id, title: official.title, durationMinutes: 0, isFinishingAddon: true };
+    }
+  }
+  var canonicalId = CFS_FINISHING_ADDON_ID_ALIASES_[key];
+  if (canonicalId) {
+    return { id: canonicalId, title: canonicalId, durationMinutes: 0, isFinishingAddon: true };
+  }
+  return null;
+}
+
 function cfsResolveServiceDuration_(catalog, mainServiceId, mainServiceTitle, additionalIds) {
   var addIds = additionalIds === null ? null : (additionalIds || []);
   if (addIds === null) return { ok: false, errorCode: "INVALID_ADDITIONAL_SERVICE_LIST", message: "Lista de serviços adicionais inválida." };
@@ -123,17 +166,20 @@ function cfsResolveServiceDuration_(catalog, mainServiceId, mainServiceTitle, ad
   var main = null;
   var id = String(mainServiceId || "").trim();
   var titleNorm = cfsNormalize_(mainServiceTitle);
+  var mainTitleSegmentNorm = addIds.length > 0
+    ? cfsNormalize_(String(mainServiceTitle || "").split("+")[0])
+    : titleNorm;
   if (id) {
     var idMatches = catalog.byId[id] || [];
     if (idMatches.length !== 1) {
       return { ok: false, errorCode: idMatches.length ? "AMBIGUOUS_MAIN_SERVICE" : "MAIN_SERVICE_NOT_FOUND", message: "ID do serviço principal ausente ou duplicado no catálogo: " + id };
     }
     main = idMatches[0];
-    if (titleNorm && main.normalizedTitle !== titleNorm) {
+    if (titleNorm && main.normalizedTitle !== titleNorm && main.normalizedTitle !== mainTitleSegmentNorm) {
       return { ok: false, errorCode: "MAIN_SERVICE_TITLE_MISMATCH", message: "O ID e o título do serviço principal não correspondem ao catálogo." };
     }
   } else if (titleNorm) {
-    var titleMatches = catalog.byTitle[titleNorm] || [];
+    var titleMatches = catalog.byTitle[titleNorm] || (addIds.length > 0 ? catalog.byTitle[mainTitleSegmentNorm] : null) || [];
     if (titleMatches.length !== 1) {
       return { ok: false, errorCode: titleMatches.length ? "AMBIGUOUS_MAIN_SERVICE" : "MAIN_SERVICE_NOT_FOUND", message: "Título do serviço principal ausente ou duplicado no catálogo." };
     }
@@ -143,13 +189,31 @@ function cfsResolveServiceDuration_(catalog, mainServiceId, mainServiceTitle, ad
   }
 
   if (main.durationMinutes === null) return { ok: false, errorCode: "INVALID_MAIN_DURATION", message: "Duração inválida em " + main.sheetName + "!F" + main.row + "." };
-  var total = main.durationMinutes, resolvedAdditional = [];
+  var total = main.durationMinutes, resolvedAdditional = [], seenAdditional = {};
   for (var a = 0; a < addIds.length; a++) {
     var addId = String(addIds[a] || "").trim();
-    var addMatches = catalog.byId[addId] || [];
-    if (!addId || addMatches.length !== 1 || addMatches[0].durationMinutes === null) {
+    if (!addId) {
       return { ok: false, errorCode: "INVALID_ADDITIONAL_DURATION", message: "Serviço adicional ausente, duplicado ou sem duração válida: " + addId };
     }
+    var finishingAddon = cfsResolveFinishingAddonDuration_(addId);
+    if (finishingAddon) {
+      var finishingKey = String(finishingAddon.id).toLowerCase();
+      if (finishingKey === String(main.id).toLowerCase() || seenAdditional[finishingKey]) {
+        return { ok: false, errorCode: "INVALID_ADDITIONAL_DURATION", message: "Serviço adicional duplicado: " + addId };
+      }
+      seenAdditional[finishingKey] = true;
+      resolvedAdditional.push(finishingAddon);
+      continue;
+    }
+    var addMatches = catalog.byId[addId] || [];
+    if (addMatches.length !== 1 || addMatches[0].durationMinutes === null) {
+      return { ok: false, errorCode: "INVALID_ADDITIONAL_DURATION", message: "Serviço adicional ausente, duplicado ou sem duração válida: " + addId };
+    }
+    var addKey = String(addMatches[0].id).toLowerCase();
+    if (addKey === String(main.id).toLowerCase() || seenAdditional[addKey]) {
+      return { ok: false, errorCode: "INVALID_ADDITIONAL_DURATION", message: "Serviço adicional duplicado: " + addId };
+    }
+    seenAdditional[addKey] = true;
     total += addMatches[0].durationMinutes;
     resolvedAdditional.push(addMatches[0]);
   }

@@ -24,6 +24,20 @@ test('Google Apps Script live read: getServices returns official catalogue', asy
   assert.ok(sample.title, 'service has title');
   assert.ok(typeof sample.price === 'number', 'service price is number');
   assert.ok(sample.priceFormatted, 'service has formatted price');
+
+  assert.ok(Array.isArray(data.addons), 'getServices must expose authoritative addons array');
+  const gelAddon = data.addons.find(a => a.id === 'adicional-esmaltacao-em-gel');
+  assert.ok(gelAddon, 'adicional-esmaltacao-em-gel must exist in official addons catalog');
+  assert.strictEqual(gelAddon.title, 'Esmaltação em Gel');
+  assert.strictEqual(gelAddon.price, 25);
+  assert.strictEqual(gelAddon.priceFormatted, 'R$ 25,00');
+  assert.strictEqual(gelAddon.durationMinutes, 0);
+  assert.strictEqual(gelAddon.active, true);
+  assert.ok(Array.isArray(gelAddon.legacyIds) && gelAddon.legacyIds.includes('addon-gel'));
+
+  const manutencao = data.services.find(s => s.id === 'manutencao-fibra-vidro');
+  assert.ok(manutencao, 'manutencao-fibra-vidro must exist in official services catalog');
+  assert.strictEqual(manutencao.price, 120);
 });
 
 test('Google Apps Script live read: getPublicStudioAddress returns official studio address', async () => {

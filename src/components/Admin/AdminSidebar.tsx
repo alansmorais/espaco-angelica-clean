@@ -44,7 +44,7 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
       icon: 'group'
     },
     { id: 'financeiro-servicos', label: 'Financeiro & Serviços', icon: 'diamond' },
-    { id: 'configuracoes', label: 'Configurações Espaço', icon: 'tune' }
+    { id: 'configuracoes', label: 'Horários & Configurações', icon: 'tune' }
   ];
 
   return (

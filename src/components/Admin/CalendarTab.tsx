@@ -14,6 +14,7 @@ import { EditAppointmentModal } from '../Modals/EditAppointmentModal';
 interface CalendarTabProps {
   onOpenBlockModal: (date?: string) => void;
   onOpenExtraEncaixeModal: () => void;
+  onOpenScheduleSettings?: () => void;
   onSelectClientForDossier: (clientName: string) => void;
   appointments?: Appointment[];
   timeSlots?: TimeSlotConfig[];
@@ -28,6 +29,7 @@ interface CalendarTabProps {
 export const CalendarTab: React.FC<CalendarTabProps> = ({
   onOpenBlockModal,
   onOpenExtraEncaixeModal,
+  onOpenScheduleSettings,
   onSelectClientForDossier,
   appointments = [],
   timeSlots = [],
@@ -195,6 +197,16 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
             >
               <span className={`material-symbols-outlined text-[17px] text-[#9A7410] ${isSyncingCalendar ? 'animate-spin' : ''}`}>sync</span>
               <span>{isSyncingCalendar ? 'Sincronizando...' : 'Sincronizar Google Agenda'}</span>
+            </button>
+          )}
+          {onOpenScheduleSettings && (
+            <button
+              type="button"
+              onClick={onOpenScheduleSettings}
+              className="flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#FFFFFF] text-[#49382E] hover:text-[#D4AF37] hover:bg-[#FDFBF9] transition-all font-jakarta text-xs font-semibold border border-[#E8D9B5] shadow-xs cursor-pointer"
+            >
+              <span className="material-symbols-outlined text-[17px] text-[#D4AF37]">schedule</span>
+              <span>Horário Geral</span>
             </button>
           )}
           <button

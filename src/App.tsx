@@ -209,13 +209,9 @@ export default function App() {
   const [publicAvailabilityError, setPublicAvailabilityError] = useState<string | null>(null);
   const [selectedService, setSelectedService] = useState<Service | undefined>(undefined);
 
-  // 4: Operating Hours & Time Slots State (Add, Edit, Delete, Block)
-  const defaultTimeSlots: TimeSlotConfig[] = Array.from({ length: 26 }, (_, index) => {
-    const minutes = 7 * 60 + index * 30;
-    const time = `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
-    return { id: `default-${time}`, time, status: 'disponivel', active: true };
-  });
-  const [timeSlots, setTimeSlots] = useState<TimeSlotConfig[]>(() => defaultTimeSlots);
+  // 4: Operating Hours & Optional Fixed Time Slots State
+  // Empty array means automatic 15-min slot generation inside the configured General Operating Hours.
+  const [timeSlots, setTimeSlots] = useState<TimeSlotConfig[]>([]);
   // Default schedule requested by the owner: every day, 07:00–20:00.
   // The administrator can still close individual weekdays or change their hours in Settings.
   const [daySchedules, setDaySchedules] = useState<DayScheduleConfig[]>([
@@ -256,11 +252,11 @@ export default function App() {
         const saved = weekly[dayMap[day.dayKey]];
         return saved && typeof saved === 'object' ? { ...day, isOpen: saved.open === true, openTime: String(saved.openTime || day.openTime), closeTime: String(saved.closeTime || day.closeTime) } : day;
       }));
-      if (Array.isArray(weekly.slots) && weekly.slots.length > 0) setTimeSlots(weekly.slots.filter((slot: any) => slot && typeof slot.id === 'string' && typeof slot.time === 'string'));
+      if (Array.isArray(weekly.slots)) setTimeSlots(weekly.slots.filter((slot: any) => slot && typeof slot.id === 'string' && typeof slot.time === 'string'));
       if (Array.isArray(weekly.dateOverrides)) setDateScheduleOverrides(normalizeDateOverrides(weekly.dateOverrides));
     }).catch(error => console.error('[Schedule config] Read failed:', error));
     return () => { active = false; };
-  }, [appMode]);
+  }, [appMode, adminSessionToken]);
 
   useEffect(() => {
     // Public test mode reads the official payment settings only. No writes occur here.
@@ -388,12 +384,16 @@ export default function App() {
     return true;
   };
 
-  const handleUpdateTimeSlots = async (nextSlots: TimeSlotConfig[]) => {
-    if (await persistWeeklySchedule(daySchedules, nextSlots, dateScheduleOverrides)) setTimeSlots(nextSlots);
+  const handleUpdateTimeSlots = async (nextSlots: TimeSlotConfig[]): Promise<boolean> => {
+    const saved = await persistWeeklySchedule(daySchedules, nextSlots, dateScheduleOverrides);
+    if (saved) setTimeSlots(nextSlots);
+    return saved;
   };
 
-  const handleUpdateDaySchedules = async (nextDays: DayScheduleConfig[]) => {
-    if (await persistWeeklySchedule(nextDays, timeSlots, dateScheduleOverrides)) setDaySchedules(nextDays);
+  const handleUpdateDaySchedules = async (nextDays: DayScheduleConfig[]): Promise<boolean> => {
+    const saved = await persistWeeklySchedule(nextDays, timeSlots, dateScheduleOverrides);
+    if (saved) setDaySchedules(nextDays);
+    return saved;
   };
 
   const handleUpdateDateScheduleOverrides = async (nextOverrides: DateScheduleOverride[]): Promise<boolean> => {
@@ -1334,6 +1334,7 @@ export default function App() {
                     setBlockModalOpen(true);
                   }}
                   onOpenExtraEncaixeModal={() => setEncaixeModalOpen(true)}
+                  onOpenScheduleSettings={() => setAdminTab('configuracoes')}
                   onSelectClientForDossier={_name => {
                     setAdminTab('gestao-clientes');
                   }}

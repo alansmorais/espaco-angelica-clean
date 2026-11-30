@@ -3,7 +3,8 @@ import { TimeSlotConfig, DayScheduleConfig, DateScheduleOverride, ScheduleInterv
 import {
   validateDateOverrideDraft,
   formatDateOverrideIntervals,
-  formatIsoDateWithWeekdayBR
+  formatIsoDateWithWeekdayBR,
+  scheduleTimeToMinutes
 } from '../../services/scheduleOverrideService';
 import { checkWhatsAppStatus, testWhatsAppMessage, fetchWhatsAppLogs, WhatsAppStatus } from '../../services/whatsappService';
 import {
@@ -25,9 +26,9 @@ import { fetchRemoteAppSettings, saveRemoteAppSetting } from '../../services/ema
 interface SettingsTabProps {
   readOnlyPreview?: boolean;
   timeSlots?: TimeSlotConfig[];
-  onUpdateTimeSlots?: (slots: TimeSlotConfig[]) => void;
+  onUpdateTimeSlots?: (slots: TimeSlotConfig[]) => Promise<boolean> | void;
   daySchedules?: DayScheduleConfig[];
-  onUpdateDaySchedules?: (schedules: DayScheduleConfig[]) => void;
+  onUpdateDaySchedules?: (schedules: DayScheduleConfig[]) => Promise<boolean> | void;
   dateScheduleOverrides?: DateScheduleOverride[];
   onUpdateDateScheduleOverrides?: (overrides: DateScheduleOverride[]) => Promise<boolean> | void;
   blacklist?: BlacklistEntry[];
@@ -60,12 +61,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const previewNotice = 'Ação desativada na pré-visualização somente leitura.';
 
   // Local fallbacks if not wired in App
-  // Default editable schedule: every day, 07:00–20:00. Saved official settings still take precedence.
-  const [internalSlots, setInternalSlots] = useState<TimeSlotConfig[]>(Array.from({ length: 26 }, (_, index) => {
-    const minutes = 7 * 60 + index * 30;
-    const time = `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
-    return { id: `default-${time}`, time, status: 'disponivel' as const, active: true };
-  }));
+  const [internalSlots, setInternalSlots] = useState<TimeSlotConfig[]>([]);
   const [internalDays, setInternalDays] = useState<DayScheduleConfig[]>([
     { dayKey: 'seg', dayLabel: 'Segunda-feira', isOpen: true, openTime: '07:00', closeTime: '20:00' },
     { dayKey: 'ter', dayLabel: 'Terça-feira', isOpen: true, openTime: '07:00', closeTime: '20:00' },
@@ -73,7 +69,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     { dayKey: 'qui', dayLabel: 'Quinta-feira', isOpen: true, openTime: '07:00', closeTime: '20:00' },
     { dayKey: 'sex', dayLabel: 'Sexta-feira', isOpen: true, openTime: '07:00', closeTime: '20:00' },
     { dayKey: 'sab', dayLabel: 'Sábado', isOpen: true, openTime: '07:00', closeTime: '20:00' },
-    { dayKey: 'dom', dayLabel: 'Domingo', isOpen: true, openTime: '07:00', closeTime: '20:00' }
+    { dayKey: 'dom', dayLabel: 'Domingo', isOpen: false, openTime: '07:00', closeTime: '20:00' }
   ]);
 
   const [internalBlacklist, setInternalBlacklist] = useState<BlacklistEntry[]>([]);
@@ -87,14 +83,104 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const blacklist = propBlacklist || internalBlacklist;
   const address = propStudioAddress || internalAddress;
 
-  const updateSlots = (newSlots: TimeSlotConfig[]) => {
-    if (onUpdateTimeSlots) onUpdateTimeSlots(newSlots);
-    else setInternalSlots(newSlots);
+  const updateSlots = async (newSlots: TimeSlotConfig[]): Promise<boolean> => {
+    if (onUpdateTimeSlots) {
+      const saved = await onUpdateTimeSlots(newSlots);
+      return saved !== false;
+    }
+    setInternalSlots(newSlots);
+    return true;
   };
 
-  const updateDays = (newDays: DayScheduleConfig[]) => {
-    if (onUpdateDaySchedules) onUpdateDaySchedules(newDays);
-    else setInternalDays(newDays);
+  const updateDays = async (newDays: DayScheduleConfig[]): Promise<boolean> => {
+    if (onUpdateDaySchedules) {
+      const saved = await onUpdateDaySchedules(newDays);
+      return saved !== false;
+    }
+    setInternalDays(newDays);
+    return true;
+  };
+
+  // General Weekly Operating Hours Draft State (explicit Save + bulk apply)
+  const [draftDays, setDraftDays] = useState<DayScheduleConfig[]>(() => days.map(d => ({ ...d })));
+  const [bulkOpenTime, setBulkOpenTime] = useState<string>('09:00');
+  const [bulkCloseTime, setBulkCloseTime] = useState<string>('19:00');
+  const [weeklyFormError, setWeeklyFormError] = useState<string | null>(null);
+  const [isSavingWeeklyHours, setIsSavingWeeklyHours] = useState<boolean>(false);
+  const [showAdvancedSlots, setShowAdvancedSlots] = useState<boolean>(false);
+
+  useEffect(() => {
+    setDraftDays(days.map(d => ({ ...d })));
+  }, [days]);
+
+  const hasUnsavedDayChanges = draftDays.some((draft, index) => {
+    const saved = days[index];
+    if (!saved) return true;
+    return (
+      draft.isOpen !== saved.isOpen ||
+      draft.openTime !== saved.openTime ||
+      draft.closeTime !== saved.closeTime
+    );
+  });
+
+  const handleBulkApplyGeneralHours = (mode: 'seg-sab' | 'seg-sex' | 'open-only' | 'all') => {
+    setWeeklyFormError(null);
+    const openMin = scheduleTimeToMinutes(bulkOpenTime);
+    const closeMin = scheduleTimeToMinutes(bulkCloseTime);
+    if (openMin === null || closeMin === null || closeMin <= openMin) {
+      setWeeklyFormError('Informe um horário geral válido: o encerramento deve ser posterior à abertura.');
+      return;
+    }
+    const targetKeys =
+      mode === 'seg-sab'
+        ? new Set(['seg', 'ter', 'qua', 'qui', 'sex', 'sab'])
+        : mode === 'seg-sex'
+        ? new Set(['seg', 'ter', 'qua', 'qui', 'sex'])
+        : null;
+
+    setDraftDays(current =>
+      current.map(day => {
+        if (mode === 'open-only') {
+          return day.isOpen ? { ...day, openTime: bulkOpenTime, closeTime: bulkCloseTime } : day;
+        }
+        if (mode === 'all') {
+          return { ...day, isOpen: true, openTime: bulkOpenTime, closeTime: bulkCloseTime };
+        }
+        if (targetKeys && targetKeys.has(day.dayKey)) {
+          return { ...day, isOpen: true, openTime: bulkOpenTime, closeTime: bulkCloseTime };
+        }
+        return day;
+      })
+    );
+  };
+
+  const handleSaveGeneralWeeklyHours = async () => {
+    if (readOnlyPreview) { notify(previewNotice); return; }
+    setWeeklyFormError(null);
+
+    for (const day of draftDays) {
+      if (!day.isOpen) continue;
+      const openMin = scheduleTimeToMinutes(day.openTime);
+      const closeMin = scheduleTimeToMinutes(day.closeTime);
+      if (openMin === null || closeMin === null) {
+        setWeeklyFormError(`Informe horários válidos para ${day.dayLabel}.`);
+        return;
+      }
+      if (closeMin <= openMin) {
+        setWeeklyFormError(`Em ${day.dayLabel}, o horário de encerramento deve ser posterior à abertura.`);
+        return;
+      }
+    }
+
+    setIsSavingWeeklyHours(true);
+    try {
+      const saved = await updateDays(draftDays.map(d => ({ ...d })));
+      if (saved) {
+        notify('Horário geral semanal salvo com sucesso na planilha oficial!');
+      }
+    } finally {
+      setIsSavingWeeklyHours(false);
+    }
   };
 
   const updateDateOverrides = async (nextOverrides: DateScheduleOverride[]): Promise<boolean> => {
@@ -536,21 +622,21 @@ Por favor, confirme a disponibilidade e as instruções para o pagamento do sina
     }
   };
 
-  // Handle Day Schedule Toggle
+  // Handle Day Schedule Toggle (updates local draft; persisted when clicking "Salvar Horário Geral")
   const handleToggleDay = (dayKey: string) => {
-    const updated = days.map(d => {
-      if (d.dayKey !== dayKey) return d;
-      const opening = !d.isOpen;
-      // Default opening hours: every day, 07:00–20:00; the owner can close any weekday.
-      return {
-        ...d,
-        isOpen: opening,
-        openTime: opening ? (d.openTime || '07:00') : d.openTime,
-        closeTime: opening ? (d.closeTime || '20:00') : d.closeTime
-      };
-    });
-    updateDays(updated);
-    notify('Dia de expediente atualizado. Horário padrão ao abrir: 07:00 às 20:00; ajuste se necessário.');
+    setWeeklyFormError(null);
+    setDraftDays(current =>
+      current.map(d => {
+        if (d.dayKey !== dayKey) return d;
+        const opening = !d.isOpen;
+        return {
+          ...d,
+          isOpen: opening,
+          openTime: opening ? (d.openTime || bulkOpenTime || '09:00') : d.openTime,
+          closeTime: opening ? (d.closeTime || bulkCloseTime || '19:00') : d.closeTime
+        };
+      })
+    );
   };
   return (
     <div className="flex flex-col gap-6 max-w-5xl text-[#49382E]">
@@ -591,193 +677,99 @@ Por favor, confirme a disponibilidade e as instruções para o pagamento do sina
         </div>
       )}
 
-      {/* Box 1: HORÁRIOS DE ATENDIMENTO (Adicionar, Editar, Deletar, Bloquear) */}
+      {/* Box 1: HORÁRIO GERAL DE FUNCIONAMENTO (SEMANAL) & DATAS ESPECIAIS */}
       <div className="p-6 rounded-2xl bg-[#FFFFFF] border border-[#E8D9B5] shadow-xs space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[#E8D9B5]">
           <div className="flex items-center gap-2">
             <span className="material-symbols-outlined text-[#D4AF37]">schedule</span>
             <div>
               <h3 className="font-syne text-lg text-[#49382E] font-bold">
-                Grade de Horários de Atendimento
+                Horário Geral de Funcionamento (Semanal)
               </h3>
               <span className="font-jakarta text-xs text-[#786C63]">
-                Adicione, edite, exclua ou bloqueie horários. As clientes só verão os horários ativos e desbloqueados.
+                Modifique o horário geral de atendimento em massa ou ajuste dia por dia e clique em &ldquo;Salvar Horário Geral&rdquo;. O agendamento público atualiza automaticamente.
               </span>
             </div>
           </div>
-          <div className="flex items-center gap-2">
-            <span className="px-3 py-1 rounded-full bg-[#FBF2D5] text-[#3C2F00] font-jakarta text-[11px] font-bold border border-[#E8D9B5]">
-              {slots.filter(s => s.status === 'disponivel').length} Disponíveis / {slots.length} Total
+          {hasUnsavedDayChanges && (
+            <span className="px-3 py-1 rounded-full bg-amber-100 text-amber-900 font-jakarta text-[11px] font-bold border border-amber-300 self-start sm:self-center">
+              Alterações não salvas
             </span>
-          </div>
+          )}
         </div>
 
-        {/* Quick Add Slot Form */}
-        <form onSubmit={handleAddSlot} className="p-4 rounded-xl bg-[#FDFBF9] border border-[#E8D9B5] flex flex-col sm:flex-row items-center gap-3">
-          <div className="w-full sm:w-36">
-            <label className="block text-[10px] text-[#D4AF37] uppercase tracking-wider font-bold mb-1">
-              Novo Horário
-            </label>
-            <input
-              type="time"
-              required
-              value={newSlotTime}
-              onChange={e => setNewSlotTime(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg bg-[#FFFFFF] text-[#49382E] border border-[#E8D9B5] text-xs font-bold focus:border-[#D4AF37] outline-none"
-            />
+        {/* Bulk General Hours Quick-Apply Bar */}
+        <div className="p-4 rounded-xl bg-[#FDFBF9] border border-[#E8D9B5] space-y-3 font-jakarta text-xs">
+          <div className="flex items-center gap-1.5 text-[#49382E] font-bold">
+            <span className="material-symbols-outlined text-[18px] text-[#D4AF37]">tune</span>
+            <span>Modificar Horário Geral de Uma Vez</span>
           </div>
-
-          <div className="flex-1 w-full">
-            <label className="block text-[10px] text-[#786C63] uppercase tracking-wider font-bold mb-1">
-              Nota / Observação do Horário (Opcional)
-            </label>
-            <input
-              type="text"
-              placeholder="Ex: Turno matutino, Vaga extra, etc."
-              value={newSlotNote}
-              onChange={e => setNewSlotNote(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg bg-[#FFFFFF] text-[#49382E] border border-[#E8D9B5] text-xs focus:border-[#D4AF37] outline-none"
-            />
-          </div>
-
-          <button
-            type="submit"
-            className="w-full sm:w-auto mt-auto px-5 py-2.5 rounded-xl bg-[#D4AF37] text-[#3C2F00] font-jakarta text-xs font-bold hover:bg-[#E5C158] transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-xs shrink-0"
-          >
-            <span className="material-symbols-outlined text-[18px]">add_circle</span>
-            <span>Adicionar Horário</span>
-          </button>
-        </form>
-
-        {/* Time Slots Grid with Edit, Delete, and Block Toggles */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-          {slots.map(slot => {
-            const isBlocked = slot.status === 'bloqueado' || slot.status === 'autoclave' || slot.status === 'almoco';
-            const isEditing = editingSlotId === slot.id;
-
-            return (
-              <div
-                key={slot.id}
-                className={`p-3.5 rounded-xl border transition-all flex flex-col justify-between gap-2.5 shadow-xs ${
-                  isBlocked
-                    ? 'bg-red-50/60 border-red-200'
-                    : 'bg-[#FFFFFF] border-[#E8D9B5] hover:border-[#D4AF37]'
-                }`}
+          <div className="flex flex-col lg:flex-row lg:items-end gap-3">
+            <div className="grid grid-cols-2 gap-3 sm:w-72 shrink-0">
+              <label className="block text-[11px] font-semibold text-[#786C63]">
+                Abre às
+                <input
+                  type="time"
+                  aria-label="Horário geral de abertura"
+                  value={bulkOpenTime}
+                  onChange={e => setBulkOpenTime(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-[#E8D9B5] bg-white px-3 py-2 text-xs font-bold text-[#49382E] focus:border-[#D4AF37] outline-none"
+                />
+              </label>
+              <label className="block text-[11px] font-semibold text-[#786C63]">
+                Fecha às
+                <input
+                  type="time"
+                  aria-label="Horário geral de encerramento"
+                  value={bulkCloseTime}
+                  onChange={e => setBulkCloseTime(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-[#E8D9B5] bg-white px-3 py-2 text-xs font-bold text-[#49382E] focus:border-[#D4AF37] outline-none"
+                />
+              </label>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => handleBulkApplyGeneralHours('seg-sab')}
+                className="px-3.5 py-2 rounded-full bg-[#FBF2D5] hover:bg-[#F3E4A8] text-[#3C2F00] border border-[#D4AF37]/70 text-[11px] font-bold cursor-pointer transition-colors"
               >
-                {isEditing ? (
-                  <div className="space-y-2">
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="time"
-                        value={editingSlotTime}
-                        onChange={e => setEditingSlotTime(e.target.value)}
-                        className="px-2 py-1 rounded bg-[#FFFFFF] text-[#49382E] border border-[#D4AF37] text-xs font-bold"
-                      />
-                      <input
-                        type="text"
-                        placeholder="Nota"
-                        value={editingSlotNote}
-                        onChange={e => setEditingSlotNote(e.target.value)}
-                        className="flex-1 px-2 py-1 rounded bg-[#FFFFFF] text-[#49382E] border border-[#E8D9B5] text-xs"
-                      />
-                    </div>
-                    <div className="flex items-center gap-2 justify-end">
-                      <button
-                        type="button"
-                        onClick={() => handleSaveEditSlot(slot.id)}
-                        className="px-3 py-1 rounded-full bg-[#D4AF37] text-[#3C2F00] text-xs font-bold cursor-pointer"
-                      >
-                        Salvar
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setEditingSlotId(null)}
-                        className="px-2 py-1 text-xs text-[#786C63] cursor-pointer"
-                      >
-                        Cancelar
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <>
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <span className="material-symbols-outlined text-[#D4AF37] text-[20px]">
-                          schedule
-                        </span>
-                        <span className="font-syne text-lg font-bold text-[#49382E] tracking-wide">
-                          {slot.time}
-                        </span>
-                      </div>
-
-                      <span
-                        className={`px-2.5 py-0.5 rounded-full text-[10px] font-jakarta font-bold uppercase tracking-wider ${
-                          isBlocked
-                            ? 'bg-red-100 text-red-800 border border-red-300'
-                            : 'bg-emerald-100 text-emerald-800 border border-emerald-300'
-                        }`}
-                      >
-                        {isBlocked ? 'Bloqueado' : 'Disponível'}
-                      </span>
-                    </div>
-
-                    {slot.note && (
-                      <span className="text-[11px] text-[#786C63] italic">
-                        {slot.note}
-                      </span>
-                    )}
-
-                    <div className="pt-2 border-t border-[#E8D9B5] flex items-center justify-between gap-1">
-                      {/* Block/Unblock Button */}
-                      <button
-                        type="button"
-                        onClick={() => handleToggleBlockSlot(slot.id)}
-                        className={`px-3 py-1 rounded-full text-[11px] font-jakarta font-bold flex items-center gap-1 transition-colors cursor-pointer ${
-                          isBlocked
-                            ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-300'
-                            : 'bg-red-50 text-red-700 hover:bg-red-100 border border-red-300'
-                        }`}
-                        title={isBlocked ? 'Desbloquear para agendamento' : 'Bloquear horário'}
-                      >
-                        <span className="material-symbols-outlined text-[14px]">
-                          {isBlocked ? 'lock_open' : 'lock'}
-                        </span>
-                        <span>{isBlocked ? 'Desbloquear' : 'Bloquear'}</span>
-                      </button>
-
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => handleStartEditSlot(slot)}
-                          className="w-7 h-7 rounded-lg bg-[#F7EFEA] text-[#786C63] hover:text-[#D4AF37] flex items-center justify-center cursor-pointer border border-[#E8D9B5]"
-                          title="Editar horário"
-                        >
-                          <span className="material-symbols-outlined text-[15px]">edit</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteSlot(slot.id, slot.time)}
-                          className="w-7 h-7 rounded-lg bg-[#F7EFEA] text-[#786C63] hover:text-red-600 flex items-center justify-center cursor-pointer border border-[#E8D9B5]"
-                          title="Excluir horário"
-                        >
-                          <span className="material-symbols-outlined text-[15px]">delete</span>
-                        </button>
-                      </div>
-                    </div>
-                  </>
-                )}
-              </div>
-            );
-          })}
+                Aplicar Seg–Sáb
+              </button>
+              <button
+                type="button"
+                onClick={() => handleBulkApplyGeneralHours('seg-sex')}
+                className="px-3.5 py-2 rounded-full bg-white hover:bg-[#FBF2D5] text-[#49382E] border border-[#E8D9B5] text-[11px] font-semibold cursor-pointer transition-colors"
+              >
+                Aplicar Seg–Sex
+              </button>
+              <button
+                type="button"
+                onClick={() => handleBulkApplyGeneralHours('open-only')}
+                className="px-3.5 py-2 rounded-full bg-white hover:bg-[#FBF2D5] text-[#49382E] border border-[#E8D9B5] text-[11px] font-semibold cursor-pointer transition-colors"
+              >
+                Aplicar nos dias abertos
+              </button>
+              <button
+                type="button"
+                onClick={() => handleBulkApplyGeneralHours('all')}
+                className="px-3.5 py-2 rounded-full bg-white hover:bg-[#FBF2D5] text-[#49382E] border border-[#E8D9B5] text-[11px] font-semibold cursor-pointer transition-colors"
+              >
+                Aplicar todos (Seg–Dom)
+              </button>
+            </div>
+          </div>
+          <p className="text-[11px] text-[#786C63]">
+            Você pode aplicar um horário geral acima e depois ajustar qualquer dia individualmente abaixo (ex.: sábado ou domingo fechado) antes de salvar.
+          </p>
         </div>
 
         {/* Days of Week Operating Hours */}
-        <div className="pt-4 border-t border-[#E8D9B5]">
-          <span className="font-syne text-sm text-[#D4AF37] font-bold block mb-3">
-            Dias de Abertura do Espaço:
+        <div className="space-y-3">
+          <span className="font-syne text-sm text-[#D4AF37] font-bold block">
+            Expediente por Dia da Semana:
           </span>
           <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 gap-2">
-            {days.map(d => (
+            {draftDays.map(d => (
               <div
                 key={d.dayKey}
                 className={`p-3 rounded-xl border text-center transition-all ${
@@ -791,7 +783,7 @@ Por favor, confirme a disponibilidade e as instruções para o pagamento do sina
                   type="button"
                   aria-pressed={d.isOpen}
                   onClick={() => handleToggleDay(d.dayKey)}
-                  className={`text-[10px] uppercase font-bold mt-1 block w-full rounded-md py-1 ${d.isOpen ? 'text-[#D4AF37]' : 'text-[#A39A90]'}`}
+                  className={`text-[10px] uppercase font-bold mt-1 block w-full rounded-md py-1 cursor-pointer ${d.isOpen ? 'text-[#D4AF37] hover:bg-[#FBF2D5]' : 'text-[#A39A90] hover:bg-[#F7EFEA]'}`}
                 >
                   {d.isOpen ? 'Aberto' : 'Fechado'} · alterar
                 </button>
@@ -803,7 +795,11 @@ Por favor, confirme a disponibilidade e as instruções para o pagamento do sina
                         type="time"
                         aria-label={`Abertura ${d.dayLabel}`}
                         value={d.openTime || '07:00'}
-                        onChange={event => updateDays(days.map(day => day.dayKey === d.dayKey ? { ...day, openTime: event.target.value } : day))}
+                        onChange={event => {
+                          const value = event.target.value;
+                          setWeeklyFormError(null);
+                          setDraftDays(current => current.map(day => day.dayKey === d.dayKey ? { ...day, openTime: value } : day));
+                        }}
                         className="mt-1 w-full min-w-0 rounded-md border border-[#E8D9B5] bg-white px-2 py-2 text-xs text-[#49382E]"
                       />
                     </label>
@@ -813,7 +809,11 @@ Por favor, confirme a disponibilidade e as instruções para o pagamento do sina
                         type="time"
                         aria-label={`Encerramento ${d.dayLabel}`}
                         value={d.closeTime || '20:00'}
-                        onChange={event => updateDays(days.map(day => day.dayKey === d.dayKey ? { ...day, closeTime: event.target.value } : day))}
+                        onChange={event => {
+                          const value = event.target.value;
+                          setWeeklyFormError(null);
+                          setDraftDays(current => current.map(day => day.dayKey === d.dayKey ? { ...day, closeTime: value } : day));
+                        }}
                         className="mt-1 w-full min-w-0 rounded-md border border-[#E8D9B5] bg-white px-2 py-2 text-xs text-[#49382E]"
                       />
                     </label>
@@ -821,6 +821,38 @@ Por favor, confirme a disponibilidade e as instruções para o pagamento do sina
                 )}
               </div>
             ))}
+          </div>
+
+          {weeklyFormError && (
+            <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 font-jakarta text-xs font-semibold flex items-center gap-2">
+              <span className="material-symbols-outlined text-[18px] text-red-600">error</span>
+              <span>{weeklyFormError}</span>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+            {hasUnsavedDayChanges && (
+              <button
+                type="button"
+                disabled={isSavingWeeklyHours}
+                onClick={() => {
+                  setDraftDays(days.map(d => ({ ...d })));
+                  setWeeklyFormError(null);
+                }}
+                className="px-4 py-2.5 rounded-full bg-[#F7EFEA] hover:bg-[#E8D3C7] text-[#49382E] font-jakarta text-xs font-semibold cursor-pointer disabled:opacity-50"
+              >
+                Descartar alterações
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={isSavingWeeklyHours || (!hasUnsavedDayChanges && !readOnlyPreview)}
+              onClick={() => { void handleSaveGeneralWeeklyHours(); }}
+              className="inline-flex items-center gap-1.5 px-6 py-2.5 rounded-full bg-[#D4AF37] hover:bg-[#E5C158] text-[#3C2F00] font-jakarta text-xs font-bold shadow-xs cursor-pointer transition-all disabled:opacity-50"
+            >
+              <span className="material-symbols-outlined text-[17px]">save</span>
+              <span>{isSavingWeeklyHours ? 'Salvando horário geral...' : 'Salvar Horário Geral'}</span>
+            </button>
           </div>
         </div>
 
@@ -1046,6 +1078,192 @@ Por favor, confirme a disponibilidade e as instruções para o pagamento do sina
             )}
           </div>
         </div>
+      </div>
+
+      {/* Optional Advanced Fixed Slots Box (collapsed by default when using automatic 15-min slots) */}
+      <div className="p-5 rounded-2xl bg-[#FFFFFF] border border-[#E8D9B5] shadow-xs space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <span className="material-symbols-outlined text-[#D4AF37]">view_timeline</span>
+            <div>
+              <h3 className="font-syne text-base text-[#49382E] font-bold">
+                Grade Fixa de Horários (Opcional / Avançado)
+              </h3>
+              <span className="font-jakarta text-xs text-[#786C63]">
+                {slots.length === 0
+                  ? 'Modo automático ativo: o site gera horários automaticamente a cada 15 min dentro do Horário Geral acima.'
+                  : `${slots.filter(s => s.status === 'disponivel').length} horário(s) fixo(s) ativo(s) de ${slots.length} configurado(s).`}
+              </span>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {slots.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (confirm('Voltar para a geração automática a cada 15 min conforme o Horário Geral?')) {
+                    void updateSlots([]).then(ok => { if (ok) notify('Grade automática de 15 em 15 minutos restaurada!'); });
+                  }
+                }}
+                className="px-3.5 py-1.5 rounded-full bg-[#FBF2D5] hover:bg-[#F3E4A8] text-[#3C2F00] border border-[#D4AF37]/60 font-jakarta text-[11px] font-bold cursor-pointer"
+              >
+                Usar modo automático
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowAdvancedSlots(prev => !prev)}
+              className="px-3.5 py-1.5 rounded-full bg-[#FDFBF9] hover:bg-[#F7EFEA] text-[#49382E] border border-[#E8D9B5] font-jakarta text-[11px] font-semibold cursor-pointer inline-flex items-center gap-1"
+            >
+              <span>{showAdvancedSlots ? 'Ocultar grade fixa' : 'Gerenciar horários fixos'}</span>
+              <span className="material-symbols-outlined text-[16px]">
+                {showAdvancedSlots ? 'expand_less' : 'expand_more'}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {showAdvancedSlots && (
+          <div className="space-y-4 pt-3 border-t border-[#E8D9B5]">
+            <form onSubmit={handleAddSlot} className="p-4 rounded-xl bg-[#FDFBF9] border border-[#E8D9B5] flex flex-col sm:flex-row items-center gap-3">
+              <div className="w-full sm:w-36">
+                <label className="block text-[10px] text-[#D4AF37] uppercase tracking-wider font-bold mb-1">
+                  Novo Horário
+                </label>
+                <input
+                  type="time"
+                  required
+                  value={newSlotTime}
+                  onChange={e => setNewSlotTime(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-[#FFFFFF] text-[#49382E] border border-[#E8D9B5] text-xs font-bold focus:border-[#D4AF37] outline-none"
+                />
+              </div>
+
+              <div className="flex-1 w-full">
+                <label className="block text-[10px] text-[#786C63] uppercase tracking-wider font-bold mb-1">
+                  Nota / Observação do Horário (Opcional)
+                </label>
+                <input
+                  type="text"
+                  placeholder="Ex: Turno matutino, Vaga extra, etc."
+                  value={newSlotNote}
+                  onChange={e => setNewSlotNote(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-[#FFFFFF] text-[#49382E] border border-[#E8D9B5] text-xs focus:border-[#D4AF37] outline-none"
+                />
+              </div>
+
+              <button
+                type="submit"
+                className="w-full sm:w-auto mt-auto px-5 py-2.5 rounded-xl bg-[#D4AF37] text-[#3C2F00] font-jakarta text-xs font-bold hover:bg-[#E5C158] transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-xs shrink-0"
+              >
+                <span className="material-symbols-outlined text-[18px]">add_circle</span>
+                <span>Adicionar Horário</span>
+              </button>
+            </form>
+
+            {slots.length > 0 && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {slots.map(slot => {
+                  const isBlocked = slot.status === 'bloqueado' || slot.status === 'autoclave' || slot.status === 'almoco';
+                  const isEditing = editingSlotId === slot.id;
+                  return (
+                    <div
+                      key={slot.id}
+                      className={`p-3.5 rounded-xl border transition-all flex flex-col justify-between gap-2.5 shadow-xs ${
+                        isBlocked ? 'bg-red-50/60 border-red-200' : 'bg-[#FFFFFF] border-[#E8D9B5] hover:border-[#D4AF37]'
+                      }`}
+                    >
+                      {isEditing ? (
+                        <div className="space-y-2">
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="time"
+                              value={editingSlotTime}
+                              onChange={e => setEditingSlotTime(e.target.value)}
+                              className="px-2 py-1 rounded bg-[#FFFFFF] text-[#49382E] border border-[#D4AF37] text-xs font-bold"
+                            />
+                            <input
+                              type="text"
+                              placeholder="Nota"
+                              value={editingSlotNote}
+                              onChange={e => setEditingSlotNote(e.target.value)}
+                              className="flex-1 px-2 py-1 rounded bg-[#FFFFFF] text-[#49382E] border border-[#E8D9B5] text-xs"
+                            />
+                          </div>
+                          <div className="flex items-center gap-2 justify-end">
+                            <button
+                              type="button"
+                              onClick={() => handleSaveEditSlot(slot.id)}
+                              className="px-3 py-1 rounded-full bg-[#D4AF37] text-[#3C2F00] text-xs font-bold cursor-pointer"
+                            >
+                              Salvar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingSlotId(null)}
+                              className="px-2 py-1 text-xs text-[#786C63] cursor-pointer"
+                            >
+                              Cancelar
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="flex items-center justify-between">
+                            <div className="flex items-center gap-2">
+                              <span className="material-symbols-outlined text-[#D4AF37] text-[20px]">schedule</span>
+                              <span className="font-syne text-lg font-bold text-[#49382E] tracking-wide">{slot.time}</span>
+                            </div>
+                            <span
+                              className={`px-2.5 py-0.5 rounded-full text-[10px] font-jakarta font-bold uppercase tracking-wider ${
+                                isBlocked ? 'bg-red-100 text-red-800 border border-red-300' : 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                              }`}
+                            >
+                              {isBlocked ? 'Bloqueado' : 'Disponível'}
+                            </span>
+                          </div>
+                          {slot.note && <span className="text-[11px] text-[#786C63] italic">{slot.note}</span>}
+                          <div className="pt-2 border-t border-[#E8D9B5] flex items-center justify-between gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleToggleBlockSlot(slot.id)}
+                              className={`px-3 py-1 rounded-full text-[11px] font-jakarta font-bold flex items-center gap-1 transition-colors cursor-pointer ${
+                                isBlocked
+                                  ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-300'
+                                  : 'bg-red-50 text-red-700 hover:bg-red-100 border border-red-300'
+                              }`}
+                            >
+                              <span className="material-symbols-outlined text-[14px]">{isBlocked ? 'lock_open' : 'lock'}</span>
+                              <span>{isBlocked ? 'Desbloquear' : 'Bloquear'}</span>
+                            </button>
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleStartEditSlot(slot)}
+                                className="w-7 h-7 rounded-lg bg-[#F7EFEA] text-[#786C63] hover:text-[#D4AF37] flex items-center justify-center cursor-pointer border border-[#E8D9B5]"
+                                title="Editar horário"
+                              >
+                                <span className="material-symbols-outlined text-[15px]">edit</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteSlot(slot.id, slot.time)}
+                                className="w-7 h-7 rounded-lg bg-[#F7EFEA] text-[#786C63] hover:text-red-600 flex items-center justify-center cursor-pointer border border-[#E8D9B5]"
+                                title="Excluir horário"
+                              >
+                                <span className="material-symbols-outlined text-[15px]">delete</span>
+                              </button>
+                            </div>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Box 2: BLOQUEIO DE INADIMPLENTES & EXIGÊNCIA DE PRÉ-PAGAMENTO */}

@@ -242,3 +242,13 @@ test('Frontend scheduleOverrideService and recurrenceService enforce holiday ove
   });
   assert.equal(badDraft.valid, false);
 });
+
+test('SettingsTab provides general weekly hours bulk editor with explicit save and App does not seed fake fixed slots', () => {
+  const settingsSource = fs.readFileSync(path.join(repoRoot, 'src', 'components', 'Admin', 'SettingsTab.tsx'), 'utf8');
+  const appSource = fs.readFileSync(path.join(repoRoot, 'src', 'App.tsx'), 'utf8');
+
+  assert.ok(settingsSource.includes('Horário Geral de Funcionamento (Semanal)'));
+  assert.ok(settingsSource.includes('Modificar Horário Geral de Uma Vez'));
+  assert.ok(settingsSource.includes('Salvar Horário Geral'));
+  assert.ok(appSource.includes('useState<TimeSlotConfig[]>([])'), 'App must default to automatic empty slots so saving general hours never writes 26 hardcoded slots');
+});

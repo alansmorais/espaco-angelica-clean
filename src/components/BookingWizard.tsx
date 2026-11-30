@@ -1579,7 +1579,8 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                 </div>
               </div>
 
-              {/* CTA Final Booking */}
+              {/* Final confirmation is available only on the dedicated review step. */}
+              {bookingStep === 6 && (
               <div className="mt-4 space-y-2">
                 {submissionError && (
                   <div className="p-4 rounded-2xl bg-rose-50 border border-rose-300 text-rose-900 text-xs text-left space-y-2.5 shadow-sm">
@@ -1617,6 +1618,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                   O agendamento será salvo automaticamente no sistema e encaminhado para validação do Pix pela Angélica.
                 </p>
               </div>
+              )}
             </div>
             ) : null}
 

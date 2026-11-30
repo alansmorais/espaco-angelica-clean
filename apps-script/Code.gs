@@ -2397,19 +2397,29 @@ function doPost(e) {
       } catch (folderError) {
         return responseJSON({ status: "error", message: "Não foi possível abrir a pasta oficial de fotos no Google Drive." });
       }
-      var driveFiles = driveFolder.getFiles();
+      var driveFiles;
+      try {
+        driveFiles = driveFolder.getFiles();
+      } catch (listErr) {
+        console.error("listDrivePhotos getFiles failed: " + listErr);
+        return responseJSON({ status: "error", message: "Não foi possível listar os ficheiros da pasta oficial de fotos no Google Drive." });
+      }
       var photos = [];
       while (driveFiles.hasNext()) {
-        var driveFile = driveFiles.next();
-        if (driveFile.isTrashed() || String(driveFile.getMimeType() || "").indexOf("image/") !== 0) continue;
-        var fileId = driveFile.getId();
-        photos.push({
-          id: fileId,
-          name: driveFile.getName(),
-          url: "https://drive.google.com/uc?export=view&id=" + fileId,
-          thumbnailUrl: "https://drive.google.com/thumbnail?id=" + fileId + "&sz=w600",
-          updatedAt: driveFile.getLastUpdated().toISOString()
-        });
+        try {
+          var driveFile = driveFiles.next();
+          if (driveFile.isTrashed() || String(driveFile.getMimeType() || "").indexOf("image/") !== 0) continue;
+          var fileId = driveFile.getId();
+          photos.push({
+            id: fileId,
+            name: driveFile.getName(),
+            url: "https://drive.google.com/uc?export=view&id=" + fileId,
+            thumbnailUrl: "https://drive.google.com/thumbnail?id=" + fileId + "&sz=w600",
+            updatedAt: driveFile.getLastUpdated().toISOString()
+          });
+        } catch (itemErr) {
+          console.warn("listDrivePhotos skipped inaccessible Drive item: " + itemErr);
+        }
       }
       photos.sort(function(a, b) { return String(b.updatedAt).localeCompare(String(a.updatedAt)); });
       return responseJSON({ status: "success", photos: photos, total: photos.length });
@@ -2436,8 +2446,26 @@ function doPost(e) {
         var decoded = Utilities.base64Decode(data.imageBase64);
         var fileName = data.fileName || ("servico-" + new Date().getTime() + ".jpg");
         var blob = Utilities.newBlob(decoded, contentType, fileName);
-        var file = folder.createFile(blob);
-        file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+        var file;
+        try {
+          file = folder.createFile(blob);
+        } catch (createErr) {
+          console.error("uploadPhoto createFile failed: " + createErr);
+          return responseJSON({
+            status: "error",
+            code: "DRIVE_WRITE_DENIED",
+            message: "Sem permissão de escrita na pasta oficial do Google Drive. Confirme se a conta que executa o Apps Script tem acesso de Editor na pasta."
+          });
+        }
+        var sharingApplied = true;
+        try {
+          file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+        } catch (shareErr) {
+          // Quando a pasta oficial pertence a outra conta e restringe alteração de partilha por editores,
+          // o ficheiro já criado herda a permissão de visualização da pasta. Não abortar o upload.
+          sharingApplied = false;
+          console.warn("uploadPhoto: file created (" + file.getId() + ") without explicit setSharing (inherited folder ACL): " + shareErr);
+        }
         var fileId = file.getId();
         // URL direta para incorporar a imagem em cartões, ícones e catálogo público.
         var photoUrl = "https://drive.google.com/uc?export=view&id=" + fileId;
@@ -2445,7 +2473,9 @@ function doPost(e) {
         return responseJSON({
           status: "success",
           url: photoUrl,
+          thumbnailUrl: "https://drive.google.com/thumbnail?id=" + fileId + "&sz=w600",
           fileId: fileId,
+          sharingApplied: sharingApplied,
           message: "Foto armazenada com sucesso no Google Drive."
         });
       } finally {

@@ -18,7 +18,11 @@ import {
   WhatsAppConfig,
   PaymentConfig
 } from './types';
-import { normalizeDateOverrides } from './services/scheduleOverrideService';
+import {
+  normalizeDateOverrides,
+  normalizeIntervalsList,
+  getDayConfigIntervals
+} from './services/scheduleOverrideService';
 import { playDiscreteAdminNotificationSound, registerUserInteraction } from './services/soundNotificationService';
 import { calculateDeposit40, formatBRL } from './services/notificationTemplates';
 import {
@@ -250,7 +254,19 @@ export default function App() {
       const dayMap: Record<string, string> = { seg: 'monday', ter: 'tuesday', qua: 'wednesday', qui: 'thursday', sex: 'friday', sab: 'saturday', dom: 'sunday' };
       setDaySchedules(current => current.map(day => {
         const saved = weekly[dayMap[day.dayKey]];
-        return saved && typeof saved === 'object' ? { ...day, isOpen: saved.open === true, openTime: String(saved.openTime || day.openTime), closeTime: String(saved.closeTime || day.closeTime) } : day;
+        if (!saved || typeof saved !== 'object') return day;
+        const savedIntervals = normalizeIntervalsList(saved.intervals);
+        const openTime = savedIntervals[0]?.openTime || String(saved.openTime || day.openTime);
+        const closeTime = savedIntervals[savedIntervals.length - 1]?.closeTime || String(saved.closeTime || day.closeTime);
+        return {
+          ...day,
+          isOpen: saved.open === true,
+          openTime,
+          closeTime,
+          intervals: saved.open === true
+            ? (savedIntervals.length > 0 ? savedIntervals : [{ openTime, closeTime }])
+            : []
+        };
       }));
       if (Array.isArray(weekly.slots)) setTimeSlots(weekly.slots.filter((slot: any) => slot && typeof slot.id === 'string' && typeof slot.time === 'string'));
       if (Array.isArray(weekly.dateOverrides)) setDateScheduleOverrides(normalizeDateOverrides(weekly.dateOverrides));
@@ -374,7 +390,25 @@ export default function App() {
     };
     nextDays.forEach(day => {
       const key = dayMap[day.dayKey];
-      if (key) weeklySchedule[key] = { open: day.isOpen, openTime: day.openTime, closeTime: day.closeTime };
+      if (!key) return;
+      if (day.isOpen) {
+        const dayIntervals = getDayConfigIntervals(day);
+        const openTime = dayIntervals[0]?.openTime || day.openTime;
+        const closeTime = dayIntervals[dayIntervals.length - 1]?.closeTime || day.closeTime;
+        weeklySchedule[key] = {
+          open: true,
+          openTime,
+          closeTime,
+          intervals: dayIntervals.length > 0 ? dayIntervals : [{ openTime, closeTime }]
+        };
+      } else {
+        weeklySchedule[key] = {
+          open: false,
+          openTime: day.openTime,
+          closeTime: day.closeTime,
+          intervals: []
+        };
+      }
     });
     const result = await saveRemoteWeeklySchedule(weeklySchedule, adminSessionToken);
     if (!result.success) {
@@ -493,9 +527,19 @@ export default function App() {
           const dayMap: Record<string, string> = { seg: 'monday', ter: 'tuesday', qua: 'wednesday', qui: 'thursday', sex: 'friday', sab: 'saturday', dom: 'sunday' };
           setDaySchedules(current => current.map(day => {
             const saved = weekly[dayMap[day.dayKey]];
-            return saved && typeof saved === 'object'
-              ? { ...day, isOpen: saved.open === true, openTime: String(saved.openTime || day.openTime), closeTime: String(saved.closeTime || day.closeTime) }
-              : day;
+            if (!saved || typeof saved !== 'object') return day;
+            const savedIntervals = normalizeIntervalsList(saved.intervals);
+            const openTime = savedIntervals[0]?.openTime || String(saved.openTime || day.openTime);
+            const closeTime = savedIntervals[savedIntervals.length - 1]?.closeTime || String(saved.closeTime || day.closeTime);
+            return {
+              ...day,
+              isOpen: saved.open === true,
+              openTime,
+              closeTime,
+              intervals: saved.open === true
+                ? (savedIntervals.length > 0 ? savedIntervals : [{ openTime, closeTime }])
+                : []
+            };
           }));
           if (Array.isArray(weekly.slots)) {
             setTimeSlots(weekly.slots.filter((slot: any) => slot && typeof slot.id === 'string' && typeof slot.time === 'string'));

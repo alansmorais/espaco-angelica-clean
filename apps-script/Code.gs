@@ -1292,6 +1292,74 @@ function getPublicAvailabilityData() {
   };
 }
 
+function validateAndNormalizeScheduleIntervals_(rawIntervals, contextLabel) {
+  if (!Array.isArray(rawIntervals) || rawIntervals.length === 0) {
+    throw new Error("Informe pelo menos um turno de atendimento para " + contextLabel + ".");
+  }
+  var parsed = [];
+  for (var j = 0; j < rawIntervals.length; j++) {
+    var interval = rawIntervals[j];
+    var openTime = normalizeBookingTime(interval && interval.openTime);
+    var closeTime = normalizeBookingTime(interval && interval.closeTime);
+    if (!isValidBookingTime(openTime) || !isValidBookingTime(closeTime)) {
+      throw new Error("Horários inválidos em " + contextLabel + ".");
+    }
+    var openMin = timeToMinutes(openTime);
+    var closeMin = timeToMinutes(closeTime);
+    if (openMin === null || closeMin === null || closeMin <= openMin) {
+      throw new Error("O encerramento deve ser posterior à abertura em " + contextLabel + ".");
+    }
+    parsed.push({ openTime: openTime, closeTime: closeTime, _openMin: openMin, _closeMin: closeMin });
+  }
+  parsed.sort(function(a, b) { return a._openMin - b._openMin; });
+  for (var k = 1; k < parsed.length; k++) {
+    if (parsed[k]._openMin < parsed[k - 1]._closeMin) {
+      throw new Error("Os turnos em " + contextLabel + " não podem se sobrepor.");
+    }
+  }
+  return parsed.map(function(item) {
+    return { openTime: item.openTime, closeTime: item.closeTime };
+  });
+}
+
+function getDayScheduleIntervals_(dayConfig) {
+  if (!dayConfig || dayConfig.open === false) return [];
+  if (Array.isArray(dayConfig.intervals) && dayConfig.intervals.length > 0) {
+    var valid = [];
+    for (var i = 0; i < dayConfig.intervals.length; i++) {
+      var item = dayConfig.intervals[i];
+      var open = normalizeBookingTime(item && item.openTime);
+      var close = normalizeBookingTime(item && item.closeTime);
+      var openMin = timeToMinutes(open);
+      var closeMin = timeToMinutes(close);
+      if (openMin !== null && closeMin !== null && closeMin > openMin) {
+        valid.push({ openTime: open, closeTime: close });
+      }
+    }
+    if (valid.length > 0) return valid;
+  }
+  var fallbackOpen = normalizeBookingTime(dayConfig.openTime);
+  var fallbackClose = normalizeBookingTime(dayConfig.closeTime);
+  var fOpenMin = timeToMinutes(fallbackOpen);
+  var fCloseMin = timeToMinutes(fallbackClose);
+  if (fOpenMin !== null && fCloseMin !== null && fCloseMin > fOpenMin) {
+    return [{ openTime: fallbackOpen, closeTime: fallbackClose }];
+  }
+  return [];
+}
+
+function doesSlotFitAnyInterval_(startMinutes, endMinutes, intervals) {
+  if (!Array.isArray(intervals) || intervals.length === 0) return false;
+  for (var i = 0; i < intervals.length; i++) {
+    var oOpen = timeToMinutes(String(intervals[i].openTime || ""));
+    var oClose = timeToMinutes(String(intervals[i].closeTime || ""));
+    if (oOpen !== null && oClose !== null && startMinutes >= oOpen && endMinutes <= oClose) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function findDateScheduleOverride_(weekly, dateKey) {
   if (!weekly || !Array.isArray(weekly.dateOverrides)) return null;
   var normalizedTarget = normalizeBookingDate(dateKey);
@@ -1403,16 +1471,7 @@ function validateAgainstSavedSchedule(dateKey, timeKey, durationMinutes) {
       };
     }
     var overrideIntervals = Array.isArray(dateOverride.intervals) ? dateOverride.intervals : [];
-    var fitsAnyInterval = false;
-    for (var oi = 0; oi < overrideIntervals.length; oi++) {
-      var oOpen = timeToMinutes(String(overrideIntervals[oi].openTime || ""));
-      var oClose = timeToMinutes(String(overrideIntervals[oi].closeTime || ""));
-      if (oOpen !== null && oClose !== null && start >= oOpen && end <= oClose) {
-        fitsAnyInterval = true;
-        break;
-      }
-    }
-    if (!fitsAnyInterval) {
+    if (!doesSlotFitAnyInterval_(start, end, overrideIntervals)) {
       return {
         allowed: false,
         message: "Este horário está fora do expediente especial configurado para esta data. Escolha outro horário."
@@ -1422,9 +1481,8 @@ function validateAgainstSavedSchedule(dateKey, timeKey, durationMinutes) {
     var day = weekly[dayName];
     if (day.open === false) return { allowed: false, message: "O atelier não atende neste dia. Escolha outra data." };
     if (day.open === true) {
-      var open = timeToMinutes(String(day.openTime || ""));
-      var close = timeToMinutes(String(day.closeTime || ""));
-      if (open === null || close === null || start < open || end > close) {
+      var dayIntervals = getDayScheduleIntervals_(day);
+      if (!doesSlotFitAnyInterval_(start, end, dayIntervals)) {
         return { allowed: false, message: "Este horário está fora do expediente configurado. Escolha outro horário." };
       }
     }
@@ -3663,6 +3721,7 @@ function saveWeeklyScheduleConfig(schedule) {
     "friday", "saturday", "sunday"
   ];
 
+  var normalizedDays = {};
   allowedDays.forEach(function(day) {
     var config = schedule[day];
     if (config === undefined) return;
@@ -3671,13 +3730,23 @@ function saveWeeklyScheduleConfig(schedule) {
     }
 
     if (config.open === true) {
-      if (!isValidBookingTime(String(config.openTime || "")) ||
-          !isValidBookingTime(String(config.closeTime || ""))) {
-        throw new Error("Horários inválidos para " + day + ".");
-      }
-      if (timeToMinutes(config.closeTime) <= timeToMinutes(config.openTime)) {
-        throw new Error("O encerramento deve ser posterior à abertura em " + day + ".");
-      }
+      var rawDayIntervals = Array.isArray(config.intervals) && config.intervals.length > 0
+        ? config.intervals
+        : [{ openTime: String(config.openTime || ""), closeTime: String(config.closeTime || "") }];
+      var normalizedDayIntervals = validateAndNormalizeScheduleIntervals_(rawDayIntervals, day);
+      normalizedDays[day] = {
+        open: true,
+        openTime: normalizedDayIntervals[0].openTime,
+        closeTime: normalizedDayIntervals[normalizedDayIntervals.length - 1].closeTime,
+        intervals: normalizedDayIntervals
+      };
+    } else {
+      normalizedDays[day] = {
+        open: false,
+        openTime: normalizeBookingTime(config.openTime) || "07:00",
+        closeTime: normalizeBookingTime(config.closeTime) || "20:00",
+        intervals: []
+      };
     }
   });
 
@@ -3709,7 +3778,7 @@ function saveWeeklyScheduleConfig(schedule) {
 
     var scheduleToSave = {};
     Object.keys(schedule).forEach(function(k) {
-      scheduleToSave[k] = schedule[k];
+      scheduleToSave[k] = normalizedDays[k] !== undefined ? normalizedDays[k] : schedule[k];
     });
     scheduleToSave.dateOverrides = hasExplicitDateOverrides
       ? normalizedDateOverrides

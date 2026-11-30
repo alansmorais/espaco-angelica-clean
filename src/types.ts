@@ -227,6 +227,7 @@ export interface DayScheduleConfig {
   isOpen: boolean;
   openTime: string;
   closeTime: string;
+  intervals?: ScheduleInterval[]; // Optional multi-shift schedule (e.g. morning + afternoon)
 }
 
 export interface BlacklistEntry {

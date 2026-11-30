@@ -154,6 +154,74 @@ export function findDateScheduleOverride(
   return overrides.find(item => item.date === cleanKey);
 }
 
+export function normalizeIntervalsList(raw: unknown): ScheduleInterval[] {
+  if (!Array.isArray(raw)) return [];
+  const parsed: Array<{ openTime: string; closeTime: string; openMin: number; closeMin: number }> = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const openTime = normalizeScheduleTime(String(obj.openTime || ''));
+    const closeTime = normalizeScheduleTime(String(obj.closeTime || ''));
+    const openMin = scheduleTimeToMinutes(openTime);
+    const closeMin = scheduleTimeToMinutes(closeTime);
+    if (openMin !== null && closeMin !== null && closeMin > openMin) {
+      parsed.push({ openTime, closeTime, openMin, closeMin });
+    }
+  }
+  parsed.sort((a, b) => a.openMin - b.openMin);
+  return parsed.map(item => ({ openTime: item.openTime, closeTime: item.closeTime }));
+}
+
+export function validateIntervalsList(
+  rawIntervals: ScheduleInterval[],
+  contextLabel: string
+): { valid: boolean; error?: string; normalized?: ScheduleInterval[] } {
+  if (!Array.isArray(rawIntervals) || rawIntervals.length === 0) {
+    return { valid: false, error: `Informe pelo menos um turno para ${contextLabel}.` };
+  }
+  const parsed: Array<{ openTime: string; closeTime: string; openMin: number; closeMin: number }> = [];
+  for (let i = 0; i < rawIntervals.length; i++) {
+    const openTime = normalizeScheduleTime(rawIntervals[i]?.openTime || '');
+    const closeTime = normalizeScheduleTime(rawIntervals[i]?.closeTime || '');
+    const openMin = scheduleTimeToMinutes(openTime);
+    const closeMin = scheduleTimeToMinutes(closeTime);
+    if (openMin === null || closeMin === null) {
+      return { valid: false, error: `Informe horários válidos no turno ${i + 1} de ${contextLabel}.` };
+    }
+    if (closeMin <= openMin) {
+      return { valid: false, error: `No turno ${i + 1} de ${contextLabel}, o encerramento deve ser posterior à abertura.` };
+    }
+    parsed.push({ openTime, closeTime, openMin, closeMin });
+  }
+  parsed.sort((a, b) => a.openMin - b.openMin);
+  for (let i = 1; i < parsed.length; i++) {
+    if (parsed[i].openMin < parsed[i - 1].closeMin) {
+      return {
+        valid: false,
+        error: `Em ${contextLabel}, os turnos (${parsed[i - 1].openTime}–${parsed[i - 1].closeTime} e ${parsed[i].openTime}–${parsed[i].closeTime}) não podem se sobrepor.`
+      };
+    }
+  }
+  return {
+    valid: true,
+    normalized: parsed.map(item => ({ openTime: item.openTime, closeTime: item.closeTime }))
+  };
+}
+
+export function getDayConfigIntervals(day: Pick<DayScheduleConfig, 'isOpen' | 'openTime' | 'closeTime' | 'intervals'>): ScheduleInterval[] {
+  if (!day || !day.isOpen) return [];
+  const fromArray = normalizeIntervalsList(day.intervals);
+  if (fromArray.length > 0) return fromArray;
+  const openTime = normalizeScheduleTime(day.openTime || '07:00') || '07:00';
+  const closeTime = normalizeScheduleTime(day.closeTime || '19:30') || '19:30';
+  const openMin = scheduleTimeToMinutes(openTime);
+  const closeMin = scheduleTimeToMinutes(closeTime);
+  if (openMin !== null && closeMin !== null && closeMin > openMin) {
+    return [{ openTime, closeTime }];
+  }
+  return [];
+}
+
 export function resolveOperatingHoursForDate(
   dateKey: string,
   daySchedules?: DayScheduleConfig[],
@@ -182,9 +250,10 @@ export function resolveOperatingHoursForDate(
       if (!dayConfig.isOpen) {
         return { isOpen: false, intervals: [], source: 'weekly', label: dayConfig.dayLabel };
       }
+      const dayIntervals = getDayConfigIntervals(dayConfig);
       return {
-        isOpen: true,
-        intervals: [{ openTime: dayConfig.openTime || '07:00', closeTime: dayConfig.closeTime || '19:30' }],
+        isOpen: dayIntervals.length > 0,
+        intervals: dayIntervals,
         source: 'weekly',
         label: dayConfig.dayLabel
       };

@@ -4,7 +4,8 @@ import {
   validateDateOverrideDraft,
   formatDateOverrideIntervals,
   formatIsoDateWithWeekdayBR,
-  scheduleTimeToMinutes
+  getDayConfigIntervals,
+  validateIntervalsList
 } from '../../services/scheduleOverrideService';
 import { checkWhatsAppStatus, testWhatsAppMessage, fetchWhatsAppLogs, WhatsAppStatus } from '../../services/whatsappService';
 import {
@@ -101,55 +102,141 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     return true;
   };
 
-  // General Weekly Operating Hours Draft State (explicit Save + bulk apply)
-  const [draftDays, setDraftDays] = useState<DayScheduleConfig[]>(() => days.map(d => ({ ...d })));
-  const [bulkOpenTime, setBulkOpenTime] = useState<string>('09:00');
-  const [bulkCloseTime, setBulkCloseTime] = useState<string>('19:00');
+  const normalizeDraftDay = (d: DayScheduleConfig): DayScheduleConfig => {
+    const resolvedIntervals = d.isOpen
+      ? (Array.isArray(d.intervals) && d.intervals.length > 0
+          ? d.intervals.map(item => ({ openTime: item.openTime, closeTime: item.closeTime }))
+          : [{ openTime: d.openTime || '07:00', closeTime: d.closeTime || '19:00' }])
+      : [];
+    return {
+      ...d,
+      openTime: resolvedIntervals[0]?.openTime || d.openTime || '07:00',
+      closeTime: resolvedIntervals[resolvedIntervals.length - 1]?.closeTime || d.closeTime || '19:00',
+      intervals: resolvedIntervals
+    };
+  };
+
+  // General Weekly Operating Hours Draft State (supports 1 or more shifts per day + bulk apply)
+  const [draftDays, setDraftDays] = useState<DayScheduleConfig[]>(() => days.map(normalizeDraftDay));
+  const [bulkIntervals, setBulkIntervals] = useState<ScheduleInterval[]>([
+    { openTime: '09:30', closeTime: '10:50' },
+    { openTime: '13:30', closeTime: '19:00' }
+  ]);
   const [weeklyFormError, setWeeklyFormError] = useState<string | null>(null);
   const [isSavingWeeklyHours, setIsSavingWeeklyHours] = useState<boolean>(false);
   const [showAdvancedSlots, setShowAdvancedSlots] = useState<boolean>(false);
 
   useEffect(() => {
-    setDraftDays(days.map(d => ({ ...d })));
+    setDraftDays(days.map(normalizeDraftDay));
   }, [days]);
+
+  const serializeDayForCompare = (d: DayScheduleConfig) => {
+    const ints = d.isOpen ? getDayConfigIntervals(d) : [];
+    return JSON.stringify({ isOpen: d.isOpen, intervals: ints });
+  };
 
   const hasUnsavedDayChanges = draftDays.some((draft, index) => {
     const saved = days[index];
     if (!saved) return true;
-    return (
-      draft.isOpen !== saved.isOpen ||
-      draft.openTime !== saved.openTime ||
-      draft.closeTime !== saved.closeTime
-    );
+    return serializeDayForCompare(draft) !== serializeDayForCompare(saved);
   });
 
-  const handleBulkApplyGeneralHours = (mode: 'seg-sab' | 'seg-sex' | 'open-only' | 'all') => {
+  const handleBulkApplyGeneralHours = (mode: 'seg-qua-sex' | 'ter-qui' | 'seg-sex' | 'seg-sab' | 'open-only' | 'all') => {
     setWeeklyFormError(null);
-    const openMin = scheduleTimeToMinutes(bulkOpenTime);
-    const closeMin = scheduleTimeToMinutes(bulkCloseTime);
-    if (openMin === null || closeMin === null || closeMin <= openMin) {
-      setWeeklyFormError('Informe um horário geral válido: o encerramento deve ser posterior à abertura.');
+    const validation = validateIntervalsList(bulkIntervals, 'o Horário Geral');
+    if (!validation.valid || !validation.normalized) {
+      setWeeklyFormError(validation.error || 'Informe turnos válidos no Horário Geral.');
       return;
     }
-    const targetKeys =
-      mode === 'seg-sab'
-        ? new Set(['seg', 'ter', 'qua', 'qui', 'sex', 'sab'])
-        : mode === 'seg-sex'
-        ? new Set(['seg', 'ter', 'qua', 'qui', 'sex'])
-        : null;
+    const cleanIntervals = validation.normalized;
+    const firstOpen = cleanIntervals[0].openTime;
+    const lastClose = cleanIntervals[cleanIntervals.length - 1].closeTime;
+
+    const targetMap: Record<string, Set<string>> = {
+      'seg-qua-sex': new Set(['seg', 'qua', 'sex']),
+      'ter-qui': new Set(['ter', 'qui']),
+      'seg-sex': new Set(['seg', 'ter', 'qua', 'qui', 'sex']),
+      'seg-sab': new Set(['seg', 'ter', 'qua', 'qui', 'sex', 'sab'])
+    };
+    const targetKeys = targetMap[mode] || null;
 
     setDraftDays(current =>
       current.map(day => {
-        if (mode === 'open-only') {
-          return day.isOpen ? { ...day, openTime: bulkOpenTime, closeTime: bulkCloseTime } : day;
-        }
-        if (mode === 'all') {
-          return { ...day, isOpen: true, openTime: bulkOpenTime, closeTime: bulkCloseTime };
-        }
-        if (targetKeys && targetKeys.has(day.dayKey)) {
-          return { ...day, isOpen: true, openTime: bulkOpenTime, closeTime: bulkCloseTime };
-        }
-        return day;
+        const shouldApply =
+          mode === 'all' ||
+          (mode === 'open-only' && day.isOpen) ||
+          (targetKeys !== null && targetKeys.has(day.dayKey));
+        if (!shouldApply) return day;
+        return {
+          ...day,
+          isOpen: true,
+          openTime: firstOpen,
+          closeTime: lastClose,
+          intervals: cleanIntervals.map(item => ({ ...item }))
+        };
+      })
+    );
+  };
+
+  const handleUpdateDayShift = (dayKey: string, shiftIndex: number, field: 'openTime' | 'closeTime', value: string) => {
+    setWeeklyFormError(null);
+    setDraftDays(current =>
+      current.map(day => {
+        if (day.dayKey !== dayKey) return day;
+        const currentShifts = Array.isArray(day.intervals) && day.intervals.length > 0
+          ? day.intervals.map(item => ({ ...item }))
+          : [{ openTime: day.openTime || '07:00', closeTime: day.closeTime || '19:00' }];
+        if (!currentShifts[shiftIndex]) return day;
+        currentShifts[shiftIndex] = { ...currentShifts[shiftIndex], [field]: value };
+        return {
+          ...day,
+          openTime: currentShifts[0]?.openTime || day.openTime,
+          closeTime: currentShifts[currentShifts.length - 1]?.closeTime || day.closeTime,
+          intervals: currentShifts
+        };
+      })
+    );
+  };
+
+  const handleAddDayShift = (dayKey: string) => {
+    setWeeklyFormError(null);
+    setDraftDays(current =>
+      current.map(day => {
+        if (day.dayKey !== dayKey) return day;
+        const currentShifts = Array.isArray(day.intervals) && day.intervals.length > 0
+          ? day.intervals.map(item => ({ ...item }))
+          : [{ openTime: day.openTime || '07:00', closeTime: day.closeTime || '10:50' }];
+        const last = currentShifts[currentShifts.length - 1];
+        const nextShift: ScheduleInterval = last && last.closeTime < '13:30'
+          ? { openTime: '13:30', closeTime: '19:00' }
+          : { openTime: '14:00', closeTime: '19:00' };
+        const nextShifts = [...currentShifts, nextShift];
+        return {
+          ...day,
+          isOpen: true,
+          openTime: nextShifts[0].openTime,
+          closeTime: nextShifts[nextShifts.length - 1].closeTime,
+          intervals: nextShifts
+        };
+      })
+    );
+  };
+
+  const handleRemoveDayShift = (dayKey: string, shiftIndex: number) => {
+    setWeeklyFormError(null);
+    setDraftDays(current =>
+      current.map(day => {
+        if (day.dayKey !== dayKey) return day;
+        const currentShifts = Array.isArray(day.intervals) && day.intervals.length > 0
+          ? day.intervals.filter((_, idx) => idx !== shiftIndex)
+          : [];
+        if (currentShifts.length === 0) return day;
+        return {
+          ...day,
+          openTime: currentShifts[0].openTime,
+          closeTime: currentShifts[currentShifts.length - 1].closeTime,
+          intervals: currentShifts
+        };
       })
     );
   };
@@ -158,23 +245,32 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     if (readOnlyPreview) { notify(previewNotice); return; }
     setWeeklyFormError(null);
 
+    const validatedDays: DayScheduleConfig[] = [];
     for (const day of draftDays) {
-      if (!day.isOpen) continue;
-      const openMin = scheduleTimeToMinutes(day.openTime);
-      const closeMin = scheduleTimeToMinutes(day.closeTime);
-      if (openMin === null || closeMin === null) {
-        setWeeklyFormError(`Informe horários válidos para ${day.dayLabel}.`);
+      if (!day.isOpen) {
+        validatedDays.push({ ...day, isOpen: false, intervals: [] });
+        continue;
+      }
+      const rawShifts = Array.isArray(day.intervals) && day.intervals.length > 0
+        ? day.intervals
+        : [{ openTime: day.openTime, closeTime: day.closeTime }];
+      const check = validateIntervalsList(rawShifts, day.dayLabel);
+      if (!check.valid || !check.normalized) {
+        setWeeklyFormError(check.error || `Horários inválidos em ${day.dayLabel}.`);
         return;
       }
-      if (closeMin <= openMin) {
-        setWeeklyFormError(`Em ${day.dayLabel}, o horário de encerramento deve ser posterior à abertura.`);
-        return;
-      }
+      validatedDays.push({
+        ...day,
+        isOpen: true,
+        openTime: check.normalized[0].openTime,
+        closeTime: check.normalized[check.normalized.length - 1].closeTime,
+        intervals: check.normalized
+      });
     }
 
     setIsSavingWeeklyHours(true);
     try {
-      const saved = await updateDays(draftDays.map(d => ({ ...d })));
+      const saved = await updateDays(validatedDays);
       if (saved) {
         notify('Horário geral semanal salvo com sucesso na planilha oficial!');
       }
@@ -629,11 +725,18 @@ Por favor, confirme a disponibilidade e as instruções para o pagamento do sina
       current.map(d => {
         if (d.dayKey !== dayKey) return d;
         const opening = !d.isOpen;
+        if (!opening) {
+          return { ...d, isOpen: false, intervals: [] };
+        }
+        const defaultShifts = Array.isArray(d.intervals) && d.intervals.length > 0
+          ? d.intervals.map(item => ({ ...item }))
+          : [{ openTime: d.openTime || bulkIntervals[0]?.openTime || '09:00', closeTime: d.closeTime || bulkIntervals[0]?.closeTime || '19:00' }];
         return {
           ...d,
-          isOpen: opening,
-          openTime: opening ? (d.openTime || bulkOpenTime || '09:00') : d.openTime,
-          closeTime: opening ? (d.closeTime || bulkCloseTime || '19:00') : d.closeTime
+          isOpen: true,
+          openTime: defaultShifts[0].openTime,
+          closeTime: defaultShifts[defaultShifts.length - 1].closeTime,
+          intervals: defaultShifts
         };
       })
     );
@@ -698,129 +801,216 @@ Por favor, confirme a disponibilidade e as instruções para o pagamento do sina
           )}
         </div>
 
-        {/* Bulk General Hours Quick-Apply Bar */}
+        {/* Bulk General Hours Quick-Apply Bar (supports 1 or 2+ shifts) */}
         <div className="p-4 rounded-xl bg-[#FDFBF9] border border-[#E8D9B5] space-y-3 font-jakarta text-xs">
-          <div className="flex items-center gap-1.5 text-[#49382E] font-bold">
-            <span className="material-symbols-outlined text-[18px] text-[#D4AF37]">tune</span>
-            <span>Modificar Horário Geral de Uma Vez</span>
-          </div>
-          <div className="flex flex-col lg:flex-row lg:items-end gap-3">
-            <div className="grid grid-cols-2 gap-3 sm:w-72 shrink-0">
-              <label className="block text-[11px] font-semibold text-[#786C63]">
-                Abre às
-                <input
-                  type="time"
-                  aria-label="Horário geral de abertura"
-                  value={bulkOpenTime}
-                  onChange={e => setBulkOpenTime(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-[#E8D9B5] bg-white px-3 py-2 text-xs font-bold text-[#49382E] focus:border-[#D4AF37] outline-none"
-                />
-              </label>
-              <label className="block text-[11px] font-semibold text-[#786C63]">
-                Fecha às
-                <input
-                  type="time"
-                  aria-label="Horário geral de encerramento"
-                  value={bulkCloseTime}
-                  onChange={e => setBulkCloseTime(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-[#E8D9B5] bg-white px-3 py-2 text-xs font-bold text-[#49382E] focus:border-[#D4AF37] outline-none"
-                />
-              </label>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-[#49382E] font-bold">
+              <span className="material-symbols-outlined text-[18px] text-[#D4AF37]">tune</span>
+              <span>Modificar Horário Geral de Uma Vez (1 ou mais turnos)</span>
             </div>
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => handleBulkApplyGeneralHours('seg-sab')}
-                className="px-3.5 py-2 rounded-full bg-[#FBF2D5] hover:bg-[#F3E4A8] text-[#3C2F00] border border-[#D4AF37]/70 text-[11px] font-bold cursor-pointer transition-colors"
-              >
-                Aplicar Seg–Sáb
-              </button>
-              <button
-                type="button"
-                onClick={() => handleBulkApplyGeneralHours('seg-sex')}
-                className="px-3.5 py-2 rounded-full bg-white hover:bg-[#FBF2D5] text-[#49382E] border border-[#E8D9B5] text-[11px] font-semibold cursor-pointer transition-colors"
-              >
-                Aplicar Seg–Sex
-              </button>
-              <button
-                type="button"
-                onClick={() => handleBulkApplyGeneralHours('open-only')}
-                className="px-3.5 py-2 rounded-full bg-white hover:bg-[#FBF2D5] text-[#49382E] border border-[#E8D9B5] text-[11px] font-semibold cursor-pointer transition-colors"
-              >
-                Aplicar nos dias abertos
-              </button>
-              <button
-                type="button"
-                onClick={() => handleBulkApplyGeneralHours('all')}
-                className="px-3.5 py-2 rounded-full bg-white hover:bg-[#FBF2D5] text-[#49382E] border border-[#E8D9B5] text-[11px] font-semibold cursor-pointer transition-colors"
-              >
-                Aplicar todos (Seg–Dom)
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => setBulkIntervals(curr => [
+                ...curr,
+                curr.length > 0 && curr[curr.length - 1].closeTime < '13:30'
+                  ? { openTime: '13:30', closeTime: '19:00' }
+                  : { openTime: '14:00', closeTime: '19:00' }
+              ])}
+              className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-[#FBF2D5] hover:bg-[#F3E4A8] text-[#3C2F00] border border-[#D4AF37]/60 text-[11px] font-bold cursor-pointer"
+            >
+              <span className="material-symbols-outlined text-[14px]">add</span>
+              <span>Adicionar turno</span>
+            </button>
           </div>
-          <p className="text-[11px] text-[#786C63]">
-            Você pode aplicar um horário geral acima e depois ajustar qualquer dia individualmente abaixo (ex.: sábado ou domingo fechado) antes de salvar.
-          </p>
-        </div>
 
-        {/* Days of Week Operating Hours */}
-        <div className="space-y-3">
-          <span className="font-syne text-sm text-[#D4AF37] font-bold block">
-            Expediente por Dia da Semana:
-          </span>
-          <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 gap-2">
-            {draftDays.map(d => (
-              <div
-                key={d.dayKey}
-                className={`p-3 rounded-xl border text-center transition-all ${
-                  d.isOpen
-                    ? 'bg-[#FFFFFF] border-[#D4AF37] text-[#49382E] shadow-xs'
-                    : 'bg-[#F7EFEA]/50 border-[#E8D9B5] text-[#A39A90]'
-                }`}
-              >
-                <span className="block font-bold text-xs">{d.dayLabel}</span>
-                <button
-                  type="button"
-                  aria-pressed={d.isOpen}
-                  onClick={() => handleToggleDay(d.dayKey)}
-                  className={`text-[10px] uppercase font-bold mt-1 block w-full rounded-md py-1 cursor-pointer ${d.isOpen ? 'text-[#D4AF37] hover:bg-[#FBF2D5]' : 'text-[#A39A90] hover:bg-[#F7EFEA]'}`}
-                >
-                  {d.isOpen ? 'Aberto' : 'Fechado'} · alterar
-                </button>
-                {d.isOpen && (
-                  <div className="mt-2 space-y-2 text-left" onClick={event => event.stopPropagation()}>
-                    <label className="block text-[10px] font-semibold text-[#786C63]">
-                      Abre
-                      <input
-                        type="time"
-                        aria-label={`Abertura ${d.dayLabel}`}
-                        value={d.openTime || '07:00'}
-                        onChange={event => {
-                          const value = event.target.value;
-                          setWeeklyFormError(null);
-                          setDraftDays(current => current.map(day => day.dayKey === d.dayKey ? { ...day, openTime: value } : day));
-                        }}
-                        className="mt-1 w-full min-w-0 rounded-md border border-[#E8D9B5] bg-white px-2 py-2 text-xs text-[#49382E]"
-                      />
-                    </label>
-                    <label className="block text-[10px] font-semibold text-[#786C63]">
-                      Fecha
-                      <input
-                        type="time"
-                        aria-label={`Encerramento ${d.dayLabel}`}
-                        value={d.closeTime || '20:00'}
-                        onChange={event => {
-                          const value = event.target.value;
-                          setWeeklyFormError(null);
-                          setDraftDays(current => current.map(day => day.dayKey === d.dayKey ? { ...day, closeTime: value } : day));
-                        }}
-                        className="mt-1 w-full min-w-0 rounded-md border border-[#E8D9B5] bg-white px-2 py-2 text-xs text-[#49382E]"
-                      />
-                    </label>
-                  </div>
+          <div className="space-y-2">
+            {bulkIntervals.map((interval, idx) => (
+              <div key={idx} className="flex flex-wrap items-center gap-2 p-2.5 rounded-lg bg-white border border-[#E8D9B5]">
+                <span className="text-[11px] font-bold text-[#D4AF37] min-w-[56px]">
+                  Turno {idx + 1}
+                </span>
+                <label className="flex items-center gap-1.5 text-[11px] text-[#786C63]">
+                  <span>Abre</span>
+                  <input
+                    type="time"
+                    aria-label={`Abertura geral turno ${idx + 1}`}
+                    value={interval.openTime}
+                    onChange={e => setBulkIntervals(curr => curr.map((it, i) => i === idx ? { ...it, openTime: e.target.value } : it))}
+                    className="rounded-md border border-[#E8D9B5] bg-[#FDFBF9] px-2.5 py-1.5 text-xs font-bold text-[#49382E] focus:border-[#D4AF37] outline-none"
+                  />
+                </label>
+                <label className="flex items-center gap-1.5 text-[11px] text-[#786C63]">
+                  <span>Fecha</span>
+                  <input
+                    type="time"
+                    aria-label={`Encerramento geral turno ${idx + 1}`}
+                    value={interval.closeTime}
+                    onChange={e => setBulkIntervals(curr => curr.map((it, i) => i === idx ? { ...it, closeTime: e.target.value } : it))}
+                    className="rounded-md border border-[#E8D9B5] bg-[#FDFBF9] px-2.5 py-1.5 text-xs font-bold text-[#49382E] focus:border-[#D4AF37] outline-none"
+                  />
+                </label>
+                {bulkIntervals.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => setBulkIntervals(curr => curr.filter((_, i) => i !== idx))}
+                    className="ml-auto w-7 h-7 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 flex items-center justify-center cursor-pointer"
+                    title="Remover turno"
+                  >
+                    <span className="material-symbols-outlined text-[15px]">delete</span>
+                  </button>
                 )}
               </div>
             ))}
+          </div>
+
+          <div className="flex flex-wrap gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => handleBulkApplyGeneralHours('seg-qua-sex')}
+              className="px-3.5 py-2 rounded-full bg-[#FBF2D5] hover:bg-[#F3E4A8] text-[#3C2F00] border border-[#D4AF37]/70 text-[11px] font-bold cursor-pointer transition-colors"
+            >
+              Aplicar Seg / Qua / Sex
+            </button>
+            <button
+              type="button"
+              onClick={() => handleBulkApplyGeneralHours('ter-qui')}
+              className="px-3.5 py-2 rounded-full bg-[#FBF2D5] hover:bg-[#F3E4A8] text-[#3C2F00] border border-[#D4AF37]/70 text-[11px] font-bold cursor-pointer transition-colors"
+            >
+              Aplicar Ter / Qui
+            </button>
+            <button
+              type="button"
+              onClick={() => handleBulkApplyGeneralHours('seg-sex')}
+              className="px-3.5 py-2 rounded-full bg-white hover:bg-[#FBF2D5] text-[#49382E] border border-[#E8D9B5] text-[11px] font-semibold cursor-pointer transition-colors"
+            >
+              Aplicar Seg–Sex
+            </button>
+            <button
+              type="button"
+              onClick={() => handleBulkApplyGeneralHours('seg-sab')}
+              className="px-3.5 py-2 rounded-full bg-white hover:bg-[#FBF2D5] text-[#49382E] border border-[#E8D9B5] text-[11px] font-semibold cursor-pointer transition-colors"
+            >
+              Aplicar Seg–Sáb
+            </button>
+            <button
+              type="button"
+              onClick={() => handleBulkApplyGeneralHours('open-only')}
+              className="px-3.5 py-2 rounded-full bg-white hover:bg-[#FBF2D5] text-[#49382E] border border-[#E8D9B5] text-[11px] font-semibold cursor-pointer transition-colors"
+            >
+              Aplicar nos dias abertos
+            </button>
+            <button
+              type="button"
+              onClick={() => handleBulkApplyGeneralHours('all')}
+              className="px-3.5 py-2 rounded-full bg-white hover:bg-[#FBF2D5] text-[#49382E] border border-[#E8D9B5] text-[11px] font-semibold cursor-pointer transition-colors"
+            >
+              Aplicar todos (Seg–Dom)
+            </button>
+          </div>
+          <p className="text-[11px] text-[#786C63]">
+            Cada dia da semana abaixo também aceita 1, 2 ou mais turnos (ex.: <strong>09:30–10:50</strong> e <strong>13:30–19:00</strong>). Depois de ajustar, clique em <strong>Salvar Horário Geral</strong>.
+          </p>
+        </div>
+
+        {/* Days of Week Operating Hours (Multi-Shift Cards) */}
+        <div className="space-y-3">
+          <span className="font-syne text-sm text-[#D4AF37] font-bold block">
+            Expediente por Dia da Semana (com 1 ou mais turnos por dia):
+          </span>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+            {draftDays.map(d => {
+              const dayShifts = d.isOpen
+                ? (Array.isArray(d.intervals) && d.intervals.length > 0
+                    ? d.intervals
+                    : [{ openTime: d.openTime || '07:00', closeTime: d.closeTime || '19:00' }])
+                : [];
+              return (
+                <div
+                  key={d.dayKey}
+                  className={`p-3.5 rounded-xl border transition-all flex flex-col justify-between gap-2.5 ${
+                    d.isOpen
+                      ? 'bg-[#FFFFFF] border-[#D4AF37] text-[#49382E] shadow-xs'
+                      : 'bg-[#F7EFEA]/50 border-[#E8D9B5] text-[#A39A90]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-[#E8D9B5]/70">
+                    <span className="font-syne font-bold text-sm">{d.dayLabel}</span>
+                    <button
+                      type="button"
+                      aria-pressed={d.isOpen}
+                      onClick={() => handleToggleDay(d.dayKey)}
+                      className={`px-2.5 py-0.5 rounded-full text-[10px] uppercase font-bold cursor-pointer border transition-colors ${
+                        d.isOpen
+                          ? 'bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100'
+                          : 'bg-[#F7EFEA] text-[#786C63] border-[#E8D9B5] hover:bg-[#E8D9B5]/50'
+                      }`}
+                    >
+                      {d.isOpen ? 'Aberto' : 'Fechado'}
+                    </button>
+                  </div>
+
+                  {d.isOpen ? (
+                    <div className="space-y-2 text-left" onClick={event => event.stopPropagation()}>
+                      {dayShifts.map((shift, shiftIdx) => (
+                        <div key={shiftIdx} className="p-2 rounded-lg bg-[#FDFBF9] border border-[#E8D9B5] space-y-1.5">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-[#D4AF37]">
+                              {shiftIdx === 0 ? '1º Turno' : `${shiftIdx + 1}º Turno`}
+                            </span>
+                            {dayShifts.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveDayShift(d.dayKey, shiftIdx)}
+                                className="text-[10px] text-red-600 hover:text-red-800 font-semibold cursor-pointer inline-flex items-center gap-0.5"
+                                title="Remover este turno"
+                              >
+                                <span className="material-symbols-outlined text-[13px]">close</span>
+                                <span>Remover</span>
+                              </button>
+                            )}
+                          </div>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <label className="block text-[10px] font-semibold text-[#786C63]">
+                              Abre
+                              <input
+                                type="time"
+                                aria-label={`Abertura ${d.dayLabel} turno ${shiftIdx + 1}`}
+                                value={shift.openTime}
+                                onChange={event => handleUpdateDayShift(d.dayKey, shiftIdx, 'openTime', event.target.value)}
+                                className="mt-0.5 w-full min-w-0 rounded-md border border-[#E8D9B5] bg-white px-2 py-1.5 text-xs font-semibold text-[#49382E]"
+                              />
+                            </label>
+                            <label className="block text-[10px] font-semibold text-[#786C63]">
+                              Fecha
+                              <input
+                                type="time"
+                                aria-label={`Encerramento ${d.dayLabel} turno ${shiftIdx + 1}`}
+                                value={shift.closeTime}
+                                onChange={event => handleUpdateDayShift(d.dayKey, shiftIdx, 'closeTime', event.target.value)}
+                                className="mt-0.5 w-full min-w-0 rounded-md border border-[#E8D9B5] bg-white px-2 py-1.5 text-xs font-semibold text-[#49382E]"
+                              />
+                            </label>
+                          </div>
+                        </div>
+                      ))}
+
+                      <button
+                        type="button"
+                        onClick={() => handleAddDayShift(d.dayKey)}
+                        className="w-full py-1.5 px-2 rounded-lg border border-dashed border-[#D4AF37] bg-[#FBF2D5]/40 hover:bg-[#FBF2D5] text-[#3C2F00] font-jakarta text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors"
+                      >
+                        <span className="material-symbols-outlined text-[14px]">add</span>
+                        <span>{dayShifts.length === 1 ? 'Adicionar 2º turno' : 'Adicionar turno'}</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <p className="font-jakarta text-[11px] text-[#A39A90] py-3 text-center">
+                      Sem atendimento neste dia da semana. Clique em &ldquo;Fechado&rdquo; para abrir.
+                    </p>
+                  )}
+                </div>
+              );
+            })}
           </div>
 
           {weeklyFormError && (
@@ -836,7 +1026,7 @@ Por favor, confirme a disponibilidade e as instruções para o pagamento do sina
                 type="button"
                 disabled={isSavingWeeklyHours}
                 onClick={() => {
-                  setDraftDays(days.map(d => ({ ...d })));
+                  setDraftDays(days.map(normalizeDraftDay));
                   setWeeklyFormError(null);
                 }}
                 className="px-4 py-2.5 rounded-full bg-[#F7EFEA] hover:bg-[#E8D3C7] text-[#49382E] font-jakarta text-xs font-semibold cursor-pointer disabled:opacity-50"

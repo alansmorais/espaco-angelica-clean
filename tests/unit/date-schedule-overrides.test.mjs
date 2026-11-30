@@ -250,5 +250,78 @@ test('SettingsTab provides general weekly hours bulk editor with explicit save a
   assert.ok(settingsSource.includes('Horário Geral de Funcionamento (Semanal)'));
   assert.ok(settingsSource.includes('Modificar Horário Geral de Uma Vez'));
   assert.ok(settingsSource.includes('Salvar Horário Geral'));
+  assert.ok(settingsSource.includes('Adicionar 2º turno'));
   assert.ok(appSource.includes('useState<TimeSlotConfig[]>([])'), 'App must default to automatic empty slots so saving general hours never writes 26 hardcoded slots');
+});
+
+test('Apps Script and frontend enforce 2 open/close shifts per regular weekday (e.g. Mon 09:30-10:50 & 13:30-19:00, Tue 07:00-10:50 & 13:30-17:50)', () => {
+  const { context } = createAppsScriptHarness();
+
+  const splitWeekly = {
+    slots: [],
+    monday: { open: true, openTime: '09:30', closeTime: '19:00', intervals: [{ openTime: '09:30', closeTime: '10:50' }, { openTime: '13:30', closeTime: '19:00' }] },
+    tuesday: { open: true, openTime: '07:00', closeTime: '17:50', intervals: [{ openTime: '07:00', closeTime: '10:50' }, { openTime: '13:30', closeTime: '17:50' }] },
+    wednesday: { open: true, openTime: '09:30', closeTime: '19:00', intervals: [{ openTime: '09:30', closeTime: '10:50' }, { openTime: '13:30', closeTime: '19:00' }] },
+    thursday: { open: true, openTime: '07:00', closeTime: '17:50', intervals: [{ openTime: '07:00', closeTime: '10:50' }, { openTime: '13:30', closeTime: '17:50' }] },
+    friday: { open: true, openTime: '09:30', closeTime: '19:00', intervals: [{ openTime: '09:30', closeTime: '10:50' }, { openTime: '13:30', closeTime: '19:00' }] },
+    saturday: { open: true, openTime: '11:30', closeTime: '16:00', intervals: [{ openTime: '11:30', closeTime: '16:00' }] },
+    sunday: { open: false, openTime: '07:00', closeTime: '20:00', intervals: [] },
+    dateOverrides: HOLIDAY_OVERRIDES
+  };
+
+  const saved = context.saveWeeklyScheduleConfig(splitWeekly);
+  assert.equal(saved.status, 'success');
+  assert.equal(saved.weeklySchedule.monday.intervals.length, 2);
+
+  // Monday 2027-01-04: 09:30-10:50 and 13:30-19:00
+  assert.equal(context.validateAgainstSavedSchedule('2027-01-04', '09:30', 60).allowed, true, 'Mon 09:30-10:30 fits 1st shift');
+  assert.equal(context.validateAgainstSavedSchedule('2027-01-04', '10:00', 60).allowed, false, 'Mon 10:00-11:00 overflows 10:50');
+  assert.equal(context.validateAgainstSavedSchedule('2027-01-04', '11:30', 60).allowed, false, 'Mon 11:30-12:30 is inside lunch break');
+  assert.equal(context.validateAgainstSavedSchedule('2027-01-04', '13:30', 90).allowed, true, 'Mon 13:30-15:00 fits 2nd shift');
+  assert.equal(context.validateAgainstSavedSchedule('2027-01-04', '17:30', 90).allowed, true, 'Mon 17:30-19:00 fits 2nd shift');
+  assert.equal(context.validateAgainstSavedSchedule('2027-01-04', '18:00', 90).allowed, false, 'Mon 18:00-19:30 overflows 19:00');
+
+  // Tuesday 2027-01-05: 07:00-10:50 and 13:30-17:50
+  assert.equal(context.validateAgainstSavedSchedule('2027-01-05', '07:00', 120).allowed, true, 'Tue 07:00-09:00 fits 1st shift');
+  assert.equal(context.validateAgainstSavedSchedule('2027-01-05', '16:20', 90).allowed, true, 'Tue 16:20-17:50 fits 2nd shift');
+  assert.equal(context.validateAgainstSavedSchedule('2027-01-05', '16:30', 90).allowed, false, 'Tue 16:30-18:00 overflows 17:50');
+
+  // Overlapping weekday shifts must be rejected
+  assert.throws(() => {
+    context.saveWeeklyScheduleConfig({
+      ...splitWeekly,
+      monday: { open: true, openTime: '09:00', closeTime: '19:00', intervals: [{ openTime: '09:00', closeTime: '14:00' }, { openTime: '13:30', closeTime: '19:00' }] }
+    });
+  }, /sobrepor/i);
+
+  // Frontend resolveOperatingHoursForDate & recurrenceService enforce weekday 2-shift breaks too
+  const splitDaySchedules = DAY_SCHEDULES.map(d => {
+    if (['seg', 'qua', 'sex'].includes(d.dayKey)) {
+      return { ...d, openTime: '09:30', closeTime: '19:00', intervals: [{ openTime: '09:30', closeTime: '10:50' }, { openTime: '13:30', closeTime: '19:00' }] };
+    }
+    return d;
+  });
+  const monResolved = resolveOperatingHoursForDate('2027-01-04', splitDaySchedules, HOLIDAY_OVERRIDES);
+  assert.equal(monResolved.isOpen, true);
+  assert.equal(monResolved.intervals.length, 2);
+  assert.equal(
+    validateOccurrenceSlot({
+      date: '2027-01-04',
+      time: '11:30',
+      durationMinutes: 60,
+      daySchedules: splitDaySchedules,
+      dateOverrides: HOLIDAY_OVERRIDES
+    }).valid,
+    false
+  );
+  assert.equal(
+    validateOccurrenceSlot({
+      date: '2027-01-04',
+      time: '13:30',
+      durationMinutes: 90,
+      daySchedules: splitDaySchedules,
+      dateOverrides: HOLIDAY_OVERRIDES
+    }).valid,
+    true
+  );
 });

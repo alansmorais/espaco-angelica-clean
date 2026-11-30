@@ -339,6 +339,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
 
     const operating = resolveOperatingHoursForDate(dateKey, daySchedules, activeDateOverrides);
     if (!operating.isOpen || operating.intervals.length === 0) return [];
+    const seenTimes = new Set<string>();
     const generated: TimeSlotConfig[] = [];
     for (const interval of operating.intervals) {
       const opening = timeToMinutes(interval.openTime) ?? 420;
@@ -346,10 +347,13 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
       for (let minute = opening; minute + duration <= closing; minute += 15) {
         const hh = String(Math.floor(minute / 60)).padStart(2, '0');
         const mm = String(minute % 60).padStart(2, '0');
-        generated.push({ id: `generated-${dateKey}-${hh}${mm}`, time: `${hh}:${mm}`, active: true, status: 'disponivel' });
+        const label = `${hh}:${mm}`;
+        if (seenTimes.has(label)) continue;
+        seenTimes.add(label);
+        generated.push({ id: `generated-${dateKey}-${hh}${mm}`, time: label, active: true, status: 'disponivel' });
       }
     }
-    return generated;
+    return generated.sort((a, b) => (timeToMinutes(a.time) ?? 0) - (timeToMinutes(b.time) ?? 0));
   };
 
   const generatedTimeSlots: TimeSlotConfig[] = getCandidateSlotsForDate(selectedDate);

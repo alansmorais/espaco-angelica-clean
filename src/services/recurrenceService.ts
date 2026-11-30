@@ -3,6 +3,7 @@ import { parseDurationMinutes, timeToMinutes, minutesToTime } from './durationSe
 import { areDatesEqual, normalizeDateKey } from './notificationTemplates.ts';
 import {
   findDateScheduleOverride,
+  getDayConfigIntervals,
   doesIntervalFitOperatingHours,
   formatDateOverrideIntervals
 } from './scheduleOverrideService.ts';
@@ -230,12 +231,11 @@ export function validateOccurrenceSlot(params: SlotValidationParams): SlotValida
           reason: `O salão está fechado no dia selecionado (${dayConfig.dayLabel || dayKey}).`
         };
       }
-      const openMinutes = timeToMinutes(dayConfig.openTime) ?? 480; // 08:00
-      const closeMinutes = timeToMinutes(dayConfig.closeTime) ?? 1200; // 20:00
-      if (startMinutes < openMinutes || endMinutes > closeMinutes) {
+      const dayIntervals = getDayConfigIntervals(dayConfig);
+      if (!doesIntervalFitOperatingHours(startMinutes, endMinutes, dayIntervals)) {
         return {
           valid: false,
-          reason: `Horário (${time} às ${minutesToTime(endMinutes)}) fora do expediente (${dayConfig.openTime} às ${dayConfig.closeTime}).`
+          reason: `Horário (${time} às ${minutesToTime(endMinutes)}) fora do expediente (${formatDateOverrideIntervals(dayIntervals) || `${dayConfig.openTime} às ${dayConfig.closeTime}`}).`
         };
       }
     }

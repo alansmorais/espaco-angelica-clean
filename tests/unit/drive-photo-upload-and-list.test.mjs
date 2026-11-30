@@ -90,7 +90,7 @@ function createDriveHarness({ createFileImpl, setSharingImpl, folderFiles = [], 
     context.doPost({ postData: { contents: JSON.stringify(payload) } }).getContent()
   );
 
-  return { post, warnings, errors };
+  return { context, post, warnings, errors };
 }
 
 test('1. appsscript.json preserva todos os oauthScopes existentes e executeAs USER_DEPLOYING', () => {
@@ -101,7 +101,7 @@ test('1. appsscript.json preserva todos os oauthScopes existentes e executeAs US
   assert.ok(appsscriptJson.oauthScopes.includes('https://www.googleapis.com/auth/calendar'));
 });
 
-test('2. uploadPhoto conclui com sucesso e devolve URL mesmo quando setSharing lança "Exception: Brak dostępu: DriveApp."', () => {
+test('2. uploadPhoto conclui com sucesso e devolve URL thumbnail?id=&sz=w1000 mesmo quando setSharing lança "Exception: Brak dostępu: DriveApp."', () => {
   const { post, warnings } = createDriveHarness({
     setSharingImpl: () => {
       throw new Error('Brak dostępu: DriveApp.');
@@ -118,7 +118,7 @@ test('2. uploadPhoto conclui com sucesso e devolve URL mesmo quando setSharing l
 
   assert.equal(res.status, 'success');
   assert.equal(res.fileId, 'uploaded-file-123');
-  assert.equal(res.url, 'https://drive.google.com/uc?export=view&id=uploaded-file-123');
+  assert.equal(res.url, 'https://drive.google.com/thumbnail?id=uploaded-file-123&sz=w1000');
   assert.equal(res.thumbnailUrl, 'https://drive.google.com/thumbnail?id=uploaded-file-123&sz=w600');
   assert.equal(res.sharingApplied, false);
   assert.ok(warnings.some(w => w.includes('uploaded-file-123') && w.includes('setSharing')));
@@ -196,5 +196,23 @@ test('5. listDrivePhotos lista imagens válidas e ignora ficheiro individual ina
   assert.equal(res.status, 'success');
   assert.equal(res.total, 2);
   assert.deepEqual(res.photos.map(p => p.id), ['img-2', 'img-1']);
+  assert.equal(res.photos[0].url, 'https://drive.google.com/thumbnail?id=img-2&sz=w1000');
+  assert.equal(res.photos[0].thumbnailUrl, 'https://drive.google.com/thumbnail?id=img-2&sz=w600');
   assert.equal(warnings.length, 1);
+});
+
+test('6. normalizeDriveImageUrl_ converte URLs legadas uc?export=view e /file/d/ para thumbnail?id=&sz=w1000', () => {
+  const { context } = createDriveHarness();
+  assert.equal(
+    context.normalizeDriveImageUrl_('https://drive.google.com/uc?export=view&id=1vKuIyxGX2jFKwvaK1EPOEnDC-Blevtma'),
+    'https://drive.google.com/thumbnail?id=1vKuIyxGX2jFKwvaK1EPOEnDC-Blevtma&sz=w1000'
+  );
+  assert.equal(
+    context.normalizeDriveImageUrl_('https://drive.google.com/file/d/1w4Di4fKY4tlq29oseW9R4n72qo2CBhmL/view?usp=sharing'),
+    'https://drive.google.com/thumbnail?id=1w4Di4fKY4tlq29oseW9R4n72qo2CBhmL&sz=w1000'
+  );
+  assert.equal(
+    context.normalizeDriveImageUrl_('https://drive.google.com/thumbnail?id=1w4Di4fKY4tlq29oseW9R4n72qo2CBhmL&sz=w1000'),
+    'https://drive.google.com/thumbnail?id=1w4Di4fKY4tlq29oseW9R4n72qo2CBhmL&sz=w1000'
+  );
 });

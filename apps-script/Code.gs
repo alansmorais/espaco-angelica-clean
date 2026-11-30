@@ -10,6 +10,26 @@ var TARGET_SPREADSHEET_ID = "1dB23gq_EiQtCT-TQcdEK1yHV0lk5X0TkkIZKbnqTRs0";
 // Use the same existing Drive folder that feeds the official portfolio gallery.
 var PHOTO_FOLDER_ID = "1JGypjL9OqGL5i2OUrjiGMKxkWD11YuAw";
 
+function buildDriveImageUrl_(fileId, size) {
+  var id = String(fileId || "").trim();
+  if (!id) return "";
+  return "https://drive.google.com/thumbnail?id=" + id + "&sz=" + (size || "w1000");
+}
+
+function normalizeDriveImageUrl_(rawUrl) {
+  var url = String(rawUrl || "").trim();
+  if (!url) return "";
+  var ucMatch = url.match(/^https?:\/\/drive\.google\.com\/uc\?(?:[^#]*&)?id=([a-zA-Z0-9_-]+)/i);
+  if (ucMatch && ucMatch[1]) {
+    return buildDriveImageUrl_(ucMatch[1], "w1000");
+  }
+  var fileMatch = url.match(/^https?:\/\/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/i);
+  if (fileMatch && fileMatch[1]) {
+    return buildDriveImageUrl_(fileMatch[1], "w1000");
+  }
+  return url;
+}
+
 function uploadImageToDrive(base64Data, fileName, mimeType) {
   try {
     if (!base64Data || !fileName || !mimeType) {
@@ -660,7 +680,7 @@ function getOfficialServicesCatalogueResponse() {
           badge: String(sRow[6] || ""),
           description: String(sRow[7] || ""),
           note: String(sRow[8] || ""),
-          imageUrl: String(sRow[9] || ""),
+          imageUrl: normalizeDriveImageUrl_(sRow[9]),
           specs: specsArr,
           active: sActive,
           updatedAt: updatedAt
@@ -1864,8 +1884,8 @@ function getPublicGalleryPhotosData() {
         id: id,
         title: "Nail Art",
         subtitle: "Portfólio Espaço Angélica do Carmo",
-        url: "https://drive.google.com/uc?export=view&id=" + id,
-        thumbnailUrl: "https://drive.google.com/thumbnail?id=" + id + "&sz=w800"
+        url: buildDriveImageUrl_(id, "w1000"),
+        thumbnailUrl: buildDriveImageUrl_(id, "w800")
       });
     }
     return { status: "success", photos: photos };
@@ -2413,8 +2433,8 @@ function doPost(e) {
           photos.push({
             id: fileId,
             name: driveFile.getName(),
-            url: "https://drive.google.com/uc?export=view&id=" + fileId,
-            thumbnailUrl: "https://drive.google.com/thumbnail?id=" + fileId + "&sz=w600",
+            url: buildDriveImageUrl_(fileId, "w1000"),
+            thumbnailUrl: buildDriveImageUrl_(fileId, "w600"),
             updatedAt: driveFile.getLastUpdated().toISOString()
           });
         } catch (itemErr) {
@@ -2467,13 +2487,13 @@ function doPost(e) {
           console.warn("uploadPhoto: file created (" + file.getId() + ") without explicit setSharing (inherited folder ACL): " + shareErr);
         }
         var fileId = file.getId();
-        // URL direta para incorporar a imagem em cartões, ícones e catálogo público.
-        var photoUrl = "https://drive.google.com/uc?export=view&id=" + fileId;
+        // URL de thumbnail em alta resolução compatível com <img> em todos os navegadores.
+        var photoUrl = buildDriveImageUrl_(fileId, "w1000");
 
         return responseJSON({
           status: "success",
           url: photoUrl,
-          thumbnailUrl: "https://drive.google.com/thumbnail?id=" + fileId + "&sz=w600",
+          thumbnailUrl: buildDriveImageUrl_(fileId, "w600"),
           fileId: fileId,
           sharingApplied: sharingApplied,
           message: "Foto armazenada com sucesso no Google Drive."

@@ -609,6 +609,7 @@ export const FinancialTab: React.FC<FinancialTabProps> = ({
                     <img
                       src={s.imageUrl}
                       alt={s.title}
+                      referrerPolicy="no-referrer"
                       className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                     />
                     <button
@@ -762,7 +763,7 @@ export const FinancialTab: React.FC<FinancialTabProps> = ({
                     <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
                       {drivePhotos.map(photo => (
                         <button key={photo.id} type="button" onClick={() => { setFormImageUrl(photo.url); setIsDrivePickerOpen(false); showNotification('Foto selecionada. Agora clique em “Salvar procedimento” para gravar o link oficial na aba correta da planilha.', 'success'); }} className="text-left rounded-xl overflow-hidden border border-[#E8D9B5] hover:border-[#D4AF37] hover:ring-2 hover:ring-[#D4AF37]/40 focus:outline-none focus:ring-2 focus:ring-[#D4AF37]">
-                          <img src={photo.thumbnailUrl || photo.url} alt={photo.name} loading="lazy" className="w-full aspect-square object-cover bg-[#F7EFEA]" />
+                          <img src={photo.thumbnailUrl || photo.url} alt={photo.name} loading="lazy" referrerPolicy="no-referrer" className="w-full aspect-square object-cover bg-[#F7EFEA]" />
                           <span className="block p-2 text-[11px] text-[#49382E] truncate" title={photo.name}>{photo.name}</span>
                         </button>
                       ))}
@@ -777,7 +778,7 @@ export const FinancialTab: React.FC<FinancialTabProps> = ({
                 <span className="block text-[#49382E] font-semibold">Fotografia do Procedimento</span>
                 <div className="flex items-center gap-4">
                   <div className="w-16 h-16 rounded-xl overflow-hidden bg-[#F7EFEA] shrink-0 border border-[#E8D9B5] relative">
-                    {formImageUrl ? <img src={formImageUrl} alt="Pré-visualização da foto do Drive" className="w-full h-full object-cover" /> : <div className="w-full h-full flex flex-col items-center justify-center text-[#A89A8C] gap-2"><span className="material-symbols-outlined text-3xl">add_photo_alternate</span><span className="text-[10px]">Selecione uma foto do Drive</span></div>}
+                    {formImageUrl ? <img src={formImageUrl} alt="Pré-visualização da foto do Drive" referrerPolicy="no-referrer" className="w-full h-full object-cover" /> : <div className="w-full h-full flex flex-col items-center justify-center text-[#A89A8C] gap-2"><span className="material-symbols-outlined text-3xl">add_photo_alternate</span><span className="text-[10px]">Selecione uma foto do Drive</span></div>}
                     {isUploadingPhoto && (
                       <div className="absolute inset-0 bg-black/40 flex items-center justify-center">
                         <span className="material-symbols-outlined text-white text-[20px] animate-spin">progress_activity</span>

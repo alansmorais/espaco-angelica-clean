@@ -1,11 +1,12 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { TimeSlotConfig, DayScheduleConfig, DateScheduleOverride, ScheduleInterval, BlacklistEntry, StudioAddressConfig, WhatsAppConfig, PaymentConfig } from '../../types';
 import {
   validateDateOverrideDraft,
   formatDateOverrideIntervals,
   formatIsoDateWithWeekdayBR,
-  getDayConfigIntervals,
-  validateIntervalsList
+  validateIntervalsList,
+  serializeDaySchedulesForComparison,
+  appendNextScheduleInterval
 } from '../../services/scheduleOverrideService';
 import { checkWhatsAppStatus, testWhatsAppMessage, fetchWhatsAppLogs, WhatsAppStatus } from '../../services/whatsappService';
 import {
@@ -126,20 +127,22 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const [isSavingWeeklyHours, setIsSavingWeeklyHours] = useState<boolean>(false);
   const [showAdvancedSlots, setShowAdvancedSlots] = useState<boolean>(false);
 
+  const daysSignature = serializeDaySchedulesForComparison(days);
+  const draftSignature = serializeDaySchedulesForComparison(draftDays);
+  const hasUnsavedDayChanges = draftSignature !== daysSignature;
+
+  const lastSyncedDaysSignatureRef = useRef<string>(daysSignature);
+  const hasUnsavedDayChangesRef = useRef<boolean>(hasUnsavedDayChanges);
+  hasUnsavedDayChangesRef.current = hasUnsavedDayChanges;
+
   useEffect(() => {
-    setDraftDays(days.map(normalizeDraftDay));
-  }, [days]);
-
-  const serializeDayForCompare = (d: DayScheduleConfig) => {
-    const ints = d.isOpen ? getDayConfigIntervals(d) : [];
-    return JSON.stringify({ isOpen: d.isOpen, intervals: ints });
-  };
-
-  const hasUnsavedDayChanges = draftDays.some((draft, index) => {
-    const saved = days[index];
-    if (!saved) return true;
-    return serializeDayForCompare(draft) !== serializeDayForCompare(saved);
-  });
+    if (daysSignature === lastSyncedDaysSignatureRef.current) return;
+    lastSyncedDaysSignatureRef.current = daysSignature;
+    // Never overwrite in-progress local edits (such as configuring a 2nd shift) during background syncs.
+    if (!hasUnsavedDayChangesRef.current) {
+      setDraftDays(days.map(normalizeDraftDay));
+    }
+  }, [days, daysSignature]);
 
   const handleBulkApplyGeneralHours = (mode: 'seg-qua-sex' | 'ter-qui' | 'seg-sex' | 'seg-sab' | 'open-only' | 'all') => {
     setWeeklyFormError(null);
@@ -206,11 +209,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         const currentShifts = Array.isArray(day.intervals) && day.intervals.length > 0
           ? day.intervals.map(item => ({ ...item }))
           : [{ openTime: day.openTime || '07:00', closeTime: day.closeTime || '10:50' }];
-        const last = currentShifts[currentShifts.length - 1];
-        const nextShift: ScheduleInterval = last && last.closeTime < '13:30'
-          ? { openTime: '13:30', closeTime: '19:00' }
-          : { openTime: '14:00', closeTime: '19:00' };
-        const nextShifts = [...currentShifts, nextShift];
+        const nextShifts = appendNextScheduleInterval(currentShifts);
         return {
           ...day,
           isOpen: true,
@@ -272,6 +271,10 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     try {
       const saved = await updateDays(validatedDays);
       if (saved) {
+        const normalizedSaved = validatedDays.map(normalizeDraftDay);
+        lastSyncedDaysSignatureRef.current = serializeDaySchedulesForComparison(normalizedSaved);
+        hasUnsavedDayChangesRef.current = false;
+        setDraftDays(normalizedSaved);
         notify('Horário geral semanal salvo com sucesso na planilha oficial!');
       }
     } finally {
@@ -309,13 +312,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   };
 
   const handleAddOverrideInterval = () => {
-    setOverrideIntervals(current => {
-      const last = current[current.length - 1];
-      const nextDefault: ScheduleInterval = last && last.closeTime < '13:30'
-        ? { openTime: '13:30', closeTime: '18:00' }
-        : { openTime: '14:00', closeTime: '18:00' };
-      return [...current, nextDefault];
-    });
+    setOverrideIntervals(current => appendNextScheduleInterval(current));
   };
 
   const handleSaveDateOverride = async (e: React.FormEvent) => {
@@ -795,11 +792,29 @@ Por favor, confirme a disponibilidade e as instruções para o pagamento do sina
             </div>
           </div>
           {hasUnsavedDayChanges && (
-            <span className="px-3 py-1 rounded-full bg-amber-100 text-amber-900 font-jakarta text-[11px] font-bold border border-amber-300 self-start sm:self-center">
-              Alterações não salvas
-            </span>
+            <div className="flex flex-wrap items-center gap-2 self-start sm:self-center">
+              <span className="px-3 py-1 rounded-full bg-amber-100 text-amber-900 font-jakarta text-[11px] font-bold border border-amber-300">
+                Alterações não salvas
+              </span>
+              <button
+                type="button"
+                disabled={isSavingWeeklyHours}
+                onClick={() => { void handleSaveGeneralWeeklyHours(); }}
+                className="inline-flex items-center gap-1 px-4 py-1.5 rounded-full bg-[#D4AF37] hover:bg-[#E5C158] text-[#3C2F00] font-jakarta text-xs font-bold shadow-xs cursor-pointer transition-all disabled:opacity-50"
+              >
+                <span className="material-symbols-outlined text-[15px]">save</span>
+                <span>{isSavingWeeklyHours ? 'Salvando...' : 'Salvar Horário Geral'}</span>
+              </button>
+            </div>
           )}
         </div>
+
+        {weeklyFormError && (
+          <div role="alert" className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 font-jakarta text-xs font-semibold flex items-center gap-2">
+            <span className="material-symbols-outlined text-[18px] text-red-600">error</span>
+            <span>{weeklyFormError}</span>
+          </div>
+        )}
 
         {/* Bulk General Hours Quick-Apply Bar (supports 1 or 2+ shifts) */}
         <div className="p-4 rounded-xl bg-[#FDFBF9] border border-[#E8D9B5] space-y-3 font-jakarta text-xs">
@@ -810,12 +825,7 @@ Por favor, confirme a disponibilidade e as instruções para o pagamento do sina
             </div>
             <button
               type="button"
-              onClick={() => setBulkIntervals(curr => [
-                ...curr,
-                curr.length > 0 && curr[curr.length - 1].closeTime < '13:30'
-                  ? { openTime: '13:30', closeTime: '19:00' }
-                  : { openTime: '14:00', closeTime: '19:00' }
-              ])}
+              onClick={() => setBulkIntervals(curr => appendNextScheduleInterval(curr))}
               className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-[#FBF2D5] hover:bg-[#F3E4A8] text-[#3C2F00] border border-[#D4AF37]/60 text-[11px] font-bold cursor-pointer"
             >
               <span className="material-symbols-outlined text-[14px]">add</span>

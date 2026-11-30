@@ -10,7 +10,11 @@ import {
   validateDateOverrideDraft,
   resolveOperatingHoursForDate,
   doesIntervalFitOperatingHours,
-  formatDateOverrideIntervals
+  formatDateOverrideIntervals,
+  validateIntervalsList,
+  serializeDaySchedulesForComparison,
+  mergeRemoteWeeklyScheduleIntoDaySchedules,
+  appendNextScheduleInterval
 } from '../../src/services/scheduleOverrideService.ts';
 import { validateOccurrenceSlot } from '../../src/services/recurrenceService.ts';
 
@@ -324,4 +328,83 @@ test('Apps Script and frontend enforce 2 open/close shifts per regular weekday (
     }).valid,
     true
   );
+});
+
+test('Background availability polling preserves daySchedules reference when unchanged and never wipes unsaved 2nd-shift drafts', () => {
+  // 1. Identical server payload must return the exact same array reference (prevents 30s poll wipeout)
+  const initialMerged = mergeRemoteWeeklyScheduleIntoDaySchedules(DAY_SCHEDULES, WEEKLY_SCHEDULE);
+  const secondPoll = mergeRemoteWeeklyScheduleIntoDaySchedules(initialMerged, WEEKLY_SCHEDULE);
+  assert.equal(secondPoll, initialMerged, 'Unchanged 30s poll must keep identical daySchedules array reference');
+
+  // 2. Saving 2 shifts per day must round-trip cleanly and keep referential stability on subsequent polls
+  const twoShiftWeekly = {
+    ...WEEKLY_SCHEDULE,
+    monday: {
+      open: true,
+      openTime: '09:30',
+      closeTime: '19:00',
+      intervals: [
+        { openTime: '09:30', closeTime: '10:50' },
+        { openTime: '13:30', closeTime: '19:00' }
+      ]
+    }
+  };
+  const updated = mergeRemoteWeeklyScheduleIntoDaySchedules(initialMerged, twoShiftWeekly);
+  assert.notEqual(updated, initialMerged);
+  assert.deepEqual(updated[0].intervals, [
+    { openTime: '09:30', closeTime: '10:50' },
+    { openTime: '13:30', closeTime: '19:00' }
+  ]);
+  assert.equal(
+    mergeRemoteWeeklyScheduleIntoDaySchedules(updated, twoShiftWeekly),
+    updated,
+    'Subsequent poll with identical 2-shift schedule must preserve array reference'
+  );
+
+  // 3. Adding an incomplete or overlapping 2nd shift MUST still change comparison signature so Save stays enabled
+  const withPartialSecondShift = initialMerged.map((d, idx) =>
+    idx === 0
+      ? { ...d, intervals: [{ openTime: '09:30', closeTime: '19:30' }, { openTime: '13:30', closeTime: '' }] }
+      : d
+  );
+  assert.notEqual(
+    serializeDaySchedulesForComparison(withPartialSecondShift),
+    serializeDaySchedulesForComparison(initialMerged),
+    'Partial 2nd shift must register as an unsaved change'
+  );
+
+  // 4. appendNextScheduleInterval must ALWAYS produce valid, non-overlapping shifts for real schedules
+  const splitMon = appendNextScheduleInterval([{ openTime: '09:30', closeTime: '19:30' }]);
+  assert.equal(splitMon.length, 2);
+  assert.deepEqual(splitMon, [
+    { openTime: '09:30', closeTime: '12:00' },
+    { openTime: '13:30', closeTime: '19:30' }
+  ]);
+  assert.equal(validateIntervalsList(splitMon, 'Segunda-feira').valid, true);
+
+  const splitTue = appendNextScheduleInterval([{ openTime: '07:00', closeTime: '17:00' }]);
+  assert.deepEqual(splitTue, [
+    { openTime: '07:00', closeTime: '12:00' },
+    { openTime: '13:30', closeTime: '17:00' }
+  ]);
+  assert.equal(validateIntervalsList(splitTue, 'Terça-feira').valid, true);
+
+  const afterShortMorning = appendNextScheduleInterval([{ openTime: '09:30', closeTime: '10:50' }]);
+  assert.deepEqual(afterShortMorning, [
+    { openTime: '09:30', closeTime: '10:50' },
+    { openTime: '13:30', closeTime: '19:00' }
+  ]);
+  assert.equal(validateIntervalsList(afterShortMorning, 'Segunda-feira').valid, true);
+
+  const afterSat = appendNextScheduleInterval([{ openTime: '11:30', closeTime: '16:00' }]);
+  assert.equal(afterSat.length, 2);
+  assert.equal(validateIntervalsList(afterSat, 'Sábado').valid, true);
+
+  // 5. Source-level guards in App.tsx and SettingsTab.tsx prevent regression of the 30s overwrite & save race
+  const settingsSource = fs.readFileSync(path.join(repoRoot, 'src', 'components', 'Admin', 'SettingsTab.tsx'), 'utf8');
+  const appSource = fs.readFileSync(path.join(repoRoot, 'src', 'App.tsx'), 'utf8');
+  assert.ok(settingsSource.includes('hasUnsavedDayChangesRef'), 'SettingsTab must guard draftDays against background sync overwrites');
+  assert.ok(settingsSource.includes('serializeDaySchedulesForComparison'), 'SettingsTab must compare raw draft intervals');
+  assert.ok(appSource.includes('scheduleSyncVersionRef'), 'App must guard in-flight availability polls against overwriting newly saved schedules');
+  assert.ok(appSource.includes('mergeRemoteWeeklyScheduleIntoDaySchedules'), 'App must keep referential stability when polled weekly schedule is unchanged');
 });

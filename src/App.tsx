@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 
 import {
   Service,
@@ -20,8 +20,8 @@ import {
 } from './types';
 import {
   normalizeDateOverrides,
-  normalizeIntervalsList,
-  getDayConfigIntervals
+  getDayConfigIntervals,
+  mergeRemoteWeeklyScheduleIntoDaySchedules
 } from './services/scheduleOverrideService';
 import { playDiscreteAdminNotificationSound, registerUserInteraction } from './services/soundNotificationService';
 import { calculateDeposit40, formatBRL } from './services/notificationTemplates';
@@ -228,6 +228,22 @@ export default function App() {
     { dayKey: 'dom', dayLabel: 'Domingo', isOpen: true, openTime: '07:00', closeTime: '20:00' }
   ]);
   const [dateScheduleOverrides, setDateScheduleOverrides] = useState<DateScheduleOverride[]>([]);
+  // Monotonic version incremented before/after every weekly schedule mutation so in-flight
+  // 30-second availability polls started before a save can never overwrite newly saved shifts.
+  const scheduleSyncVersionRef = useRef<number>(0);
+
+  const applyRemoteWeeklySchedule = React.useCallback((weekly: Record<string, any> | null | undefined) => {
+    if (!weekly || typeof weekly !== 'object') return;
+    setDaySchedules(current => mergeRemoteWeeklyScheduleIntoDaySchedules(current, weekly));
+    if (Array.isArray(weekly.slots)) {
+      const nextSlots = weekly.slots.filter((slot: any) => slot && typeof slot.id === 'string' && typeof slot.time === 'string');
+      setTimeSlots(current => JSON.stringify(current) === JSON.stringify(nextSlots) ? current : nextSlots);
+    }
+    if (Array.isArray(weekly.dateOverrides)) {
+      const nextOverrides = normalizeDateOverrides(weekly.dateOverrides);
+      setDateScheduleOverrides(current => JSON.stringify(current) === JSON.stringify(nextOverrides) ? current : nextOverrides);
+    }
+  }, []);
 
   // 6: Inadimplentes Blacklist State (Requires 100% Pre-payment via Pix)
   const [blacklist, setBlacklist] = useState<BlacklistEntry[]>([]);
@@ -248,31 +264,13 @@ export default function App() {
     // servicing getScheduleConfig. Do not call that action from this read-only preview.
     if (appMode !== 'admin' || READ_ONLY_PREVIEW) return;
     let active = true;
+    const versionAtStart = scheduleSyncVersionRef.current;
     void fetchRemoteScheduleConfig(adminSessionToken).then(result => {
-      if (!active || !result.success || !result.weeklySchedule) return;
-      const weekly = result.weeklySchedule;
-      const dayMap: Record<string, string> = { seg: 'monday', ter: 'tuesday', qua: 'wednesday', qui: 'thursday', sex: 'friday', sab: 'saturday', dom: 'sunday' };
-      setDaySchedules(current => current.map(day => {
-        const saved = weekly[dayMap[day.dayKey]];
-        if (!saved || typeof saved !== 'object') return day;
-        const savedIntervals = normalizeIntervalsList(saved.intervals);
-        const openTime = savedIntervals[0]?.openTime || String(saved.openTime || day.openTime);
-        const closeTime = savedIntervals[savedIntervals.length - 1]?.closeTime || String(saved.closeTime || day.closeTime);
-        return {
-          ...day,
-          isOpen: saved.open === true,
-          openTime,
-          closeTime,
-          intervals: saved.open === true
-            ? (savedIntervals.length > 0 ? savedIntervals : [{ openTime, closeTime }])
-            : []
-        };
-      }));
-      if (Array.isArray(weekly.slots)) setTimeSlots(weekly.slots.filter((slot: any) => slot && typeof slot.id === 'string' && typeof slot.time === 'string'));
-      if (Array.isArray(weekly.dateOverrides)) setDateScheduleOverrides(normalizeDateOverrides(weekly.dateOverrides));
+      if (!active || scheduleSyncVersionRef.current !== versionAtStart || !result.success || !result.weeklySchedule) return;
+      applyRemoteWeeklySchedule(result.weeklySchedule);
     }).catch(error => console.error('[Schedule config] Read failed:', error));
     return () => { active = false; };
-  }, [appMode, adminSessionToken]);
+  }, [appMode, adminSessionToken, applyRemoteWeeklySchedule]);
 
   useEffect(() => {
     // Public test mode reads the official payment settings only. No writes occur here.
@@ -410,10 +408,15 @@ export default function App() {
         };
       }
     });
+    scheduleSyncVersionRef.current += 1;
     const result = await saveRemoteWeeklySchedule(weeklySchedule, adminSessionToken);
     if (!result.success) {
       window.alert('Não foi possível salvar a agenda na planilha oficial. Nenhuma alteração local foi aplicada. ' + (result.error || ''));
       return false;
+    }
+    scheduleSyncVersionRef.current += 1;
+    if (result.weeklySchedule) {
+      applyRemoteWeeklySchedule(result.weeklySchedule);
     }
     return true;
   };
@@ -516,6 +519,7 @@ export default function App() {
   useEffect(() => {
     let isMounted = true;
     const syncAvailability = async () => {
+      const versionAtStart = scheduleSyncVersionRef.current;
       const result = await fetchPublicAvailability();
       if (!isMounted) return;
       if (result.success) {
@@ -523,29 +527,8 @@ export default function App() {
         setPublicBlockedDates(result.blockedDates);
         if (result.weeklySchedule) {
           setPublicScheduleLoaded(true);
-          const weekly = result.weeklySchedule;
-          const dayMap: Record<string, string> = { seg: 'monday', ter: 'tuesday', qua: 'wednesday', qui: 'thursday', sex: 'friday', sab: 'saturday', dom: 'sunday' };
-          setDaySchedules(current => current.map(day => {
-            const saved = weekly[dayMap[day.dayKey]];
-            if (!saved || typeof saved !== 'object') return day;
-            const savedIntervals = normalizeIntervalsList(saved.intervals);
-            const openTime = savedIntervals[0]?.openTime || String(saved.openTime || day.openTime);
-            const closeTime = savedIntervals[savedIntervals.length - 1]?.closeTime || String(saved.closeTime || day.closeTime);
-            return {
-              ...day,
-              isOpen: saved.open === true,
-              openTime,
-              closeTime,
-              intervals: saved.open === true
-                ? (savedIntervals.length > 0 ? savedIntervals : [{ openTime, closeTime }])
-                : []
-            };
-          }));
-          if (Array.isArray(weekly.slots)) {
-            setTimeSlots(weekly.slots.filter((slot: any) => slot && typeof slot.id === 'string' && typeof slot.time === 'string'));
-          }
-          if (Array.isArray(weekly.dateOverrides)) {
-            setDateScheduleOverrides(normalizeDateOverrides(weekly.dateOverrides));
+          if (scheduleSyncVersionRef.current === versionAtStart) {
+            applyRemoteWeeklySchedule(result.weeklySchedule);
           }
         }
         setPublicAvailabilityLoaded(true);
@@ -558,7 +541,7 @@ export default function App() {
     void syncAvailability();
     const interval = setInterval(() => { void syncAvailability(); }, 30000);
     return () => { isMounted = false; clearInterval(interval); };
-  }, []);
+  }, [applyRemoteWeeklySchedule]);
 
   // Availability response already contains authoritative blocked dates; no extra call needed.
   useEffect(() => {

@@ -793,11 +793,14 @@ export async function fetchRemoteScheduleConfig(authToken?: string): Promise<Rem
 export async function saveRemoteWeeklySchedule(
   weeklySchedule: Record<string, unknown>,
   authToken?: string
-): Promise<{ success: boolean; error?: string }> {
+): Promise<{ success: boolean; weeklySchedule?: Record<string, any> | null; error?: string }> {
   try {
     const data = await callScheduleAction('saveWeeklySchedule', { weeklySchedule }, authToken);
     return data.saved === true
-      ? { success: true }
+      ? {
+          success: true,
+          weeklySchedule: data.weeklySchedule && typeof data.weeklySchedule === 'object' ? data.weeklySchedule : null
+        }
       : { success: false, error: 'Apps Script não confirmou a gravação da agenda semanal.' };
   } catch (error: any) {
     return { success: false, error: error?.message || 'Falha ao salvar agenda semanal.' };

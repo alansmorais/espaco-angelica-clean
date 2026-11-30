@@ -292,3 +292,151 @@ export function formatIsoDateWithWeekdayBR(dateKey: string): string {
   const weekday = date.toLocaleDateString('pt-BR', { weekday: 'short' }).replace(/\.$/, '');
   return `${d}/${m}/${y} (${weekday}.)`;
 }
+
+function formatMinutesToScheduleTime(totalMinutes: number): string {
+  const clamped = Math.max(0, Math.min(23 * 60 + 59, Math.round(totalMinutes)));
+  const hh = String(Math.floor(clamped / 60)).padStart(2, '0');
+  const mm = String(clamped % 60).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+/**
+ * Serializes weekday schedules for equality checks without dropping partially
+ * edited or overlapping draft intervals, so adding/editing a 2nd shift always
+ * registers as an unsaved change and unchanged server polls keep referential stability.
+ */
+export function serializeDaySchedulesForComparison(days: DayScheduleConfig[]): string {
+  return JSON.stringify(
+    (Array.isArray(days) ? days : []).map(day => {
+      if (!day.isOpen) {
+        return { dayKey: day.dayKey, isOpen: false, intervals: [] };
+      }
+      const rawIntervals = Array.isArray(day.intervals) && day.intervals.length > 0
+        ? day.intervals.map(item => ({
+            openTime: String(item?.openTime ?? '').trim(),
+            closeTime: String(item?.closeTime ?? '').trim()
+          }))
+        : [{
+            openTime: String(day.openTime ?? '').trim(),
+            closeTime: String(day.closeTime ?? '').trim()
+          }];
+      return {
+        dayKey: day.dayKey,
+        isOpen: true,
+        intervals: rawIntervals
+      };
+    })
+  );
+}
+
+const DAY_KEY_TO_REMOTE_KEY: Record<string, string> = {
+  seg: 'monday',
+  ter: 'tuesday',
+  qua: 'wednesday',
+  qui: 'thursday',
+  sex: 'friday',
+  sab: 'saturday',
+  dom: 'sunday'
+};
+
+/**
+ * Merges a remote weeklySchedule payload into local DayScheduleConfig[] state,
+ * returning the exact existing array reference when no day schedule actually changed.
+ */
+export function mergeRemoteWeeklyScheduleIntoDaySchedules(
+  current: DayScheduleConfig[],
+  weekly: Record<string, any> | null | undefined
+): DayScheduleConfig[] {
+  if (!weekly || typeof weekly !== 'object') return current;
+  const next = current.map(day => {
+    const saved = weekly[DAY_KEY_TO_REMOTE_KEY[day.dayKey]];
+    if (!saved || typeof saved !== 'object') return day;
+    const savedIntervals = normalizeIntervalsList(saved.intervals);
+    const openTime = savedIntervals[0]?.openTime || String(saved.openTime || day.openTime);
+    const closeTime = savedIntervals[savedIntervals.length - 1]?.closeTime || String(saved.closeTime || day.closeTime);
+    return {
+      ...day,
+      isOpen: saved.open === true,
+      openTime,
+      closeTime,
+      intervals: saved.open === true
+        ? (savedIntervals.length > 0 ? savedIntervals : [{ openTime, closeTime }])
+        : []
+    };
+  });
+
+  if (serializeDaySchedulesForComparison(current) === serializeDaySchedulesForComparison(next)) {
+    return current;
+  }
+  return next;
+}
+
+/**
+ * Appends a sensible, non-overlapping additional shift to an existing list of shifts.
+ * When splitting a single full-day shift spanning midday (e.g. 09:30–19:30 or 07:00–17:00),
+ * splits cleanly into morning + afternoon shifts while preserving original open & close times.
+ */
+export function appendNextScheduleInterval(currentShifts: ScheduleInterval[]): ScheduleInterval[] {
+  const copy = (Array.isArray(currentShifts) ? currentShifts : []).map(item => ({
+    openTime: String(item?.openTime ?? ''),
+    closeTime: String(item?.closeTime ?? '')
+  }));
+
+  if (copy.length === 0) {
+    return [
+      { openTime: '09:00', closeTime: '12:00' },
+      { openTime: '13:30', closeTime: '19:00' }
+    ];
+  }
+
+  if (copy.length === 1) {
+    const first = copy[0];
+    const openMin = scheduleTimeToMinutes(first.openTime);
+    const closeMin = scheduleTimeToMinutes(first.closeTime);
+
+    // Classic full-day shift spanning lunch (e.g. 09:30–19:30 or 07:00–17:00):
+    // split into non-overlapping 1st & 2nd shifts while keeping opening and closing times.
+    if (openMin !== null && closeMin !== null && openMin <= 11 * 60 && closeMin > 13 * 60 + 30) {
+      return [
+        { openTime: first.openTime, closeTime: '12:00' },
+        { openTime: '13:30', closeTime: first.closeTime }
+      ];
+    }
+
+    if (closeMin !== null && closeMin <= 13 * 60 + 30) {
+      return [...copy, { openTime: '13:30', closeTime: '19:00' }];
+    }
+
+    if (closeMin !== null && closeMin <= 20 * 60) {
+      const nextStart = Math.min(closeMin + 60, 21 * 60);
+      const nextEnd = Math.min(nextStart + 180, 22 * 60);
+      return [...copy, { openTime: formatMinutesToScheduleTime(nextStart), closeTime: formatMinutesToScheduleTime(nextEnd) }];
+    }
+
+    if (openMin !== null && closeMin !== null && closeMin - openMin >= 120) {
+      const mid = Math.floor((openMin + closeMin) / 2 / 30) * 30;
+      const secondStart = Math.min(mid + 30, closeMin - 30);
+      if (mid > openMin && secondStart < closeMin) {
+        return [
+          { openTime: first.openTime, closeTime: formatMinutesToScheduleTime(mid) },
+          { openTime: formatMinutesToScheduleTime(secondStart), closeTime: first.closeTime }
+        ];
+      }
+    }
+  }
+
+  const last = copy[copy.length - 1];
+  const lastCloseMin = scheduleTimeToMinutes(last.closeTime);
+  if (lastCloseMin !== null && lastCloseMin <= 13 * 60 + 30) {
+    return [...copy, { openTime: '13:30', closeTime: '19:00' }];
+  }
+  if (lastCloseMin !== null && lastCloseMin < 22 * 60) {
+    const nextStart = Math.min(lastCloseMin + 30, 22 * 60);
+    const nextEnd = Math.min(nextStart + 120, 23 * 60);
+    if (nextEnd > nextStart) {
+      return [...copy, { openTime: formatMinutesToScheduleTime(nextStart), closeTime: formatMinutesToScheduleTime(nextEnd) }];
+    }
+  }
+
+  return [...copy, { openTime: '19:00', closeTime: '21:00' }];
+}

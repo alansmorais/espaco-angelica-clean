@@ -78,7 +78,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
     return new Date(studioToday.getFullYear(), studioToday.getMonth(), 1);
   });
   const [selectedTime, setSelectedTime] = useState<string>('');
-  const [bookingStep, setBookingStep] = useState<1 | 2 | 3 | 4 | 5>(1);
+  const [bookingStep, setBookingStep] = useState<1 | 2 | 3 | 4 | 5 | 6>(1);
   const [activeAppointments, setActiveAppointments] = useState<Appointment[]>(appointments);
   const [activeBlockedDates, setActiveBlockedDates] = useState<string[]>(blockedDates);
   const [activeDateOverrides, setActiveDateOverrides] = useState<DateScheduleOverride[]>(dateOverrides);
@@ -464,7 +464,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
 
 
   const handleConfirmBooking = async () => {
-    if (bookingStep !== 5) {
+    if (bookingStep !== 6) {
       setSubmissionError('Conclua as etapas do agendamento antes de avançar para a revisão.');
       return;
     }
@@ -730,7 +730,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
             <div className="flex flex-wrap gap-2" aria-label="Etapas do agendamento">
               {[
                 { n: 1, label: 'Procedimento' }, { n: 2, label: 'Seus dados' }, { n: 3, label: 'Data' },
-                { n: 4, label: 'Horário' }, { n: 5, label: 'Revisão' }
+                { n: 4, label: 'Horário' }, { n: 5, label: 'Pagamento' }, { n: 6, label: 'Revisão final' }
               ].map(step => (
                 <span key={step.n} className={`rounded-full px-3 py-1.5 text-xs font-semibold border ${bookingStep === step.n ? 'bg-[#D4AF37] text-[#3C2F00] border-[#D4AF37]' : bookingStep > step.n ? 'bg-[#F7EFEA] text-[#49382E] border-[#E8D9B5]' : 'bg-white text-[#786C63] border-[#E8D9B5]'}`}>
                   {step.n}. {step.label}
@@ -1420,7 +1420,28 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                   </span>
                 </div>
               </div>
+              <button type="button" onClick={() => { setSubmissionError(null); setBookingStep(6); }} className="mt-4 w-full rounded-full bg-[#D4AF37] px-5 py-3 font-bold text-[#3C2F00] hover:brightness-105">Continuar para revisão final</button>
             </div>
+
+            {/* Final review: nothing is sent to the server until the customer confirms below. */}
+            {bookingStep === 6 && (
+              <div className="p-5 sm:p-7 rounded-2xl bg-white border border-[#D4AF37] shadow-md space-y-4">
+                <div>
+                  <span className="font-jakarta text-[10px] uppercase tracking-widest font-bold text-[#D4AF37]">Etapa final · Confira antes de enviar</span>
+                  <h3 className="mt-1 font-syne text-lg font-semibold text-[#49382E]">Revise seu agendamento</h3>
+                  <p className="mt-1 text-xs text-[#786C63]">Confira a data e o horário. Se precisar corrigir, você pode voltar à escolha sem perder o serviço, os adicionais ou seus dados.</p>
+                </div>
+                <div className="rounded-xl bg-[#FDFBF9] border border-[#E8D9B5] p-4 space-y-3 text-sm">
+                  <div className="flex items-center justify-between gap-3"><span className="text-[#786C63]">Serviço</span><strong className="text-right text-[#49382E]">{selectedService.title}</strong></div>
+                  {additionalServices.length > 0 && <div className="flex items-start justify-between gap-3"><span className="text-[#786C63]">Adicionais</span><strong className="text-right text-[#49382E]">{additionalServices.map(item => item.title).join(', ')}</strong></div>}
+                  <div className="flex items-center justify-between gap-3"><span className="text-[#786C63]">Data</span><strong className="text-[#49382E]">{new Date(selectedDate + 'T12:00:00').toLocaleDateString('pt-BR')}</strong></div>
+                  <div className="flex items-center justify-between gap-3"><span className="text-[#786C63]">Horário</span><strong className="text-lg text-[#49382E]">{selectedTime}</strong></div>
+                  <div className="flex items-center justify-between gap-3 border-t border-[#E8D9B5] pt-3"><span className="text-[#786C63]">Total</span><strong className="text-[#49382E]">R$ {formatBRL(servicePrice)}</strong></div>
+                </div>
+                <button type="button" onClick={() => { setSubmissionError(null); setSelectedTime(''); void refreshAvailability(); setBookingStep(3); }} className="w-full rounded-full border border-[#D4AF37] bg-white px-5 py-3 font-semibold text-[#49382E] hover:bg-[#FBF2D5]">Alterar data ou horário</button>
+                <p className="text-center text-[11px] text-[#786C63]">A solicitação só será enviada à Angélica quando você clicar em “Confirmar &amp; Salvar Agendamento”.</p>
+              </div>
+            )}
           </div>
 
           {/* Right Summary Sticky Card (5 cols) */}

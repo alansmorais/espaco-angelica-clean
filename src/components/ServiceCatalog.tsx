@@ -8,6 +8,7 @@ interface ServiceCatalogProps {
   services?: Service[];
   onSelectService: (service: Service) => void;
   selectedServiceId?: string;
+  showSelectionPrompt?: boolean;
   catalogError?: string | null;
   catalogLoaded?: boolean;
 }
@@ -16,6 +17,7 @@ export const ServiceCatalog: React.FC<ServiceCatalogProps> = ({
   services = [],
   onSelectService,
   selectedServiceId,
+  showSelectionPrompt = false,
   catalogError = null,
   catalogLoaded = true
 }) => {
@@ -79,6 +81,17 @@ export const ServiceCatalog: React.FC<ServiceCatalogProps> = ({
         </div>
 
 
+        {/* Selection Prompt Banner when user clicks "Agendar" before picking a procedure */}
+        {showSelectionPrompt && !selectedServiceId && filteredServices.length > 0 && (
+          <div
+            role="status"
+            className="mb-6 p-4 rounded-2xl bg-[#FBF2D5] border border-[#D4AF37] text-[#3C2F00] font-jakarta text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 shadow-xs"
+          >
+            <span className="material-symbols-outlined text-[20px] text-[#B89223]">touch_app</span>
+            <span>Escolha abaixo o procedimento desejado e clique em &ldquo;Selecionar &amp; Agendar&rdquo;.</span>
+          </div>
+        )}
+
         {/* Empty State */}
         {filteredServices.length === 0 && (
           <div className="p-8 sm:p-12 rounded-2xl bg-[#FFFFFF] border border-[#E8D9B5] text-center max-w-lg mx-auto shadow-sm">
@@ -115,7 +128,7 @@ export const ServiceCatalog: React.FC<ServiceCatalogProps> = ({
         {filteredServices.length > 0 && (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             {filteredServices.map(service => {
-              const isSelected = selectedServiceId === service.id;
+              const isSelected = Boolean(selectedServiceId && selectedServiceId === service.id);
               const displayTitle = getServiceDisplayTitle(service);
 
               return (

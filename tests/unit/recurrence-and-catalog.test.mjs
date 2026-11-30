@@ -280,3 +280,25 @@ test('normalizeToISODate normaliza datas ISO, brasileiras e textuais', () => {
   assert.strictEqual(normalizeToISODate('19/11/2026'), '2026-11-19');
   assert.strictEqual(normalizeToISODate('6 de nov 2026'), '2026-11-06');
 });
+
+// 11. Nenhum procedimento deve vir pré-selecionado ao abrir o site
+test('Vitrine pública não pré-seleciona o primeiro procedimento ao carregar', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const dir = path.dirname(fileURLToPath(import.meta.url));
+  const appSource = fs.readFileSync(path.resolve(dir, '../../src/App.tsx'), 'utf8');
+
+  assert.ok(
+    appSource.includes('useState<Service | undefined>(undefined)'),
+    'selectedService deve iniciar como undefined para não pré-selecionar nenhum serviço'
+  );
+  assert.ok(
+    !appSource.includes('remoteCatalog.services[0]'),
+    'refreshOfficialCatalog não deve selecionar automaticamente o primeiro serviço'
+  );
+  assert.ok(
+    !appSource.includes('|| activeServices[0]'),
+    'BookingWizard não deve fazer fallback automático para o primeiro serviço'
+  );
+});

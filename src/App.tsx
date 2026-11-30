@@ -205,10 +205,9 @@ export default function App() {
   const [publicAvailabilityLoaded, setPublicAvailabilityLoaded] = useState(false);
   const [publicScheduleLoaded, setPublicScheduleLoaded] = useState(false);
   const [bookingModalOpen, setBookingModalOpen] = useState(false);
+  const [promptSelectService, setPromptSelectService] = useState(false);
   const [publicAvailabilityError, setPublicAvailabilityError] = useState<string | null>(null);
-  const [selectedService, setSelectedService] = useState<Service>(
-    activeServices[0] || services[0] || undefined
-  );
+  const [selectedService, setSelectedService] = useState<Service | undefined>(undefined);
 
   // 4: Operating Hours & Time Slots State (Add, Edit, Delete, Block)
   const defaultTimeSlots: TimeSlotConfig[] = Array.from({ length: 26 }, (_, index) => {
@@ -568,9 +567,9 @@ export default function App() {
     setFinishingAddons(remoteCatalog.addons);
     setServiceCatalogError(null);
     setServiceCatalogLoaded(true);
-    if (remoteCatalog.services.length > 0) {
-      setSelectedService(current => remoteCatalog.services.find(service => service.id === current?.id) || remoteCatalog.services[0]);
-    }
+    setSelectedService(current =>
+      current ? remoteCatalog.services.find(service => service.id === current.id) : undefined
+    );
   }, []);
 
   // Read the official service catalogue when an explicit Apps Script URL is
@@ -716,15 +715,35 @@ export default function App() {
     if (!res.success) throw new Error(res.error || 'Falha ao desativar serviço na planilha oficial.');
     setServices(prev => {
       const remaining = prev.filter(s => s.id !== id);
-      if (selectedService?.id === id && remaining.length > 0) setSelectedService(remaining[0]);
+      if (selectedService?.id === id) setSelectedService(undefined);
       return remaining;
     });
   };
 
   // Handlers for client booking
   const handleSelectService = (service: Service) => {
+    setPromptSelectService(false);
     setSelectedService(service);
     setBookingModalOpen(true);
+  };
+
+  const handleCloseBookingModal = () => {
+    setBookingModalOpen(false);
+    setSelectedService(undefined);
+  };
+
+  const handleOpenBookingFromCta = () => {
+    const resolved = selectedService
+      ? activeServices.find(service => service.id === selectedService.id)
+      : undefined;
+    if (resolved) {
+      setPromptSelectService(false);
+      setBookingModalOpen(true);
+      return;
+    }
+    setPromptSelectService(true);
+    const el = document.getElementById('catalogo-vitrine');
+    el?.scrollIntoView({ behavior: 'smooth' });
   };
 
   const handleBookingConfirmed = (newApt: Appointment) => {
@@ -978,7 +997,7 @@ export default function App() {
           <HeaderPublic
             studioWhatsApp={String(whatsappConfig?.phone || '')}
             studioCityLabel={studioAddress.city ? [studioAddress.city, studioAddress.state].filter(Boolean).join(' • ') : ''}
-            onOpenBooking={() => setBookingModalOpen(true)}
+            onOpenBooking={handleOpenBookingFromCta}
             onOpenAdmin={() => { setAdminLoginError(null); setAdminLoginModalOpen(true); }}
             onOpenAbout={() => setAboutModalOpen(true)}
             onOpenFAQ={() => setFaqModalOpen(true)}
@@ -992,7 +1011,7 @@ export default function App() {
           <main className="w-full pt-[168px] flex-1">
             {/* Hero Section with Official Gold Logo and Badges */}
             <HeroSection
-              onStartBooking={() => setBookingModalOpen(true)}
+              onStartBooking={handleOpenBookingFromCta}
               onViewServices={() => {
                 const el = document.getElementById('catalogo-vitrine');
                 el?.scrollIntoView({ behavior: 'smooth' });
@@ -1004,16 +1023,17 @@ export default function App() {
               services={services}
               onSelectService={handleSelectService}
               selectedServiceId={selectedService?.id}
+              showSelectionPrompt={promptSelectService}
               catalogError={serviceCatalogError}
               catalogLoaded={serviceCatalogLoaded}
             />
 
-            {/* Booking form is opened as a focused modal from the public CTAs. */}
-            {bookingModalOpen && activeServices.length > 0 && publicAvailabilityLoaded && paymentConfigLoaded && paymentConfigConfigured && (
+            {/* Booking form is opened as a focused modal only after the client selects a service. */}
+            {bookingModalOpen && selectedService && activeServices.some(s => s.id === selectedService.id) && publicAvailabilityLoaded && paymentConfigLoaded && paymentConfigConfigured && (
               <BookingWizard
-                selectedService={activeServices.find(s => s.id === selectedService?.id) || activeServices[0]}
+                selectedService={activeServices.find(s => s.id === selectedService.id)!}
                 onBookingConfirmed={handleBookingConfirmed}
-                onClose={() => setBookingModalOpen(false)}
+                onClose={handleCloseBookingModal}
                 timeSlots={timeSlots}
                 blacklist={blacklist}
                 studioAddress={studioAddress}
@@ -1030,7 +1050,7 @@ export default function App() {
             {bookingModalOpen && (!publicAvailabilityLoaded || !paymentConfigLoaded || !paymentConfigConfigured || activeServices.length === 0) && (
               <div className="fixed inset-0 z-[80] flex items-center justify-center bg-[#49382E]/60 p-4" role="dialog" aria-modal="true">
                 <div className="w-full max-w-lg rounded-2xl border border-[#E8D9B5] bg-white p-6 text-center shadow-2xl">
-                  <button type="button" onClick={() => setBookingModalOpen(false)} className="mb-4 ml-auto block rounded-full border border-[#E8D9B5] px-4 py-2 text-sm">Fechar</button>
+                  <button type="button" onClick={handleCloseBookingModal} className="mb-4 ml-auto block rounded-full border border-[#E8D9B5] px-4 py-2 text-sm">Fechar</button>
                   {(!publicAvailabilityLoaded || !paymentConfigLoaded) ? (
                     <>
                       <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-[#FBF2D5] text-[#9A7B20]">
@@ -1075,7 +1095,7 @@ export default function App() {
           <div className="fixed bottom-4 sm:bottom-6 left-1/2 -translate-x-1/2 z-40 pointer-events-auto">
             <button
               type="button"
-              onClick={() => setBookingModalOpen(true)}
+              onClick={handleOpenBookingFromCta}
               className="flex items-center gap-2 px-6 py-3 rounded-full bg-[#D4AF37] hover:bg-[#E5C158] text-[#3C2F00] font-jakarta font-bold text-xs sm:text-sm shadow-[0_10px_25px_-3px_rgba(212,175,55,0.45),0_4px_12px_rgba(73,56,46,0.15)] border border-[#E8D9B5] transition-all cursor-pointer transform active:scale-95 whitespace-nowrap min-h-[46px]"
               style={{ paddingBottom: 'calc(0.75rem + env(safe-area-inset-bottom, 0px))' }}
               title="Agendar Horário no Espaço"
@@ -1393,7 +1413,7 @@ export default function App() {
         onBookNow={() => {
           try { sessionStorage.setItem('angelica_about_modal_seen', '1'); } catch {}
           setAboutModalOpen(false);
-          setBookingModalOpen(true);
+          handleOpenBookingFromCta();
         }}
       />
 

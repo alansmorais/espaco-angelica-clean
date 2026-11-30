@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
-import { Appointment, Service, FinishingAddon, BlacklistEntry, PaymentConfig, RecurrenceConfig, ClientProfile, DayScheduleConfig } from '../../types';
+import { Appointment, Service, FinishingAddon, BlacklistEntry, PaymentConfig, RecurrenceConfig, ClientProfile, DayScheduleConfig, DateScheduleOverride } from '../../types';
 import { sendAppointmentWhatsAppConfirmation } from '../../services/whatsappService';
 import { calculateDeposit40, calculateFullPrepayment, formatBRL } from '../../services/notificationTemplates';
 import { fetchPublicAvailability, submitManualBooking } from '../../services/emailNotificationService';
 import { calculateRecurrenceDates, validateRecurringOccurrences } from '../../services/recurrenceService';
+import { normalizeDateOverrides } from '../../services/scheduleOverrideService';
 import {
   parseDurationMinutes,
   calculateProcedureDuration,
@@ -28,6 +29,7 @@ interface ManualBookingModalProps {
   appointments?: Appointment[];
   blockedDates?: string[];
   daySchedules?: DayScheduleConfig[];
+  dateOverrides?: DateScheduleOverride[];
 }
 
 export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
@@ -42,7 +44,8 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
   clients = [],
   appointments = [],
   blockedDates = [],
-  daySchedules = []
+  daySchedules = [],
+  dateOverrides = []
 }) => {
   const [clientName, setClientName] = useState('');
   const [clientPhone, setClientPhone] = useState('');
@@ -134,6 +137,7 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
         frequencyOrType: recurrenceInterval,
         totalSessions,
         daySchedules,
+        dateOverrides,
         blockedDates,
         appointments,
         options: {
@@ -184,6 +188,7 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
     // Se a consulta falhar, mantém os dados já carregados no painel, sem inventar disponibilidade.
     let currentAppointments = appointments;
     let currentBlockedDates = blockedDates;
+    let currentDateOverrides = dateOverrides;
     try {
       const freshAvailability = await fetchPublicAvailability();
       if (freshAvailability.success) {
@@ -192,6 +197,9 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
         }
         if (Array.isArray(freshAvailability.blockedDates)) {
           currentBlockedDates = freshAvailability.blockedDates;
+        }
+        if (freshAvailability.weeklySchedule && Array.isArray(freshAvailability.weeklySchedule.dateOverrides)) {
+          currentDateOverrides = normalizeDateOverrides(freshAvailability.weeklySchedule.dateOverrides);
         }
       }
     } catch (error) {
@@ -207,6 +215,7 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
           frequencyOrType: recurrenceInterval,
           totalSessions,
           daySchedules,
+          dateOverrides: currentDateOverrides,
           blockedDates: currentBlockedDates,
           appointments: currentAppointments,
           options: { clientName: clientName.trim(), serviceTitle: serv.title }

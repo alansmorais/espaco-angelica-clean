@@ -12,11 +12,13 @@ import {
   ClientProfile,
   TimeSlotConfig,
   DayScheduleConfig,
+  DateScheduleOverride,
   BlacklistEntry,
   StudioAddressConfig,
   WhatsAppConfig,
   PaymentConfig
 } from './types';
+import { normalizeDateOverrides } from './services/scheduleOverrideService';
 import { playDiscreteAdminNotificationSound, registerUserInteraction } from './services/soundNotificationService';
 import { calculateDeposit40, formatBRL } from './services/notificationTemplates';
 import {
@@ -226,6 +228,7 @@ export default function App() {
     { dayKey: 'sab', dayLabel: 'Sábado', isOpen: true, openTime: '07:00', closeTime: '20:00' },
     { dayKey: 'dom', dayLabel: 'Domingo', isOpen: true, openTime: '07:00', closeTime: '20:00' }
   ]);
+  const [dateScheduleOverrides, setDateScheduleOverrides] = useState<DateScheduleOverride[]>([]);
 
   // 6: Inadimplentes Blacklist State (Requires 100% Pre-payment via Pix)
   const [blacklist, setBlacklist] = useState<BlacklistEntry[]>([]);
@@ -255,6 +258,7 @@ export default function App() {
         return saved && typeof saved === 'object' ? { ...day, isOpen: saved.open === true, openTime: String(saved.openTime || day.openTime), closeTime: String(saved.closeTime || day.closeTime) } : day;
       }));
       if (Array.isArray(weekly.slots) && weekly.slots.length > 0) setTimeSlots(weekly.slots.filter((slot: any) => slot && typeof slot.id === 'string' && typeof slot.time === 'string'));
+      if (Array.isArray(weekly.dateOverrides)) setDateScheduleOverrides(normalizeDateOverrides(weekly.dateOverrides));
     }).catch(error => console.error('[Schedule config] Read failed:', error));
     return () => { active = false; };
   }, [appMode]);
@@ -361,10 +365,18 @@ export default function App() {
     return true;
   };
 
-  const persistWeeklySchedule = async (nextDays: DayScheduleConfig[], nextSlots: TimeSlotConfig[]): Promise<boolean> => {
+  const persistWeeklySchedule = async (
+    nextDays: DayScheduleConfig[],
+    nextSlots: TimeSlotConfig[],
+    nextOverrides: DateScheduleOverride[] = dateScheduleOverrides
+  ): Promise<boolean> => {
     if (READ_ONLY_PREVIEW) { window.alert('Alterações de agenda desativadas na pré-visualização.'); return false; }
     const dayMap: Record<string, string> = { seg: 'monday', ter: 'tuesday', qua: 'wednesday', qui: 'thursday', sex: 'friday', sab: 'saturday', dom: 'sunday' };
-    const weeklySchedule: Record<string, unknown> = { slots: nextSlots.map(slot => ({ ...slot })) };
+    const normalizedOverrides = normalizeDateOverrides(nextOverrides);
+    const weeklySchedule: Record<string, unknown> = {
+      slots: nextSlots.map(slot => ({ ...slot })),
+      dateOverrides: normalizedOverrides
+    };
     nextDays.forEach(day => {
       const key = dayMap[day.dayKey];
       if (key) weeklySchedule[key] = { open: day.isOpen, openTime: day.openTime, closeTime: day.closeTime };
@@ -378,11 +390,18 @@ export default function App() {
   };
 
   const handleUpdateTimeSlots = async (nextSlots: TimeSlotConfig[]) => {
-    if (await persistWeeklySchedule(daySchedules, nextSlots)) setTimeSlots(nextSlots);
+    if (await persistWeeklySchedule(daySchedules, nextSlots, dateScheduleOverrides)) setTimeSlots(nextSlots);
   };
 
   const handleUpdateDaySchedules = async (nextDays: DayScheduleConfig[]) => {
-    if (await persistWeeklySchedule(nextDays, timeSlots)) setDaySchedules(nextDays);
+    if (await persistWeeklySchedule(nextDays, timeSlots, dateScheduleOverrides)) setDaySchedules(nextDays);
+  };
+
+  const handleUpdateDateScheduleOverrides = async (nextOverrides: DateScheduleOverride[]): Promise<boolean> => {
+    const normalized = normalizeDateOverrides(nextOverrides);
+    const saved = await persistWeeklySchedule(daySchedules, timeSlots, normalized);
+    if (saved) setDateScheduleOverrides(normalized);
+    return saved;
   };
 
   // Restore an existing server-issued session after refresh; expired sessions are rejected server-side.
@@ -481,6 +500,9 @@ export default function App() {
           }));
           if (Array.isArray(weekly.slots)) {
             setTimeSlots(weekly.slots.filter((slot: any) => slot && typeof slot.id === 'string' && typeof slot.time === 'string'));
+          }
+          if (Array.isArray(weekly.dateOverrides)) {
+            setDateScheduleOverrides(normalizeDateOverrides(weekly.dateOverrides));
           }
         }
         setPublicAvailabilityLoaded(true);
@@ -1002,6 +1024,7 @@ export default function App() {
                 appointments={publicAvailability}
                 blockedDates={publicBlockedDates}
                 daySchedules={publicScheduleLoaded ? daySchedules : undefined}
+                dateOverrides={publicScheduleLoaded ? dateScheduleOverrides : []}
               />
             )}
             {bookingModalOpen && (!publicAvailabilityLoaded || !paymentConfigLoaded || !paymentConfigConfigured || activeServices.length === 0) && (
@@ -1344,6 +1367,8 @@ export default function App() {
                   onUpdateTimeSlots={handleUpdateTimeSlots}
                   daySchedules={daySchedules}
                   onUpdateDaySchedules={handleUpdateDaySchedules}
+                  dateScheduleOverrides={dateScheduleOverrides}
+                  onUpdateDateScheduleOverrides={handleUpdateDateScheduleOverrides}
                   blacklist={blacklist}
                   onUpdateBlacklist={handleUpdateBlacklist}
                   studioAddress={studioAddress}
@@ -1394,6 +1419,7 @@ export default function App() {
         appointments={appointments}
         blockedDates={publicBlockedDates}
         daySchedules={daySchedules}
+        dateOverrides={dateScheduleOverrides}
       />
 
       <BlockScheduleModal

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { Service, FinishingAddon, Appointment, TimeSlotConfig, BlacklistEntry, StudioAddressConfig, PaymentConfig, RecurrenceConfig, DayScheduleConfig } from '../types';
+import { Service, FinishingAddon, Appointment, TimeSlotConfig, BlacklistEntry, StudioAddressConfig, PaymentConfig, RecurrenceConfig, DayScheduleConfig, DateScheduleOverride } from '../types';
 import {
   buildOfficialWhatsAppUrl,
   calculateDeposit40,
@@ -17,6 +17,13 @@ import {
 import { triggerNewPreBookingEmailNotification, lookupPublicClientByPhone, fetchPublicAvailability } from '../services/emailNotificationService';
 import { isServiceInCategory } from '../services/catalogService';
 import { getEligibleFinishingAddons, normalizeAdditionalServiceIds } from '../services/addonService';
+import {
+  normalizeDateOverrides,
+  findDateScheduleOverride,
+  resolveOperatingHoursForDate,
+  doesIntervalFitOperatingHours,
+  formatDateOverrideIntervals
+} from '../services/scheduleOverrideService';
 
 interface BookingWizardProps {
   selectedService: Service;
@@ -32,6 +39,7 @@ interface BookingWizardProps {
   appointments?: Appointment[];
   blockedDates?: string[];
   daySchedules?: DayScheduleConfig[];
+  dateOverrides?: DateScheduleOverride[];
 }
 
 export const BookingWizard: React.FC<BookingWizardProps> = ({
@@ -47,7 +55,8 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
   onSelectService,
   appointments = [],
   blockedDates = [],
-  daySchedules
+  daySchedules,
+  dateOverrides = []
 }) => {
   // Booking dates must follow the studio's timezone, not the customer's device timezone.
   // This avoids showing yesterday/tomorrow when the customer is outside Brazil.
@@ -72,6 +81,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
   const [bookingStep, setBookingStep] = useState<1 | 2 | 3 | 4 | 5>(1);
   const [activeAppointments, setActiveAppointments] = useState<Appointment[]>(appointments);
   const [activeBlockedDates, setActiveBlockedDates] = useState<string[]>(blockedDates);
+  const [activeDateOverrides, setActiveDateOverrides] = useState<DateScheduleOverride[]>(dateOverrides);
 
   useEffect(() => {
     setActiveAppointments(appointments);
@@ -81,12 +91,19 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
     setActiveBlockedDates(blockedDates);
   }, [blockedDates]);
 
+  useEffect(() => {
+    setActiveDateOverrides(dateOverrides);
+  }, [dateOverrides]);
+
   const refreshAvailability = useCallback(async () => {
     try {
       const res = await fetchPublicAvailability();
       if (res.success) {
         if (Array.isArray(res.appointments)) setActiveAppointments(res.appointments);
         if (Array.isArray(res.blockedDates)) setActiveBlockedDates(res.blockedDates);
+        if (res.weeklySchedule && Array.isArray(res.weeklySchedule.dateOverrides)) {
+          setActiveDateOverrides(normalizeDateOverrides(res.weeklySchedule.dateOverrides));
+        }
       }
     } catch {}
   }, []);
@@ -201,7 +218,10 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
   const isAllDayBlock = (value: string) => ['dia inteiro', 'dia todo', 'all day'].includes(String(value || '').trim().toLowerCase());
   const isDateBlocked = (dateStr: string): boolean => {
     if (activeBlockedDates.some(bd => areDatesEqual(bd, dateStr))) return true;
-    if (daySchedules && daySchedules.length > 0) {
+    const dateOverride = findDateScheduleOverride(activeDateOverrides, dateStr);
+    if (dateOverride) {
+      if (!dateOverride.isOpen || dateOverride.intervals.length === 0) return true;
+    } else if (daySchedules && daySchedules.length > 0) {
       const date = new Date(`${dateStr}T12:00:00`);
       const keys = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sab'];
       const dayConfig = daySchedules.find(day => day.dayKey === keys[date.getDay()]);
@@ -253,15 +273,15 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
     const requestedDuration = procedureDuration.totalMinutes;
     const end = start + requestedDuration;
 
-    if (daySchedules && daySchedules.length > 0) {
-      const date = new Date(`${dateKey}T12:00:00`);
-      const keys = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sab'];
-      const dayConfig = daySchedules.find(day => day.dayKey === keys[date.getDay()]);
-      if (dayConfig) {
-        if (!dayConfig.isOpen) return true;
-        const opening = timeToMinutes(dayConfig.openTime);
-        const closing = timeToMinutes(dayConfig.closeTime);
-        if (opening === null || closing === null || start < opening || end > closing) return true;
+    const dateOverride = findDateScheduleOverride(activeDateOverrides, dateKey);
+    if (dateOverride) {
+      if (!dateOverride.isOpen || !doesIntervalFitOperatingHours(start, end, dateOverride.intervals)) {
+        return true;
+      }
+    } else if (daySchedules && daySchedules.length > 0) {
+      const operating = resolveOperatingHoursForDate(dateKey, daySchedules, activeDateOverrides);
+      if (!operating.isOpen || !doesIntervalFitOperatingHours(start, end, operating.intervals)) {
+        return true;
       }
     }
 
@@ -288,30 +308,59 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
   const isPastDate = (date: Date) => toDateKey(date) < toDateKey(today);
 
   const configuredActiveSlots = timeSlots.filter(slot => slot.active);
-  const generatedTimeSlots: TimeSlotConfig[] = (() => {
-    if (configuredActiveSlots.length > 0) return configuredActiveSlots;
+  const selectedDateOverride = findDateScheduleOverride(activeDateOverrides, selectedDate);
+
+  const getCandidateSlotsForDate = (dateKey: string): TimeSlotConfig[] => {
     if (!isDurationValid || !procedureDuration.totalMinutes) return [];
-    const date = new Date(`${selectedDate}T12:00:00`);
-    const keys = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sab'];
-    const dayConfig = daySchedules?.find(day => day.dayKey === keys[date.getDay()]);
-    if (dayConfig && !dayConfig.isOpen) return [];
-    const opening = timeToMinutes(dayConfig?.openTime || '07:00') ?? 420;
-    const closing = timeToMinutes(dayConfig?.closeTime || '19:30') ?? 1170;
     const duration = procedureDuration.totalMinutes;
+    const dateOverride = findDateScheduleOverride(activeDateOverrides, dateKey);
+
+    if (dateOverride) {
+      if (!dateOverride.isOpen || dateOverride.intervals.length === 0) return [];
+      const seenTimes = new Set<string>();
+      const generated: TimeSlotConfig[] = [];
+      for (const interval of dateOverride.intervals) {
+        const opening = timeToMinutes(interval.openTime);
+        const closing = timeToMinutes(interval.closeTime);
+        if (opening === null || closing === null || closing <= opening) continue;
+        for (let minute = opening; minute + duration <= closing; minute += 15) {
+          const hh = String(Math.floor(minute / 60)).padStart(2, '0');
+          const mm = String(minute % 60).padStart(2, '0');
+          const label = `${hh}:${mm}`;
+          if (seenTimes.has(label)) continue;
+          seenTimes.add(label);
+          generated.push({ id: `generated-${dateKey}-${hh}${mm}`, time: label, active: true, status: 'disponivel' });
+        }
+      }
+      return generated.sort((a, b) => (timeToMinutes(a.time) ?? 0) - (timeToMinutes(b.time) ?? 0));
+    }
+
+    if (configuredActiveSlots.length > 0) return configuredActiveSlots;
+
+    const operating = resolveOperatingHoursForDate(dateKey, daySchedules, activeDateOverrides);
+    if (!operating.isOpen || operating.intervals.length === 0) return [];
     const generated: TimeSlotConfig[] = [];
-    for (let minute = opening; minute + duration <= closing; minute += 15) {
-      const hh = String(Math.floor(minute / 60)).padStart(2, '0');
-      const mm = String(minute % 60).padStart(2, '0');
-      generated.push({ id: `generated-${selectedDate}-${hh}${mm}`, time: `${hh}:${mm}`, active: true, status: 'disponivel' });
+    for (const interval of operating.intervals) {
+      const opening = timeToMinutes(interval.openTime) ?? 420;
+      const closing = timeToMinutes(interval.closeTime) ?? 1170;
+      for (let minute = opening; minute + duration <= closing; minute += 15) {
+        const hh = String(Math.floor(minute / 60)).padStart(2, '0');
+        const mm = String(minute % 60).padStart(2, '0');
+        generated.push({ id: `generated-${dateKey}-${hh}${mm}`, time: `${hh}:${mm}`, active: true, status: 'disponivel' });
+      }
     }
     return generated;
-  })();
+  };
+
+  const generatedTimeSlots: TimeSlotConfig[] = getCandidateSlotsForDate(selectedDate);
 
   const nextAvailableSuggestion = (() => {
-    const configuredSlots = generatedTimeSlots.filter(slot => slot.active && slot.status === 'disponivel').sort((a, b) => (timeToMinutes(a.time) ?? 0) - (timeToMinutes(b.time) ?? 0));
+    const selectedDaySlots = generatedTimeSlots
+      .filter(slot => slot.active && slot.status === 'disponivel')
+      .sort((a, b) => (timeToMinutes(a.time) ?? 0) - (timeToMinutes(b.time) ?? 0));
     // First offer another time on the date the client already selected.
     if (!isDateBlocked(selectedDate)) {
-      const sameDaySlot = configuredSlots.find(slot => !isSlotUnavailable(slot.time, selectedDate));
+      const sameDaySlot = selectedDaySlots.find(slot => !isSlotUnavailable(slot.time, selectedDate));
       if (sameDaySlot) {
         return { date: selectedDate, time: sameDaySlot.time, label: 'Nesta mesma data', sameDate: true };
       }
@@ -322,7 +371,10 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
       candidate.setDate(candidate.getDate() + offset);
       const candidateKey = toDateKey(candidate);
       if (isPastDate(candidate) || isDateBlocked(candidateKey)) continue;
-      const available = configuredSlots.find(slot => !isSlotUnavailable(slot.time, candidateKey));
+      const candidateSlots = getCandidateSlotsForDate(candidateKey)
+        .filter(slot => slot.active && slot.status === 'disponivel')
+        .sort((a, b) => (timeToMinutes(a.time) ?? 0) - (timeToMinutes(b.time) ?? 0));
+      const available = candidateSlots.find(slot => !isSlotUnavailable(slot.time, candidateKey));
       if (available) return { date: candidateKey, time: available.time, label: candidate.toLocaleDateString('pt-BR', { weekday: 'long', day: '2-digit', month: 'long' }), sameDate: false };
     }
     return null;
@@ -1045,6 +1097,16 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                       : `${generatedTimeSlots.filter(s => s.status === 'disponivel' && s.active && !isSlotUnavailable(s.time)).length} horários abertos`}
                   </span>
                 </div>
+
+                {selectedDateOverride && selectedDateOverride.isOpen && selectedDateOverride.intervals.length > 0 && (
+                  <div className="px-3.5 py-2.5 rounded-xl bg-[#FBF2D5]/70 border border-[#D4AF37]/60 text-[11px] font-jakarta text-[#49382E] flex items-center gap-2">
+                    <span className="material-symbols-outlined text-[16px] text-[#D4AF37] shrink-0">event_available</span>
+                    <span>
+                      <strong>Horário especial{selectedDateOverride.label ? ` (${selectedDateOverride.label})` : ''}:</strong>{' '}
+                      {formatDateOverrideIntervals(selectedDateOverride.intervals)}
+                    </span>
+                  </div>
+                )}
 
                 {!isDateBlocked(selectedDate) && generatedTimeSlots.filter(s => s.active && s.status === 'disponivel' && !isSlotUnavailable(s.time)).length === 0 ? (
                   <div className="rounded-xl border border-[#E8D9B5] bg-[#FDFBF9] p-4 text-center space-y-2">

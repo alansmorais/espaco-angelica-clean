@@ -1,6 +1,11 @@
-import type { Appointment, RecurrenceConfig, DayScheduleConfig } from '../types.ts';
+import type { Appointment, RecurrenceConfig, DayScheduleConfig, DateScheduleOverride } from '../types.ts';
 import { parseDurationMinutes, timeToMinutes, minutesToTime } from './durationService.ts';
 import { areDatesEqual, normalizeDateKey } from './notificationTemplates.ts';
+import {
+  findDateScheduleOverride,
+  doesIntervalFitOperatingHours,
+  formatDateOverrideIntervals
+} from './scheduleOverrideService.ts';
 
 /**
  * Normaliza datas para o formato ISO AAAA-MM-DD
@@ -158,6 +163,7 @@ export interface SlotValidationParams {
   time: string;
   durationMinutes: number;
   daySchedules?: DayScheduleConfig[];
+  dateOverrides?: DateScheduleOverride[];
   blockedDates?: string[];
   appointments?: Appointment[];
   excludeAppointmentId?: string;
@@ -172,7 +178,7 @@ export interface SlotValidationResult {
 
 /**
  * Valida um horário específico (data, hora, duração) contra:
- * 1. Horário de funcionamento (daySchedules)
+ * 1. Horário de funcionamento (exceções por data + daySchedules)
  * 2. Bloqueios manuais de dia inteiro ou intervalo
  * 3. Agendamentos existentes não cancelados
  */
@@ -182,6 +188,7 @@ export function validateOccurrenceSlot(params: SlotValidationParams): SlotValida
     time,
     durationMinutes,
     daySchedules = [],
+    dateOverrides = [],
     blockedDates = [],
     appointments = [],
     excludeAppointmentId,
@@ -198,8 +205,22 @@ export function validateOccurrenceSlot(params: SlotValidationParams): SlotValida
   }
   const endMinutes = startMinutes + durationMinutes;
 
-  // 1. Verificação de Horário de Funcionamento (daySchedules)
-  if (daySchedules.length > 0) {
+  // 1. Verificação de Horário de Funcionamento (exceções por data têm precedência sobre daySchedules)
+  const dateOverride = findDateScheduleOverride(dateOverrides, normalizedDate);
+  if (dateOverride) {
+    if (!dateOverride.isOpen || dateOverride.intervals.length === 0) {
+      return {
+        valid: false,
+        reason: `O salão está fechado na data selecionada${dateOverride.label ? ` (${dateOverride.label})` : ''}.`
+      };
+    }
+    if (!doesIntervalFitOperatingHours(startMinutes, endMinutes, dateOverride.intervals)) {
+      return {
+        valid: false,
+        reason: `Horário (${time} às ${minutesToTime(endMinutes)}) fora do expediente especial (${formatDateOverrideIntervals(dateOverride.intervals)}).`
+      };
+    }
+  } else if (daySchedules.length > 0) {
     const dayKey = getDayKeyForISODate(normalizedDate);
     const dayConfig = daySchedules.find(d => d.dayKey === dayKey);
     if (dayConfig) {
@@ -309,6 +330,7 @@ export interface RecurrenceValidationParams {
   frequencyOrType: number | 'weekly' | 'biweekly' | 'monthly';
   totalSessions: number;
   daySchedules?: DayScheduleConfig[];
+  dateOverrides?: DateScheduleOverride[];
   blockedDates?: string[];
   appointments?: Appointment[];
   excludeAppointmentId?: string;
@@ -345,6 +367,7 @@ export function validateRecurringOccurrences(params: RecurrenceValidationParams)
     frequencyOrType,
     totalSessions,
     daySchedules = [],
+    dateOverrides = [],
     blockedDates = [],
     appointments = [],
     excludeAppointmentId,
@@ -365,6 +388,7 @@ export function validateRecurringOccurrences(params: RecurrenceValidationParams)
       time,
       durationMinutes,
       daySchedules,
+      dateOverrides,
       blockedDates,
       appointments,
       excludeAppointmentId,

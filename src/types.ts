@@ -209,6 +209,18 @@ export interface TimeSlotConfig {
   active: boolean;
 }
 
+export interface ScheduleInterval {
+  openTime: string; // e.g. "07:00"
+  closeTime: string; // e.g. "10:40"
+}
+
+export interface DateScheduleOverride {
+  date: string; // ISO "YYYY-MM-DD", e.g. "2026-12-24"
+  isOpen: boolean;
+  intervals: ScheduleInterval[];
+  label?: string;
+}
+
 export interface DayScheduleConfig {
   dayKey: string; // e.g. "ter", "qua", "qui", "sex", "sab", "dom", "seg"
   dayLabel: string;

@@ -1292,6 +1292,90 @@ function getPublicAvailabilityData() {
   };
 }
 
+function findDateScheduleOverride_(weekly, dateKey) {
+  if (!weekly || !Array.isArray(weekly.dateOverrides)) return null;
+  var normalizedTarget = normalizeBookingDate(dateKey);
+  if (!normalizedTarget) return null;
+  for (var i = 0; i < weekly.dateOverrides.length; i++) {
+    var entry = weekly.dateOverrides[i];
+    if (!entry || typeof entry !== "object") continue;
+    if (normalizeBookingDate(entry.date) === normalizedTarget) {
+      return entry;
+    }
+  }
+  return null;
+}
+
+function validateAndNormalizeDateOverrides_(rawOverrides) {
+  if (rawOverrides === undefined || rawOverrides === null) return [];
+  if (!Array.isArray(rawOverrides)) {
+    throw new Error("A lista de datas especiais deve ser um array válido.");
+  }
+  var seenDates = {};
+  var normalized = [];
+  for (var i = 0; i < rawOverrides.length; i++) {
+    var entry = rawOverrides[i];
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      throw new Error("Configuração inválida para data especial.");
+    }
+    var date = String(entry.date || "").trim();
+    if (!isValidBookingDateKey(date)) {
+      throw new Error("Data especial inválida: " + date + ". Use o formato AAAA-MM-DD.");
+    }
+    if (seenDates[date]) {
+      throw new Error("Data especial duplicada: " + date + ".");
+    }
+    seenDates[date] = true;
+
+    var isOpen = entry.isOpen === true || entry.open === true;
+    var label = String(entry.label || "").trim().slice(0, 80);
+    var intervals = [];
+
+    if (isOpen) {
+      var rawIntervals = Array.isArray(entry.intervals) ? entry.intervals : [];
+      if (rawIntervals.length === 0) {
+        throw new Error("Informe pelo menos um turno de atendimento para a data especial " + date + ".");
+      }
+      for (var j = 0; j < rawIntervals.length; j++) {
+        var interval = rawIntervals[j];
+        var openTime = normalizeBookingTime(interval && interval.openTime);
+        var closeTime = normalizeBookingTime(interval && interval.closeTime);
+        if (!isValidBookingTime(openTime) || !isValidBookingTime(closeTime)) {
+          throw new Error("Horários inválidos na data especial " + date + ".");
+        }
+        var openMin = timeToMinutes(openTime);
+        var closeMin = timeToMinutes(closeTime);
+        if (openMin === null || closeMin === null || closeMin <= openMin) {
+          throw new Error("O encerramento deve ser posterior à abertura na data especial " + date + ".");
+        }
+        intervals.push({ openTime: openTime, closeTime: closeTime, _openMin: openMin, _closeMin: closeMin });
+      }
+      intervals.sort(function(a, b) { return a._openMin - b._openMin; });
+      for (var k = 1; k < intervals.length; k++) {
+        if (intervals[k]._openMin < intervals[k - 1]._closeMin) {
+          throw new Error("Os turnos da data especial " + date + " não podem se sobrepor.");
+        }
+      }
+      intervals = intervals.map(function(item) {
+        return { openTime: item.openTime, closeTime: item.closeTime };
+      });
+    }
+
+    var record = {
+      date: date,
+      isOpen: isOpen,
+      intervals: intervals
+    };
+    if (label) record.label = label;
+    normalized.push(record);
+  }
+
+  normalized.sort(function(a, b) {
+    return a.date < b.date ? -1 : (a.date > b.date ? 1 : 0);
+  });
+  return normalized;
+}
+
 function validateAgainstSavedSchedule(dateKey, timeKey, durationMinutes) {
   var config = getScheduleConfigData();
   var start = timeToMinutes(timeKey);
@@ -1308,7 +1392,33 @@ function validateAgainstSavedSchedule(dateKey, timeKey, durationMinutes) {
   var dayName = dayNames[date.getUTCDay()];
   var weekly = config.weeklySchedule;
 
-  if (weekly && weekly[dayName]) {
+  // Date-specific overrides (holidays, closed dates, split-shift days) take precedence over weekday rules.
+  var dateOverride = findDateScheduleOverride_(weekly, dateKey);
+  if (dateOverride) {
+    var overrideIsOpen = dateOverride.isOpen === true || dateOverride.open === true;
+    if (!overrideIsOpen) {
+      return {
+        allowed: false,
+        message: "O atelier não atende nesta data" + (dateOverride.label ? " (" + dateOverride.label + ")" : "") + ". Escolha outra data."
+      };
+    }
+    var overrideIntervals = Array.isArray(dateOverride.intervals) ? dateOverride.intervals : [];
+    var fitsAnyInterval = false;
+    for (var oi = 0; oi < overrideIntervals.length; oi++) {
+      var oOpen = timeToMinutes(String(overrideIntervals[oi].openTime || ""));
+      var oClose = timeToMinutes(String(overrideIntervals[oi].closeTime || ""));
+      if (oOpen !== null && oClose !== null && start >= oOpen && end <= oClose) {
+        fitsAnyInterval = true;
+        break;
+      }
+    }
+    if (!fitsAnyInterval) {
+      return {
+        allowed: false,
+        message: "Este horário está fora do expediente especial configurado para esta data. Escolha outro horário."
+      };
+    }
+  } else if (weekly && weekly[dayName]) {
     var day = weekly[dayName];
     if (day.open === false) return { allowed: false, message: "O atelier não atende neste dia. Escolha outra data." };
     if (day.open === true) {
@@ -1320,7 +1430,7 @@ function validateAgainstSavedSchedule(dateKey, timeKey, durationMinutes) {
     }
   }
 
-  if (weekly && Array.isArray(weekly.slots)) {
+  if (!dateOverride && weekly && Array.isArray(weekly.slots)) {
     for (var si = 0; si < weekly.slots.length; si++) {
       var slot = weekly.slots[si];
       if (!slot || slot.active === false) continue;
@@ -3571,6 +3681,11 @@ function saveWeeklyScheduleConfig(schedule) {
     }
   });
 
+  var hasExplicitDateOverrides = schedule.dateOverrides !== undefined;
+  var normalizedDateOverrides = hasExplicitDateOverrides
+    ? validateAndNormalizeDateOverrides_(schedule.dateOverrides)
+    : null;
+
   var sheet = getOrCreateScheduleConfigSheet();
   var lock = LockService.getScriptLock();
   lock.waitLock(15000);
@@ -3578,21 +3693,36 @@ function saveWeeklyScheduleConfig(schedule) {
   try {
     var values = sheet.getDataRange().getValues();
     var foundRow = -1;
+    var existingDateOverrides = [];
     for (var i = 1; i < values.length; i++) {
       if (String(values[i][0]) === "WEEKLY_SCHEDULE") {
         foundRow = i + 1;
+        try {
+          var existingParsed = JSON.parse(String(values[i][2] || "{}"));
+          if (existingParsed && Array.isArray(existingParsed.dateOverrides)) {
+            existingDateOverrides = existingParsed.dateOverrides;
+          }
+        } catch (parseExistingErr) {}
         break;
       }
     }
 
-    var row = ["WEEKLY_SCHEDULE", "weekly", JSON.stringify(schedule), new Date()];
+    var scheduleToSave = {};
+    Object.keys(schedule).forEach(function(k) {
+      scheduleToSave[k] = schedule[k];
+    });
+    scheduleToSave.dateOverrides = hasExplicitDateOverrides
+      ? normalizedDateOverrides
+      : existingDateOverrides;
+
+    var row = ["WEEKLY_SCHEDULE", "weekly", JSON.stringify(scheduleToSave), new Date()];
     if (foundRow > 0) {
       sheet.getRange(foundRow, 1, 1, 4).setValues([row]);
     } else {
       sheet.appendRow(row);
     }
 
-    return { status: "success", saved: true, weeklySchedule: schedule };
+    return { status: "success", saved: true, weeklySchedule: scheduleToSave };
   } finally {
     lock.releaseLock();
   }

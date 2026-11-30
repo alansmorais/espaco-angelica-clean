@@ -1004,19 +1004,24 @@ export async function saveRemoteService(
 ): Promise<{ success: boolean; saved?: boolean; error?: string; service?: Service }> {
   try {
     const endpoint = getNotificationWebhookUrl();
-    const token = (authToken || getNotificationWebhookToken()).trim();
+    const token = (getAdminSessionToken(authToken) || getNotificationWebhookToken()).trim();
     if (!endpoint) return { success: false, error: 'URL do Google Apps Script não configurada.' };
     if (!token) return { success: false, error: 'Token administrativo do Apps Script não configurado. Configure-o nas definições do painel.' };
     const response = await fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8', Accept: 'application/json' },
-      body: JSON.stringify({ action: 'saveService', token, ...service })
+      body: JSON.stringify({ action: 'saveService', token, ...service }),
+      cache: 'no-store'
     });
     const data = await response.json().catch(() => null);
     if (!response.ok || data?.status !== 'success' || data?.saved !== true) {
       return { success: false, error: data?.message || 'A planilha oficial não confirmou a gravação do serviço.' };
     }
-    return { success: true, saved: true, service };
+    return {
+      success: true,
+      saved: true,
+      service: (data.service && typeof data.service === 'object' ? (data.service as Service) : service)
+    };
   } catch (err: any) {
     return { success: false, error: `Falha ao salvar na planilha oficial: ${err.message || 'erro de conexão'}.` };
   }

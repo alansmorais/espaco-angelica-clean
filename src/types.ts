@@ -1,4 +1,15 @@
-export type ServiceCategory = 'alongamento' | 'blindagem' | 'nailart' | 'spa' | 'depilacao';
+export type ServiceCategory =
+  | 'alongamento'
+  | 'manutencao'
+  | 'esmaltacao'
+  | 'banho-gel'
+  | 'blindagem'
+  | 'tradicional'
+  | 'nailart'
+  | 'spa'
+  | 'domicilio'
+  | 'depilacao'
+  | (string & {});
 
 export type AddonEligibleGroup = 'alongamento' | 'gel';
 

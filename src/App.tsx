@@ -539,21 +539,25 @@ export default function App() {
     };
   }, []);
 
+  const refreshOfficialCatalog = React.useCallback(async (isMountedCheck?: () => boolean) => {
+    const remoteCatalog = await fetchRemoteCatalog();
+    if (isMountedCheck && !isMountedCheck()) return;
+    setServices(remoteCatalog.services);
+    setFinishingAddons(remoteCatalog.addons);
+    setServiceCatalogError(null);
+    setServiceCatalogLoaded(true);
+    if (remoteCatalog.services.length > 0) {
+      setSelectedService(current => remoteCatalog.services.find(service => service.id === current?.id) || remoteCatalog.services[0]);
+    }
+  }, []);
+
   // Read the official service catalogue when an explicit Apps Script URL is
   // configured. Admin changes and public booking requests use the official Apps Script backend.
   useEffect(() => {
     let isMounted = true;
     const syncServices = async () => {
       try {
-        const remoteCatalog = await fetchRemoteCatalog();
-        if (!isMounted) return;
-        setServices(remoteCatalog.services);
-        setFinishingAddons(remoteCatalog.addons);
-        setServiceCatalogError(null);
-        setServiceCatalogLoaded(true);
-        if (remoteCatalog.services.length > 0) {
-          setSelectedService(current => remoteCatalog.services.find(service => service.id === current?.id) || remoteCatalog.services[0]);
-        }
+        await refreshOfficialCatalog(() => isMounted);
       } catch (error) {
         if (isMounted) {
           setServices([]);
@@ -565,7 +569,22 @@ export default function App() {
       }
     };
     syncServices();
-  }, []);
+    return () => {
+      isMounted = false;
+    };
+  }, [refreshOfficialCatalog]);
+
+  // Reload authoritative catalog prices whenever entering the admin dashboard.
+  useEffect(() => {
+    if (appMode !== 'admin') return;
+    let isMounted = true;
+    refreshOfficialCatalog(() => isMounted).catch(error => {
+      console.error('[Official service catalogue] Admin refresh failed:', error);
+    });
+    return () => {
+      isMounted = false;
+    };
+  }, [appMode, refreshOfficialCatalog]);
 
   // WhatsApp Business API Config State
   const [whatsappConfig, setWhatsappConfig] = useState<WhatsAppConfig>({ autoSendOnConfirm: false });
@@ -649,6 +668,11 @@ export default function App() {
     const finalService = res.service || updated;
     setServices(prev => prev.map(s => (s.id === finalService.id ? finalService : s)));
     if (selectedService?.id === finalService.id) setSelectedService(finalService);
+    try {
+      await refreshOfficialCatalog();
+    } catch (refreshError) {
+      console.error('[Official service catalogue] Post-update refresh failed:', refreshError);
+    }
   };
 
   const handleAddService = async (newService: Service) => {
@@ -657,6 +681,11 @@ export default function App() {
     if (!res.success) throw new Error(res.error || 'Falha ao salvar serviço na planilha oficial.');
     const finalService = res.service || newService;
     setServices(prev => [finalService, ...prev.filter(s => s.id !== finalService.id)]);
+    try {
+      await refreshOfficialCatalog();
+    } catch (refreshError) {
+      console.error('[Official service catalogue] Post-add refresh failed:', refreshError);
+    }
   };
 
   const handleDeleteService = async (id: string) => {

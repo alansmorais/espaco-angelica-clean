@@ -597,6 +597,50 @@ function parseOfficialCurrencyNumber_(value) {
   return isFinite(parsed) ? parsed : null;
 }
 
+function formatOfficialBrlPrice_(amount) {
+  var num = parseOfficialCurrencyNumber_(amount);
+  if (num === null || !isFinite(num)) return "";
+  return "R$ " + num.toFixed(2).replace(".", ",");
+}
+
+function parseSheetUpdatedAtMs_(value) {
+  if (!value) return 0;
+  if (value instanceof Date) {
+    var t = value.getTime();
+    return isNaN(t) ? 0 : t;
+  }
+  if (typeof value === "number" && isFinite(value)) {
+    if (value > 100000000000) return value;
+    return Math.round((value - 25569) * 86400 * 1000);
+  }
+  var parsed = new Date(value);
+  var ms = parsed.getTime();
+  return isNaN(ms) ? 0 : ms;
+}
+
+function isAuthoritativeCatalogTabMatch_(serviceId, category, isDepilationSheet) {
+  var idNorm = String(serviceId || "").trim().toLowerCase();
+  var catNorm = normalizeOfficialTabKey_(category);
+  var expectsDepilation = catNorm === "depilacao" || idNorm.indexOf("depilacao") === 0;
+  return expectsDepilation ? Boolean(isDepilationSheet) : !Boolean(isDepilationSheet);
+}
+
+function shouldPreferCatalogEntry_(existingMeta, candidateMeta) {
+  if (!existingMeta) return true;
+  if (!candidateMeta) return false;
+  var existingMs = Number(existingMeta.updatedAtMs || 0);
+  var candidateMs = Number(candidateMeta.updatedAtMs || 0);
+  if (candidateMs !== existingMs) {
+    return candidateMs > existingMs;
+  }
+  var existingAuth = Boolean(existingMeta.isAuthoritativeTab);
+  var candidateAuth = Boolean(candidateMeta.isAuthoritativeTab);
+  if (candidateAuth !== existingAuth) {
+    return candidateAuth;
+  }
+  return false;
+}
+
 function getOfficialServicesCatalogueResponse() {
   try {
     var ss = SpreadsheetApp.openById(TARGET_SPREADSHEET_ID);
@@ -619,7 +663,8 @@ function getOfficialServicesCatalogueResponse() {
 
     var servicesList = [];
     var sheetServicesById = {};
-    var seenServiceIds = {};
+    var seenServiceIndexById = {};
+    var seenServiceMetaById = {};
     var skippedRows = 0;
     serviceSheets.forEach(function(servSheet) {
       var sRows = servSheet.getDataRange().getValues();
@@ -631,51 +676,48 @@ function getOfficialServicesCatalogueResponse() {
         var sCategory = String(sRow[2] || "").trim();
         var category = isDepilationSheet ? "depilacao" : sCategory;
         var sPriceRaw = sRow[3];
+        var parsedSheetPrice = parseOfficialCurrencyNumber_(sPriceRaw);
         var sDuration = String(sRow[5] || "").trim();
         var sActive = sRow[11] !== false && String(sRow[11]).toLowerCase() !== "false";
+        var updatedAtMs = parseSheetUpdatedAtMs_(sRow[12]);
+        var updatedAt = updatedAtMs > 0 ? new Date(updatedAtMs).toISOString() : "";
+        var candidateMeta = {
+          updatedAtMs: updatedAtMs,
+          isAuthoritativeTab: isAuthoritativeCatalogTabMatch_(sId, category, isDepilationSheet)
+        };
+        var idKey = sId.toLowerCase();
 
-        if (sId && !sheetServicesById[sId.toLowerCase()]) {
-          var parsedSheetPrice = parseOfficialCurrencyNumber_(sPriceRaw);
-          sheetServicesById[sId.toLowerCase()] = {
-            id: sId,
-            title: sTitle,
-            price: parsedSheetPrice !== null ? parsedSheetPrice : Number(sPriceRaw),
-            priceFormatted: String(sRow[4] || ""),
-            active: sActive
-          };
+        if (sId) {
+          var existingAddonRef = sheetServicesById[idKey];
+          if (!existingAddonRef || shouldPreferCatalogEntry_(existingAddonRef._meta, candidateMeta)) {
+            sheetServicesById[idKey] = {
+              id: sId,
+              title: sTitle,
+              price: parsedSheetPrice !== null ? parsedSheetPrice : Number(sPriceRaw),
+              priceFormatted: parsedSheetPrice !== null ? formatOfficialBrlPrice_(parsedSheetPrice) : String(sRow[4] || ""),
+              active: sActive,
+              _meta: candidateMeta
+            };
+          }
         }
 
         // Sheet name is authoritative for Depilação; all other tabs require a category in column C.
-        if (!sId || !sTitle || !category || sPriceRaw === "" || sPriceRaw === null ||
-            sPriceRaw === undefined || !isFinite(Number(sPriceRaw)) || !sDuration) {
+        if (!sId || !sTitle || !category || parsedSheetPrice === null || !isFinite(parsedSheetPrice) || !sDuration) {
           skippedRows++;
           continue;
         }
-        if (seenServiceIds[sId]) {
-          // Do not return duplicate IDs: booking validation identifies services by ID.
-          skippedRows++;
-          continue;
-        }
-        seenServiceIds[sId] = true;
 
         var specsVal = String(sRow[10] || "");
         var specsArr = specsVal ? specsVal.split(",").map(function(item) {
           return item.trim();
         }).filter(Boolean) : [];
-        var updatedAt = "";
-        if (sRow[12]) {
-          try {
-            var updateDate = sRow[12] instanceof Date ? sRow[12] : new Date(sRow[12]);
-            if (!isNaN(updateDate.getTime())) updatedAt = updateDate.toISOString();
-          } catch (dateError) {}
-        }
 
-        servicesList.push({
+        var serviceObj = {
           id: sId,
           title: sTitle,
           category: category,
-          price: Number(sPriceRaw),
-          priceFormatted: String(sRow[4] || ""),
+          price: parsedSheetPrice,
+          priceFormatted: formatOfficialBrlPrice_(parsedSheetPrice),
           duration: sDuration,
           badge: String(sRow[6] || ""),
           description: String(sRow[7] || ""),
@@ -684,7 +726,23 @@ function getOfficialServicesCatalogueResponse() {
           specs: specsArr,
           active: sActive,
           updatedAt: updatedAt
-        });
+        };
+
+        if (seenServiceIndexById[idKey] !== undefined) {
+          // Do not return duplicate IDs: booking validation identifies services by ID.
+          // When a legacy duplicate exists across tabs, prefer the most recently updated
+          // entry (or the authoritative tab on a tie) so edits never revert to stale prices.
+          skippedRows++;
+          if (shouldPreferCatalogEntry_(seenServiceMetaById[idKey], candidateMeta)) {
+            servicesList[seenServiceIndexById[idKey]] = serviceObj;
+            seenServiceMetaById[idKey] = candidateMeta;
+          }
+          continue;
+        }
+
+        seenServiceIndexById[idKey] = servicesList.length;
+        seenServiceMetaById[idKey] = candidateMeta;
+        servicesList.push(serviceObj);
       }
     });
 
@@ -2281,6 +2339,11 @@ function doPost(e) {
         return responseJSON({ status: "error", message: "ID do serviço obrigatório." });
       }
 
+      var parsedPrice = parseOfficialCurrencyNumber_(data.price);
+      if (parsedPrice === null || !isFinite(parsedPrice) || parsedPrice <= 0) {
+        return responseJSON({ status: "error", message: "O preço do procedimento deve ser um valor numérico maior que zero." });
+      }
+
       var servLock = LockService.getScriptLock();
       try {
         servLock.waitLock(15000);
@@ -2289,7 +2352,8 @@ function doPost(e) {
       }
 
       try {
-        var saveSheetResolution = resolveServicesSheetForCategory_(data.category);
+        var ssForSave = SpreadsheetApp.openById(TARGET_SPREADSHEET_ID);
+        var saveSheetResolution = resolveServicesSheetForCategory_(data.category, ssForSave);
         if (!saveSheetResolution.ok || !saveSheetResolution.sheet) {
           return responseJSON({
             status: "error",
@@ -2299,35 +2363,45 @@ function doPost(e) {
           });
         }
         var saveServSheet = saveSheetResolution.sheet;
+        var saveTargetName = typeof saveServSheet.getName === "function" ? String(saveServSheet.getName() || "") : "";
+        var isTargetDepilation = normalizeOfficialTabKey_(saveTargetName) === "depilacao";
 
         var existingRows = saveServSheet.getDataRange().getValues();
-        var foundServRow = -1;
+        var matchingTargetRows = [];
         for (var sr = 1; sr < existingRows.length; sr++) {
           if (String(existingRows[sr][0] || '').trim().toLowerCase() === sIdToSave.toLowerCase()) {
-            foundServRow = sr + 1;
-            break;
+            matchingTargetRows.push(sr + 1);
           }
         }
+        var foundServRow = matchingTargetRows.length > 0 ? matchingTargetRows[0] : -1;
 
-        var specsStr = Array.isArray(data.specs) ? data.specs.join(', ') : String(data.specs || '');
-        var priceNum = Number(data.price || 0);
-        var priceFmt = data.priceFormatted || ('R$ ' + priceNum.toFixed(2).replace('.', ','));
+        var specsArr = Array.isArray(data.specs)
+          ? data.specs.map(function(item) { return String(item || '').trim(); }).filter(Boolean)
+          : String(data.specs || '').split(',').map(function(item) { return item.trim(); }).filter(Boolean);
+        var specsStr = specsArr.join(', ');
+        var priceNum = Math.round(parsedPrice * 100) / 100;
+        var priceFmt = formatOfficialBrlPrice_(priceNum);
         var isActive = data.active !== false && String(data.active).toLowerCase() !== 'false';
+        var normalizedCategory = isTargetDepilation
+          ? 'depilacao'
+          : (String(data.category || 'alongamento').trim() || 'alongamento');
+        var normalizedImageUrl = normalizeDriveImageUrl_(data.imageUrl);
+        var savedAt = new Date();
 
         var rowData = [
           sIdToSave,
           String(data.title || '').trim(),
-          String(data.category || 'alongamento').trim(),
+          normalizedCategory,
           priceNum,
           priceFmt,
           String(data.duration || '1h 30min').trim(),
           String(data.badge || '').trim(),
           String(data.description || '').trim(),
           String(data.note || '').trim(),
-          String(data.imageUrl || '').trim(),
+          normalizedImageUrl,
           specsStr,
           isActive,
-          new Date()
+          savedAt
         ];
 
         if (foundServRow > 0) {
@@ -2336,10 +2410,56 @@ function doPost(e) {
           saveServSheet.appendRow(rowData);
         }
 
+        // Remove stale duplicate rows with the same ID from any other catalog sheet
+        // (or extra duplicates in the target sheet) so old values never shadow the update.
+        var removedDuplicates = 0;
+        if (matchingTargetRows.length > 1 && typeof saveServSheet.deleteRow === "function") {
+          for (var dupIdx = matchingTargetRows.length - 1; dupIdx >= 1; dupIdx--) {
+            saveServSheet.deleteRow(matchingTargetRows[dupIdx]);
+            removedDuplicates++;
+          }
+        }
+        var allCatalogSheetsRes = resolveOfficialServiceCatalogSheets_(ssForSave);
+        if (allCatalogSheetsRes.ok && Array.isArray(allCatalogSheetsRes.sheets)) {
+          for (var cs = 0; cs < allCatalogSheetsRes.sheets.length; cs++) {
+            var otherSheet = allCatalogSheetsRes.sheets[cs];
+            if (!otherSheet || otherSheet === saveServSheet) continue;
+            var otherName = typeof otherSheet.getName === "function" ? String(otherSheet.getName() || "") : "";
+            if (otherName && saveTargetName && otherName === saveTargetName) continue;
+            if (typeof otherSheet.deleteRow !== "function") continue;
+            var otherRows = otherSheet.getDataRange().getValues();
+            for (var orIdx = otherRows.length - 1; orIdx >= 1; orIdx--) {
+              if (String(otherRows[orIdx][0] || '').trim().toLowerCase() === sIdToSave.toLowerCase()) {
+                otherSheet.deleteRow(orIdx + 1);
+                removedDuplicates++;
+              }
+            }
+          }
+        }
+
+        var persistedService = {
+          id: sIdToSave,
+          title: rowData[1],
+          category: rowData[2],
+          price: priceNum,
+          priceFormatted: priceFmt,
+          duration: rowData[5],
+          badge: rowData[6],
+          description: rowData[7],
+          note: rowData[8],
+          imageUrl: normalizedImageUrl,
+          specs: specsArr,
+          active: isActive,
+          updatedAt: savedAt.toISOString()
+        };
+
         return responseJSON({
           status: "success",
           saved: true,
           serviceId: sIdToSave,
+          sheetName: saveTargetName,
+          removedDuplicateRows: removedDuplicates,
+          service: persistedService,
           message: "Serviço salvo com sucesso na planilha oficial."
         });
       } finally {
@@ -2684,6 +2804,8 @@ function doPost(e) {
       function findOfficialServiceWithStatus(serviceId, serviceTitle, allowInactive) {
         var idToFind = String(serviceId || "").trim().toLowerCase();
         var titleToFind = String(serviceTitle || "").trim().toLowerCase();
+        var bestMatch = null;
+        var bestMeta = null;
         for (var sheetIndex = 0; sheetIndex < cachedServiceSheetRows.length; sheetIndex++) {
           var sheetEntry = cachedServiceSheetRows[sheetIndex];
           var serviceRowsForBooking = sheetEntry.rows;
@@ -2705,15 +2827,19 @@ function doPost(e) {
               rowTitle.toLowerCase() === titleToFind ||
               (titleToFind === "blindagem" && (rowId.toLowerCase() === "blindagem-homens-incolor" || rowTitle.toLowerCase().indexOf("blindagem") >= 0))
             );
-            if (matchesId) {
-              return { id: rowId, title: rowTitle, category: rowCategory, price: rowPrice, active: isActive };
-            }
-            if (!idToFind && matchesTitle) {
-              return { id: rowId, title: rowTitle, category: rowCategory, price: rowPrice, active: isActive };
+            if (matchesId || (!idToFind && matchesTitle)) {
+              var candidateMeta = {
+                updatedAtMs: parseSheetUpdatedAtMs_(serviceRow[12]),
+                isAuthoritativeTab: isAuthoritativeCatalogTabMatch_(rowId, rowCategory, sheetEntry.isDepilation)
+              };
+              if (!bestMatch || shouldPreferCatalogEntry_(bestMeta, candidateMeta)) {
+                bestMatch = { id: rowId, title: rowTitle, category: rowCategory, price: rowPrice, active: isActive };
+                bestMeta = candidateMeta;
+              }
             }
           }
         }
-        return null;
+        return bestMatch;
       }
 
       function findOfficialService(serviceId, serviceTitle) {

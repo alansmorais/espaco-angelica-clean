@@ -62,6 +62,42 @@ const compressImageFile = (file: File, maxWidth = 1200, maxHeight = 1200, qualit
   });
 };
 
+const OFFICIAL_SERVICE_CATEGORIES: Array<{ value: ServiceCategory; label: string }> = [
+  { value: 'alongamento', label: 'Alongamento' },
+  { value: 'manutencao', label: 'Manutenção' },
+  { value: 'esmaltacao', label: 'Esmaltação em Gel' },
+  { value: 'banho-gel', label: 'Banho em Gel' },
+  { value: 'blindagem', label: 'Blindagem & Gel' },
+  { value: 'tradicional', label: 'Manicure & Pedicure Tradicional' },
+  { value: 'nailart', label: 'Nail Art Autoral' },
+  { value: 'spa', label: 'Spa & Cuidados' },
+  { value: 'domicilio', label: 'Atendimento a Domicílio' },
+  { value: 'depilacao', label: 'Depilação' }
+];
+
+export const parsePriceInput = (raw: string | number): number => {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? Math.round(raw * 100) / 100 : NaN;
+  const cleaned = String(raw || '').trim().replace(/^r\$\s*/i, '').replace(/\s+/g, '');
+  if (!cleaned || !/^-?[\d.,]+$/.test(cleaned)) return NaN;
+  const hasComma = cleaned.includes(',');
+  const hasDot = cleaned.includes('.');
+  let normalized = cleaned;
+  if (hasComma && hasDot) {
+    normalized = cleaned.lastIndexOf(',') > cleaned.lastIndexOf('.')
+      ? cleaned.replace(/\./g, '').replace(',', '.')
+      : cleaned.replace(/,/g, '');
+  } else if (hasComma) {
+    normalized = cleaned.replace(',', '.');
+  }
+  const parsed = Number(normalized);
+  return Number.isFinite(parsed) ? Math.round(parsed * 100) / 100 : NaN;
+};
+
+const formatPriceInput = (price: number): string => {
+  if (!Number.isFinite(price) || price <= 0) return '';
+  return Number.isInteger(price) ? String(price) : price.toFixed(2).replace('.', ',');
+};
+
 export const FinancialTab: React.FC<FinancialTabProps> = ({
   readOnlyPreview = false,
   services: propServices,
@@ -94,7 +130,7 @@ export const FinancialTab: React.FC<FinancialTabProps> = ({
   // Form Fields
   const [formTitle, setFormTitle] = useState<string>('');
   const [formCategory, setFormCategory] = useState<ServiceCategory>('alongamento');
-  const [formPrice, setFormPrice] = useState<number>(200);
+  const [formPrice, setFormPrice] = useState<string>('200');
   const [formDurationMinutes, setFormDurationMinutes] = useState<number>(120);
   const [formBadge, setFormBadge] = useState<string>('');
   const [formDescription, setFormDescription] = useState<string>('');
@@ -134,10 +170,17 @@ export const FinancialTab: React.FC<FinancialTabProps> = ({
     return m > 0 ? `${h}h ${m}min` : `${h}h 00min`;
   };
 
-  // Parse duration text to minutes
+  // Parse duration text to minutes (handles "2h 00min", "45min", "1h 30", and pure numeric strings like "30" or "160")
   const parseDurationToMinutes = (dur: string): number => {
-    const hoursMatch = dur.match(/(\d+)\s*h/i);
-    const minsMatch = dur.match(/(\d+)\s*m/i);
+    const text = String(dur || '').trim();
+    if (!text) return 90;
+    const pureMinutesMatch = text.match(/^(\d+)$/);
+    if (pureMinutesMatch) {
+      const pureMins = parseInt(pureMinutesMatch[1], 10);
+      return pureMins > 0 ? pureMins : 90;
+    }
+    const hoursMatch = text.match(/(\d+)\s*h/i);
+    const minsMatch = text.match(/(?:h\s*|\b)(\d+)\s*m/i) || text.match(/h\s*(\d{1,2})\b/i);
     let total = 0;
     if (hoursMatch) total += parseInt(hoursMatch[1], 10) * 60;
     if (minsMatch) total += parseInt(minsMatch[1], 10);
@@ -148,7 +191,7 @@ export const FinancialTab: React.FC<FinancialTabProps> = ({
     setEditingService(null);
     setFormTitle('');
     setFormCategory('alongamento');
-    setFormPrice(150);
+    setFormPrice('150');
     setFormDurationMinutes(105); // 1h 45min
     setFormBadge('');
     setFormDescription('');
@@ -164,7 +207,7 @@ export const FinancialTab: React.FC<FinancialTabProps> = ({
     setEditingService(service);
     setFormTitle(service.title);
     setFormCategory(service.category);
-    setFormPrice(service.price);
+    setFormPrice(formatPriceInput(service.price));
     setFormDurationMinutes(parseDurationToMinutes(service.duration));
     setFormBadge(service.badge || '');
     setFormDescription(service.description);
@@ -265,7 +308,7 @@ export const FinancialTab: React.FC<FinancialTabProps> = ({
       return;
     }
 
-    const priceNum = Number(formPrice);
+    const priceNum = parsePriceInput(formPrice);
     if (isNaN(priceNum) || priceNum <= 0) {
       setFormError('O valor cobrado em Reais (BRL) deve ser maior que zero.');
       return;
@@ -550,11 +593,9 @@ export const FinancialTab: React.FC<FinancialTabProps> = ({
               className="px-3 py-1.5 rounded-full bg-[#FDFBF9] text-xs text-[#49382E] border border-[#E8D9B5] outline-none focus:border-[#D4AF37]"
             >
               <option value="all">Todas Categorias</option>
-              <option value="alongamento">Alongamento</option>
-              <option value="blindagem">Blindagem &amp; Gel</option>
-              <option value="nailart">Nail Art Autoral</option>
-              <option value="spa">Spa &amp; Cuidados</option>
-              <option value="depilacao">Depilação</option>
+              {OFFICIAL_SERVICE_CATEGORIES.map(cat => (
+                <option key={cat.value} value={cat.value}>{cat.label}</option>
+              ))}
             </select>
 
             {/* Availability Status Filter */}
@@ -857,10 +898,12 @@ export const FinancialTab: React.FC<FinancialTabProps> = ({
                     onChange={e => setFormCategory(e.target.value as ServiceCategory)}
                     className="w-full px-4 py-2.5 rounded-xl bg-[#FDFBF9] text-[#49382E] border border-[#E8D9B5] focus:outline-none focus:border-[#D4AF37]"
                   >
-                    <option value="alongamento">Alongamento</option>
-                    <option value="blindagem">Blindagem &amp; Gel</option>
-                    <option value="nailart">Nail Art Autoral</option>
-                    <option value="spa">Spa &amp; Cuidados</option>
+                    {OFFICIAL_SERVICE_CATEGORIES.map(cat => (
+                      <option key={cat.value} value={cat.value}>{cat.label}</option>
+                    ))}
+                    {formCategory && !OFFICIAL_SERVICE_CATEGORIES.some(cat => cat.value === formCategory) && (
+                      <option value={formCategory}>{formCategory}</option>
+                    )}
                   </select>
                 </div>
 
@@ -871,12 +914,12 @@ export const FinancialTab: React.FC<FinancialTabProps> = ({
                   <div className="relative">
                     <span className="absolute left-3.5 top-2.5 text-[#D4AF37] font-bold">R$</span>
                     <input
-                      type="number"
+                      type="text"
+                      inputMode="decimal"
                       required
-                      min={1}
-                      step={1}
                       value={formPrice}
-                      onChange={e => setFormPrice(Number(e.target.value))}
+                      onChange={e => setFormPrice(e.target.value)}
+                      placeholder="Ex: 80 ou 80,50"
                       className="w-full pl-11 pr-4 py-2.5 rounded-xl bg-[#FDFBF9] text-[#49382E] border border-[#E8D9B5] focus:outline-none focus:border-[#D4AF37] font-bold"
                     />
                   </div>
@@ -889,8 +932,8 @@ export const FinancialTab: React.FC<FinancialTabProps> = ({
                   <input
                     type="number"
                     required
-                    min={15}
-                    step={15}
+                    min={5}
+                    step={1}
                     value={formDurationMinutes}
                     onChange={e => setFormDurationMinutes(Number(e.target.value))}
                     className="w-full px-4 py-2.5 rounded-xl bg-[#FDFBF9] text-[#49382E] border border-[#E8D9B5] focus:outline-none focus:border-[#D4AF37]"

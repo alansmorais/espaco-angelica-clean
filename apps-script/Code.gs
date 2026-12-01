@@ -2273,6 +2273,77 @@ function doPost(e) {
       return fetchAppointmentsFromSheet(calendarSyncMeta);
     }
 
+    if (data.action === "deleteGoogleCalendarBlock") {
+      var syntheticGoogleBlockId = String(data.appointmentId || "").trim();
+      var googleBlockMatch = syntheticGoogleBlockId.match(/^gcal-busy-(.+)-(\\d{4}-\\d{2}-\\d{2})$/);
+      if (!googleBlockMatch) {
+        return responseJSON({ status: "error", message: "ID do bloqueio do Google Agenda inválido." });
+      }
+      var googleEventId = googleBlockMatch[1];
+      var googleBlockDate = googleBlockMatch[2];
+      if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(googleBlockDate)) {
+        return responseJSON({ status: "error", message: "Data do bloqueio inválida." });
+      }
+
+      var googleDeleteLock = LockService.getScriptLock();
+      try {
+        googleDeleteLock.waitLock(15000);
+      } catch (googleLockErr) {
+        return responseJSON({ status: "error", message: "Tempo limite esgotado ao aguardar desbloqueio." });
+      }
+
+      try {
+        var googleDeleteSheet = getOfficialSheet();
+        if (!googleDeleteSheet) {
+          return responseJSON({ status: "error", message: "Aba 'Agendamentos' não encontrada na planilha oficial." });
+        }
+        var googleSheetRows = googleDeleteSheet.getDataRange().getValues();
+        for (var googleRowIndex = 1; googleRowIndex < googleSheetRows.length; googleRowIndex++) {
+          var linkedCalendarEventId = String(googleSheetRows[googleRowIndex][19] || "").trim();
+          if (linkedCalendarEventId && linkedCalendarEventId === googleEventId) {
+            return responseJSON({ status: "error", message: "Este evento está vinculado a um agendamento oficial de cliente. Para proteger o atendimento, ele não pode ser desbloqueado por esta função." });
+          }
+        }
+
+        var googleCalendar = getBookingCalendar_();
+        var googleEvent = googleCalendar.getEventById(googleEventId);
+        if (!googleEvent) {
+          return responseJSON({ status: "error", message: "O evento já não existe no Google Agenda. Sincronize o painel novamente." });
+        }
+        var googleTz = Session.getScriptTimeZone() || "America/Sao_Paulo";
+        var eventStartKey = Utilities.formatDate(googleEvent.getStartTime(), googleTz, "yyyy-MM-dd");
+        var eventEndKey = Utilities.formatDate(new Date(googleEvent.getEndTime().getTime() - 1), googleTz, "yyyy-MM-dd");
+        if (googleBlockDate < eventStartKey || googleBlockDate > eventEndKey) {
+          return responseJSON({ status: "error", message: "A data do bloqueio não corresponde à ocorrência selecionada no Google Agenda." });
+        }
+
+        googleEvent.deleteEvent();
+
+        var removedSheetBlocks = 0;
+        for (var googleDeleteRow = googleSheetRows.length - 1; googleDeleteRow >= 1; googleDeleteRow--) {
+          var sheetBlockId = String(googleSheetRows[googleDeleteRow][9] || "").trim();
+          var sheetBlockStatus = String(googleSheetRows[googleDeleteRow][8] || "").trim().toLowerCase();
+          if ((sheetBlockId === syntheticGoogleBlockId || sheetBlockId === googleEventId) && sheetBlockStatus === "bloqueado") {
+            googleDeleteSheet.deleteRow(googleDeleteRow + 1);
+            removedSheetBlocks++;
+          }
+        }
+        try { deleteScheduleBlock(googleEventId); } catch (scheduleBlockErr) {}
+        try { deleteScheduleBlock(syntheticGoogleBlockId); } catch (syntheticBlockErr) {}
+
+        return responseJSON({
+          status: "success",
+          deleted: true,
+          calendarDeleted: true,
+          sheetDeleted: removedSheetBlocks,
+          appointmentId: syntheticGoogleBlockId,
+          message: "Bloqueio removido do Google Agenda e os registros de bloqueio correspondentes foram liberados na planilha."
+        });
+      } finally {
+        googleDeleteLock.releaseLock();
+      }
+    }
+
     if (data.action === "deleteAppointment") {
       var appointmentIdToDelete = data.appointmentId ? String(data.appointmentId).trim() : "";
       if (!/^[a-zA-Z0-9_-]{1,128}$/.test(appointmentIdToDelete)) {

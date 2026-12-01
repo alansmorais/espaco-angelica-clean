@@ -2480,6 +2480,15 @@ function doPost(e) {
         var finalDate = data.date !== undefined ? normalizeBookingDate(data.date) : normalizeBookingDate(existingRowData[5]);
         var finalTimeRaw = data.time !== undefined ? String(data.time).trim() : String(existingRowData[6] || "").trim();
         var finalTimeKey = normalizeBookingTime(finalTimeRaw);
+// Defensive normalization at the write boundary: the edit form may submit 13.30
+// depending on the device locale, while Google Calendar requires HH:mm.
+finalTimeKey = String(finalTimeKey || "").trim().replace(".", ":");
+if (finalTimeKey && !/^([01]\\d|2[0-3]):[0-5]\\d$/.test(finalTimeKey)) {
+  return responseJSON({
+    status: "error", success: false, persisted: false,
+    message: "Horário inválido. Use o formato HH:mm (ex.: 13:30)."
+  });
+}
         var targetDuration = null;
         var linkedCalendarEventId = String(existingRowData[19] || "").trim();
         var currentDateKey = normalizeBookingDate(existingRowData[5]);

@@ -2345,47 +2345,91 @@ function doPost(e) {
     if (data.action === "deleteAppointment") {
       var appointmentIdToDelete = data.appointmentId ? String(data.appointmentId).trim() : "";
       if (!/^[a-zA-Z0-9_-]{1,128}$/.test(appointmentIdToDelete)) {
-        return responseJSON({ status: "error", message: "ID do agendamento inválido." });
+        return responseJSON({ status: "error", success: false, message: "ID do agendamento inválido." });
       }
 
       var deleteLock = LockService.getScriptLock();
       try {
         deleteLock.waitLock(15000);
       } catch (lockErr) {
-        return responseJSON({ status: "error", message: "Tempo limite esgotado ao aguardar bloqueio para exclusão." });
+        return responseJSON({ status: "error", success: false, message: "Tempo limite esgotado ao aguardar bloqueio para exclusão." });
       }
 
       try {
         var deleteSheet = getOfficialSheet();
         if (!deleteSheet) {
-          return responseJSON({ status: "error", message: "Aba 'Agendamentos' não encontrada na planilha oficial." });
+          return responseJSON({ status: "error", success: false, message: "Aba 'Agendamentos' não encontrada na planilha oficial." });
         }
 
         var appointmentRows = deleteSheet.getDataRange().getValues();
-        var deletedCount = 0;
-        for (var rowIndex = appointmentRows.length - 1; rowIndex >= 1; rowIndex--) {
+        var rowsToDelete = [];
+        var calendarEventIdsToDelete = [];
+        for (var rowIndex = 1; rowIndex < appointmentRows.length; rowIndex++) {
           var rowAppointmentId = appointmentRows[rowIndex][9] ? String(appointmentRows[rowIndex][9]).trim() : "";
           var generatedSheetId = "apt-sheet-" + rowIndex;
           if (rowAppointmentId === appointmentIdToDelete || generatedSheetId === appointmentIdToDelete) {
-            deleteSheet.deleteRow(rowIndex + 1);
-            deletedCount++;
+            rowsToDelete.push(rowIndex + 1);
+            // Column T (index 19) stores the linked Google Calendar event ID.
+            var linkedEventId = String(appointmentRows[rowIndex][19] || "").trim();
+            if (linkedEventId && calendarEventIdsToDelete.indexOf(linkedEventId) === -1) {
+              calendarEventIdsToDelete.push(linkedEventId);
+            }
           }
         }
 
-        // Se for um ID de bloqueio de agenda, tenta remover da aba ScheduleConfig também
-        if (appointmentIdToDelete.indexOf("block") >= 0) {
-          try { deleteScheduleBlock(appointmentIdToDelete); } catch (e) {}
+        if (!rowsToDelete.length) {
+          return responseJSON({
+            status: "success", success: true, deleted: false, notFound: true,
+            deletedCount: 0, appointmentId: appointmentIdToDelete,
+            message: "Agendamento já não consta na planilha."
+          });
         }
 
+        // Delete linked Calendar events first. If Calendar cannot be updated,
+        // keep the Sheet rows intact so synchronization cannot recreate the booking.
+        if (calendarEventIdsToDelete.length) {
+          try {
+            var deleteCalendar = getBookingCalendar_();
+            for (var eventIndex = 0; eventIndex < calendarEventIdsToDelete.length; eventIndex++) {
+              var eventToDelete = deleteCalendar.getEventById(calendarEventIdsToDelete[eventIndex]);
+              if (!eventToDelete) {
+                throw new Error("O evento vinculado " + calendarEventIdsToDelete[eventIndex] + " não foi encontrado no Google Agenda. A planilha foi preservada.");
+              }
+              eventToDelete.deleteEvent();
+            }
+          } catch (calendarDeleteError) {
+            console.error("deleteAppointment Calendar delete failed: " + String(calendarDeleteError));
+            return responseJSON({
+              status: "error", success: false, deleted: false, persisted: false,
+              calendarDeleted: false, sheetDeleted: 0,
+              message: "Não foi possível excluir o evento no Google Agenda. A planilha não foi alterada. " +
+                String(calendarDeleteError && (calendarDeleteError.message || calendarDeleteError) || "")
+            });
+          }
+        }
+
+        // Remove Sheet rows only after every linked Calendar event was deleted.
+        rowsToDelete.sort(function(a, b) { return b - a; });
+        for (var deleteIndex = 0; deleteIndex < rowsToDelete.length; deleteIndex++) {
+          deleteSheet.deleteRow(rowsToDelete[deleteIndex]);
+        }
+
+        // Also clear any matching schedule-config block metadata when applicable.
+        if (appointmentIdToDelete.indexOf("block") >= 0) {
+          try { deleteScheduleBlock(appointmentIdToDelete); } catch (scheduleDeleteError) {}
+        }
+
+        SpreadsheetApp.flush();
         return responseJSON({
-          status: "success",
-          deleted: deletedCount > 0,
-          notFound: deletedCount === 0,
-          deletedCount: deletedCount,
+          status: "success", success: true, deleted: true, persisted: true,
+          calendarDeleted: calendarEventIdsToDelete.length > 0,
+          calendarDeletedCount: calendarEventIdsToDelete.length,
+          sheetDeleted: rowsToDelete.length,
+          deletedCount: rowsToDelete.length,
           appointmentId: appointmentIdToDelete,
-          message: deletedCount > 0
-            ? "Agendamento removido da planilha."
-            : "Agendamento já não consta na planilha."
+          message: calendarEventIdsToDelete.length
+            ? "Agendamento removido do Google Agenda e da planilha."
+            : "Agendamento removido da planilha."
         });
       } finally {
         deleteLock.releaseLock();

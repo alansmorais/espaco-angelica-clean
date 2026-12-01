@@ -670,7 +670,7 @@ export async function deleteRemoteGoogleCalendarBlock(
     const endpoint = getNotificationWebhookUrl();
     const token = (authToken || (typeof window !== 'undefined' ? sessionStorage.getItem('angelica_admin_session') || '' : '')).trim();
     if (!endpoint || !token) return { success: false, error: 'URL do Apps Script ou sessão administrativa ausente.' };
-    if (!/^gcal-busy-[a-zA-Z0-9_-]+-\\d{4}-\\d{2}-\\d{2}$/.test(syntheticBlockId)) {
+    if (!/^gcal-busy-[a-zA-Z0-9_-]+-\d{4}-\d{2}-\d{2}$/.test(syntheticBlockId)) {
       return { success: false, error: 'Identificador do bloqueio do Google Agenda inválido.' };
     }
     const response = await fetch(endpoint, {

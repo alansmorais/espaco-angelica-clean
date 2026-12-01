@@ -3632,8 +3632,14 @@ function normalizeBookingTime(value) {
     return Utilities.formatDate(value, Session.getScriptTimeZone() || "America/Sao_Paulo", "HH:mm");
   }
   var text = String(value || "").trim();
-  var match = text.match(/^(\d{1,2}):(\d{2})/);
-  return match ? ("0" + match[1]).slice(-2) + ":" + match[2] : text;
+  // Accept both browser/localized formats (13:30 and 13.30) and
+  // normalize to the canonical HH:mm value used by Sheets and Calendar.
+  var match = text.match(/^(\d{1,2})[:.](\d{2})$/);
+  if (!match) return text;
+  var hours = Number(match[1]);
+  var minutes = Number(match[2]);
+  if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) return text;
+  return ("0" + hours).slice(-2) + ":" + ("0" + minutes).slice(-2);
 }
 
 function fetchAppointmentsFromSheet(calendarSyncMeta) {

@@ -997,8 +997,7 @@ function buildServiceDurationLookup_() {
 }
 
 function getCalendarBusySlotsForPublic_() {
-  var tz = Session.getScriptTimeZone() || "America/Sao_Paulo";
-  var now = new Date();
+  var tz = Session.getScriptTimeZone() || "America/Sao_Paulo";  var now = new Date();
   var rangeStartKey = Utilities.formatDate(now, tz, "yyyy-MM-dd");
   var rangeEndKey = addDaysToIsoDateKey_(rangeStartKey, 366);
   var rangeStart = new Date(rangeStartKey + "T00:00:00-03:00");
@@ -1997,8 +1996,7 @@ function getClientsData() {
       }
       profile._bookingCount = Number(profile._bookingCount || 0) + 1;
       if (profile._bookingCount > 1 && !profilesByPhone[phoneKey]?.tier) {
-        profile.tier = "Frequente";
-        profile.status = "frequente";
+        profile.tier = "Frequente";        profile.status = "frequente";
       }
     }
     Object.keys(derived).forEach(function(key) { profilesByPhone[key] = derived[key]; });
@@ -2438,11 +2436,15 @@ function doPost(e) {
         var finalDate = data.date !== undefined ? normalizeBookingDate(data.date) : normalizeBookingDate(existingRowData[5]);
         var finalTimeRaw = data.time !== undefined ? String(data.time).trim() : String(existingRowData[6] || "").trim();
         var finalTimeKey = normalizeBookingTime(finalTimeRaw);
+        var targetDuration = null;
+        var linkedCalendarEventId = String(existingRowData[19] || "").trim();
+        var currentDateKey = normalizeBookingDate(existingRowData[5]);
+        var currentTimeKey = normalizeBookingTime(existingRowData[6]);
 
         if (finalStatus !== "cancelado" && finalStatus !== "bloqueado" && finalDate && finalTimeKey) {
           var targetServiceId = data.serviceId !== undefined ? String(data.serviceId).trim() : String(existingRowData[15] || "").trim();
           var targetServiceTitle = data.serviceTitle !== undefined ? String(data.serviceTitle).trim() : String(existingRowData[4] || "").trim();
-          var targetDuration = getServiceDurationMinutes(targetServiceId, targetServiceTitle);
+          targetDuration = getServiceDurationMinutes(targetServiceId, targetServiceTitle);
           if (!targetDuration || targetDuration <= 0) {
             return responseJSON({
               status: "error",
@@ -2533,6 +2535,46 @@ function doPost(e) {
                 });
               }
             }
+          }
+        }
+
+        // Calendar-first consistency: update a linked Calendar event before committing the Sheet row.
+        // If Calendar cannot be updated, abort without changing the Sheet so a later sync cannot revert it.
+        var appointmentDateTimeChanged = finalDate !== currentDateKey || finalTimeKey !== currentTimeKey;
+        if (appointmentDateTimeChanged && linkedCalendarEventId) {
+          if (typeof Calendar === "undefined" || !Calendar.Events ||
+              typeof Calendar.Events.get !== "function" || typeof Calendar.Events.patch !== "function") {
+            return responseJSON({
+              status: "error", success: false, persisted: false,
+              message: "O serviço avançado Google Calendar API não está disponível. O horário não foi alterado."
+            });
+          }
+          if (!targetDuration || targetDuration <= 0) {
+            return responseJSON({
+              status: "error", success: false, persisted: false,
+              message: "Não foi possível determinar a duração oficial para atualizar o Google Agenda."
+            });
+          }
+          try {
+            var linkedCalendarId = getBookingCalendarId_();
+            var linkedCalendarEvent = Calendar.Events.get(linkedCalendarId, linkedCalendarEventId);
+            if (!linkedCalendarEvent || linkedCalendarEvent.status === "cancelled") {
+              throw new Error("O evento vinculado não existe mais no Google Agenda.");
+            }
+            var updateTimeZone = Session.getScriptTimeZone() || "America/Sao_Paulo";
+            var calendarStart = Utilities.parseDate(finalDate + " " + finalTimeKey, updateTimeZone, "yyyy-MM-dd HH:mm");
+            var calendarEnd = new Date(calendarStart.getTime() + targetDuration * 60000);
+            Calendar.Events.patch({
+              start: { dateTime: calendarStart.toISOString(), timeZone: updateTimeZone },
+              end: { dateTime: calendarEnd.toISOString(), timeZone: updateTimeZone }
+            }, linkedCalendarId, linkedCalendarEventId);
+          } catch (calendarUpdateError) {
+            console.error("updateAppointment Calendar patch failed: " + String(calendarUpdateError));
+            return responseJSON({
+              status: "error", success: false, persisted: false,
+              message: "Não foi possível atualizar o evento no Google Agenda. A planilha não foi alterada. " +
+                String(calendarUpdateError && (calendarUpdateError.message || calendarUpdateError) || "")
+            });
           }
         }
 
@@ -3068,8 +3110,7 @@ function doPost(e) {
             );
             if (matchesId || (!idToFind && matchesTitle)) {
               var candidateMeta = {
-                updatedAtMs: parseSheetUpdatedAtMs_(serviceRow[12]),
-                isAuthoritativeTab: isAuthoritativeCatalogTabMatch_(rowId, rowCategory, sheetEntry.isDepilation)
+                updatedAtMs: parseSheetUpdatedAtMs_(serviceRow[12]),                isAuthoritativeTab: isAuthoritativeCatalogTabMatch_(rowId, rowCategory, sheetEntry.isDepilation)
               };
               if (!bestMatch || shouldPreferCatalogEntry_(bestMeta, candidateMeta)) {
                 bestMatch = { id: rowId, title: rowTitle, category: rowCategory, price: rowPrice, active: isActive };
@@ -4068,8 +4109,7 @@ function getCalendarAuthorizationUrl() {
 /** OAuth callback routed from doGet(e); consumes one-time state before exchange. */
 function handleAngelicaCalendarOAuthCallback_(e) {
   var params = e.parameter || {};
-  if (params.error) {
-    return HtmlService.createHtmlOutput("<h2>Authorization not completed</h2><p>Google returned: " + escapeHtml(params.error) + "</p>You may close this window.");
+  if (params.error) {    return HtmlService.createHtmlOutput("<h2>Authorization not completed</h2><p>Google returned: " + escapeHtml(params.error) + "</p>You may close this window.");
   }
   var cache = CacheService.getScriptCache();
   var expectedState = cache.get("ANGELICA_CALENDAR_OAUTH_STATE");

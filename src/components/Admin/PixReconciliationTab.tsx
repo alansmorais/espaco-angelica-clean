@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Appointment } from '../../types';
 import { sendAppointmentWhatsAppConfirmation } from '../../services/whatsappService';
 import { sendGmailConfirmation } from '../../services/gmailService';
@@ -6,7 +6,7 @@ import { formatBRL } from '../../services/notificationTemplates';
 
 interface PixReconciliationTabProps {
   appointments?: Appointment[];
-  onUpdateAppointment?: (apt: Appointment) => void;
+  onUpdateAppointment?: (apt: Appointment) => Promise<void> | void;
   onDeleteAppointment?: (apt: Appointment) => Promise<void>;
 }
 
@@ -19,6 +19,9 @@ export const PixReconciliationTab: React.FC<PixReconciliationTabProps> = ({
   const [toastMessage, setToastMessage] = useState<{ text: string; isError?: boolean } | null>(null);
   const [isSendingWa, setIsSendingWa] = useState(false);
   const [isSendingGmail, setIsSendingGmail] = useState(false);
+  const [isSavingAppointment, setIsSavingAppointment] = useState(false);
+  const [draftDate, setDraftDate] = useState('');
+  const [draftTime, setDraftTime] = useState('');
 
   const showToast = (text: string, isError = false) => {
     setToastMessage({ text, isError });
@@ -39,37 +42,72 @@ export const PixReconciliationTab: React.FC<PixReconciliationTabProps> = ({
 
   const selectedItem = pendingList.find(p => p.id === selectedAppointmentId) || pendingList[0] || null;
 
+  useEffect(() => {
+    setDraftDate(selectedItem?.date || '');
+    setDraftTime(selectedItem?.time || '');
+  }, [selectedItem?.id, selectedItem?.date, selectedItem?.time]);
+
+  const getEditedAppointment = (apt: Appointment): Appointment => ({
+    ...apt,
+    date: draftDate.trim() || apt.date,
+    time: draftTime.trim() || apt.time
+  });
+
+  const handleSaveAppointmentDetails = async (apt: Appointment) => {
+    if (!onUpdateAppointment) return;
+    const updated = getEditedAppointment(apt);
+    if (updated.date === apt.date && updated.time === apt.time) {
+      showToast('Data e horário já estão atualizados.');
+      return;
+    }
+    setIsSavingAppointment(true);
+    try {
+      await onUpdateAppointment(updated);
+      showToast('Data e horário atualizados no Google Agenda e na planilha.');
+    } catch (err: any) {
+      showToast(err.message || 'Não foi possível salvar a alteração do agendamento.', true);
+    } finally {
+      setIsSavingAppointment(false);
+    }
+  };
+
   const totalPendingAmount = pendingList.reduce((acc, a) => acc + (a.depositAmount || 0), 0);
   const totalLiquidatedAmount = liquidatedList.reduce((acc, a) => acc + (a.depositAmount || 0), 0);
 
   const handleApprove = async (apt: Appointment) => {
     setIsSendingWa(true);
     let waSent = false;
-    let waSentAt = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+    const waSentAt = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
     let waMessage = '';
-
     try {
-      const waRes = await sendAppointmentWhatsAppConfirmation(apt);
+      // Save any date/time correction first. The WhatsApp confirmation must use
+      // the exact details the owner reviewed, never the stale pre-edit appointment.
+      const reviewedAppointment = getEditedAppointment(apt);
+      if (reviewedAppointment.date !== apt.date || reviewedAppointment.time !== apt.time) {
+        if (!onUpdateAppointment) throw new Error('Não foi possível salvar a alteração do agendamento.');
+        await onUpdateAppointment(reviewedAppointment);
+      }
+
+      const waRes = await sendAppointmentWhatsAppConfirmation(reviewedAppointment);
       waSent = waRes.status === 'sent';
       waMessage = waRes.previewText || waRes.message;
-    } catch {
-      waSent = false;
+
+      if (onUpdateAppointment) {
+        await onUpdateAppointment({
+          ...reviewedAppointment,
+          status: 'confirmado',
+          depositStatus: 'liquidado',
+          whatsappStatus: waSent ? 'enviado' : 'falha',
+          whatsappSentAt: waSentAt,
+          whatsappLastMessage: waMessage
+        });
+      }
+      showToast(`Pagamento de R$ ${formatBRL(apt.depositAmount)} APROVADO! Confirmação enviada para ${apt.clientName} com os dados revisados.`);
+    } catch (err: any) {
+      showToast(err.message || 'Não foi possível concluir a aprovação do sinal Pix.', true);
     } finally {
       setIsSendingWa(false);
     }
-
-    if (onUpdateAppointment) {
-      onUpdateAppointment({
-        ...apt,
-        status: 'confirmado',
-        depositStatus: 'liquidado',
-        whatsappStatus: waSent ? 'enviado' : 'falha',
-        whatsappSentAt: waSentAt,
-        whatsappLastMessage: waMessage
-      });
-    }
-
-    showToast(`Pagamento de R$ ${formatBRL(apt.depositAmount)} APROVADO! Confirmação de agendamento enviada automaticamente via WhatsApp para ${apt.clientName} (${apt.clientPhone})!`);
   };
 
   const handleResendWhatsApp = async (apt: Appointment) => {
@@ -77,7 +115,7 @@ export const PixReconciliationTab: React.FC<PixReconciliationTabProps> = ({
     try {
       const waRes = await sendAppointmentWhatsAppConfirmation(apt);
       if (onUpdateAppointment) {
-        onUpdateAppointment({
+        await onUpdateAppointment({
           ...apt,
           whatsappStatus: waRes.status === 'sent' ? 'enviado' : waRes.status === 'simulated' ? 'simulado' : 'falha',
           whatsappSentAt: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }),
@@ -115,7 +153,7 @@ export const PixReconciliationTab: React.FC<PixReconciliationTabProps> = ({
       if (!result.success) throw new Error(result.message || 'O Apps Script não confirmou o envio do e-mail.');
 
       if (onUpdateAppointment) {
-        onUpdateAppointment({
+        await onUpdateAppointment({
           ...apt,
           clientEmail: email,
           gmailStatus: 'enviado',
@@ -427,6 +465,27 @@ export const PixReconciliationTab: React.FC<PixReconciliationTabProps> = ({
                   <span>Arquivo anexado pelo cliente: <strong>{selectedItem.receiptFileName}</strong></span>
                 </div>
               )}
+
+              {/* Review and correct appointment details before Pix approval */}
+              <div className="p-4 rounded-xl bg-[#FBF2D5] border border-[#D4AF37] space-y-3">
+                <div>
+                  <span className="font-bold text-[#49382E] block">Revisar agendamento antes de aprovar o Pix</span>
+                  <span className="text-[11px] text-[#786C63]">Se a cliente combinou outra data ou horário pelo WhatsApp, corrija aqui. A alteração será salva no Google Agenda e na planilha antes da confirmação.</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="flex flex-col gap-1 font-semibold text-[#49382E]">
+                    Data (dd/mm/aaaa)
+                    <input type="text" value={draftDate} onChange={e => setDraftDate(e.target.value)} placeholder="03/12/2026" className="w-full rounded-lg border border-[#D8C8A8] bg-white px-3 py-2 text-sm" />
+                  </label>
+                  <label className="flex flex-col gap-1 font-semibold text-[#49382E]">
+                    Horário
+                    <input type="time" value={draftTime} onChange={e => setDraftTime(e.target.value)} className="w-full rounded-lg border border-[#D8C8A8] bg-white px-3 py-2 text-sm" />
+                  </label>
+                </div>
+                <button type="button" disabled={isSavingAppointment || isSendingWa || !draftDate.trim() || !draftTime.trim()} onClick={() => handleSaveAppointmentDetails(selectedItem)} className="px-4 py-2 rounded-full bg-[#49382E] text-white text-xs font-bold disabled:opacity-50">
+                  {isSavingAppointment ? 'Salvando alteração...' : 'Salvar data e horário'}
+                </button>
+              </div>
 
               {/* Gmail Confirmation Card */}
               <div className="p-3.5 rounded-xl bg-[#FFFFFF] border border-[#E8D9B5] flex flex-col sm:flex-row sm:items-center justify-between gap-3">

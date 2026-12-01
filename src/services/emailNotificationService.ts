@@ -662,6 +662,30 @@ export async function fetchRemoteAppointments(authToken?: string): Promise<Appoi
   return result.success ? result.appointments : [];
 }
 
+export async function deleteRemoteGoogleCalendarBlock(
+  syntheticBlockId: string,
+  authToken?: string
+): Promise<DeleteAppointmentResult> {
+  try {
+    const endpoint = getNotificationWebhookUrl();
+    const token = (authToken || (typeof window !== 'undefined' ? sessionStorage.getItem('angelica_admin_session') || '' : '')).trim();
+    if (!endpoint || !token) return { success: false, error: 'URL do Apps Script ou sessão administrativa ausente.' };
+    if (!/^gcal-busy-[a-zA-Z0-9_-]+-\d{4}-\d{2}-\d{2}$/.test(syntheticBlockId)) {
+      return { success: false, error: 'Identificador do bloqueio do Google Agenda inválido.' };
+    }
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8', Accept: 'application/json' },
+      body: JSON.stringify({ action: 'deleteGoogleCalendarBlock', appointmentId: syntheticBlockId, token })
+    });
+    const data = await response.json().catch(() => ({}));
+    if (response.ok && data?.status === 'success' && data.deleted === true) return { success: true, statusCode: response.status };
+    return { success: false, error: data?.message || `Falha ao desbloquear evento do Google Agenda (HTTP ${response.status}).`, statusCode: response.status };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Falha de conexão ao desbloquear evento do Google Agenda.' };
+  }
+}
+
 export interface BlockScheduleResult {
   success: boolean;
   persisted: boolean;

@@ -80,9 +80,12 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
   const handleDeleteAppointment = async (apt: Appointment) => {
     const isBlock = apt.status === 'bloqueado';
     const isRecurring = Boolean(apt.recurrence?.seriesId);
-    let confirmMsg = isBlock
-      ? `Deseja remover o bloqueio da data ${apt.date}?`
-      : `Deseja excluir permanentemente o agendamento de ${apt.clientName} em ${apt.date} às ${apt.time}?`;
+    const isGoogleCalendarBlock = apt.id.startsWith('gcal-busy-');
+    let confirmMsg = isGoogleCalendarBlock
+      ? `Deseja desbloquear ${apt.date} às ${apt.time || 'dia inteiro'}? O evento correspondente será removido do Google Agenda e o painel será sincronizado com a planilha.`
+      : isBlock
+        ? `Deseja remover o bloqueio da data ${apt.date}?`
+        : `Deseja excluir permanentemente o agendamento de ${apt.clientName} em ${apt.date} às ${apt.time}?`;
 
     if (isRecurring) {
       confirmMsg += '\n\nEste atendimento faz parte de uma série recorrente. A exclusão removerá esta sessão da agenda sem duplicar registros.';
@@ -94,7 +97,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
     try {
       await onDeleteAppointment(apt);
       setSelectedSlotKey(null);
-      showNotice(isBlock ? `Bloqueio da data ${apt.date} removido.` : `Agendamento de ${apt.clientName} excluído.`);
+      showNotice(isGoogleCalendarBlock ? 'Bloqueio do Google Agenda removido e painel sincronizado.' : isBlock ? `Bloqueio da data ${apt.date} removido.` : `Agendamento de ${apt.clientName} excluído.`);
     } catch (err: any) {
       showNotice(err.message || 'Não foi possível excluir o agendamento.');
     }

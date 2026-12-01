@@ -27,6 +27,7 @@ import { playDiscreteAdminNotificationSound, registerUserInteraction } from './s
 import { calculateDeposit40, formatBRL } from './services/notificationTemplates';
 import {
   deleteRemoteAppointment,
+  deleteRemoteGoogleCalendarBlock,
   updateRemoteAppointment,
   fetchRemoteAppointments,
   fetchRemoteAppointmentsDetailed,
@@ -818,9 +819,12 @@ export default function App() {
   const handleDeleteAppointment = async (appointment: Appointment) => {
     if (READ_ONLY_PREVIEW) throw new Error('Exclusão de agendamentos desativada na pré-visualização.');
     const token = adminSessionToken || (typeof window !== 'undefined' ? sessionStorage.getItem('angelica_admin_session') || '' : '');
-    const result = await deleteRemoteAppointment(appointment.id, token);
-    if (!result.success && !result.error?.includes('já não consta')) {
-      console.warn('[Exclusão] Aviso do servidor:', result.error);
+    const isGoogleCalendarBlock = appointment.id.startsWith('gcal-busy-');
+    const result = isGoogleCalendarBlock
+      ? await deleteRemoteGoogleCalendarBlock(appointment.id, token)
+      : await deleteRemoteAppointment(appointment.id, token);
+    if (!result.success) {
+      throw new Error(result.error || 'Não foi possível remover o bloqueio.');
     }
 
     if (appointment.recurrence?.seriesId) {
@@ -831,6 +835,9 @@ export default function App() {
       });
     } else {
       setAppointments(prev => prev.filter(a => a.id !== appointment.id));
+    }
+    if (isGoogleCalendarBlock) {
+      await refreshRemoteAppointments(true);
     }
   };
 

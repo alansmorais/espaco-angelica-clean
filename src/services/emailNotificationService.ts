@@ -5,6 +5,10 @@ import {
   AUTHORIZED_SENDER_EMAIL,
   TARGET_NOTIFICATION_EMAIL
 } from './gmailService';
+import {
+  normalizeCanonicalAppointmentDate,
+  normalizeCanonicalAppointmentTime
+} from './notificationTemplates';
 
 export { AUTHORIZED_SENDER_EMAIL, TARGET_NOTIFICATION_EMAIL };
 
@@ -746,7 +750,16 @@ export async function updateRemoteAppointment(
     const endpoint = getNotificationWebhookUrl();
     const token = (authToken || (typeof window !== 'undefined' ? sessionStorage.getItem('angelica_admin_session') || '' : '')).trim();
     if (!endpoint || !token) return { success: false, persisted: false, error: 'URL do Apps Script ou sessão administrativa ausente.' };
-    const { id, ...fields } = appointment;
+    const { id, ...rawFields } = appointment;
+    const fields: Record<string, unknown> = { ...rawFields };
+    if (typeof rawFields.date === 'string' && rawFields.date.trim()) {
+      const canonicalDate = normalizeCanonicalAppointmentDate(rawFields.date);
+      fields.date = canonicalDate || rawFields.date.trim();
+    }
+    if (typeof rawFields.time === 'string' && rawFields.time.trim() && rawFields.status !== 'bloqueado') {
+      const canonicalTime = normalizeCanonicalAppointmentTime(rawFields.time);
+      fields.time = canonicalTime || rawFields.time.trim();
+    }
     const response = await fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8', Accept: 'application/json' },
@@ -754,7 +767,14 @@ export async function updateRemoteAppointment(
     });
     const data = await response.json().catch(() => ({}));
     if (response.ok && data?.status === 'success' && data?.persisted === true) {
-      return { success: true, persisted: true, appointment: appointment as Appointment, statusCode: response.status };
+      const persistedAppointment = {
+        ...appointment,
+        ...(typeof fields.date === 'string' ? { date: fields.date } : {}),
+        ...(typeof fields.time === 'string' ? { time: fields.time } : {}),
+        ...(typeof data.date === 'string' && data.date ? { date: data.date } : {}),
+        ...(typeof data.time === 'string' && data.time ? { time: data.time } : {})
+      } as Appointment;
+      return { success: true, persisted: true, appointment: persistedAppointment, statusCode: response.status };
     }
     return { success: false, persisted: false, error: data?.message || `Falha ao atualizar agendamento (HTTP ${response.status}).`, statusCode: response.status };
   } catch (err: any) {

@@ -139,3 +139,57 @@ export function areDatesEqual(dateA?: string, dateB?: string): boolean {
   return Boolean(keyA && keyB && keyA === keyB);
 }
 
+/**
+ * Normaliza datas de agendamento para o formato canônico `yyyy-MM-dd` (ex.: `01/12/2026` -> `2026-12-01`).
+ * Retorna string vazia se a data for inválida ou inexistente no calendário.
+ */
+export function normalizeCanonicalAppointmentDate(value?: string): string {
+  const raw = String(value || '').trim();
+  if (!raw) return '';
+
+  let year: number;
+  let month: number;
+  let day: number;
+
+  const isoMatch = raw.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  const dmyMatch = raw.match(/^(\d{1,2})[/.](\d{1,2})[/.](\d{4})$/);
+
+  if (isoMatch) {
+    year = Number(isoMatch[1]);
+    month = Number(isoMatch[2]);
+    day = Number(isoMatch[3]);
+  } else if (dmyMatch) {
+    day = Number(dmyMatch[1]);
+    month = Number(dmyMatch[2]);
+    year = Number(dmyMatch[3]);
+  } else {
+    return '';
+  }
+
+  const probe = new Date(Date.UTC(year, month - 1, day));
+  if (
+    probe.getUTCFullYear() !== year ||
+    probe.getUTCMonth() !== month - 1 ||
+    probe.getUTCDate() !== day
+  ) {
+    return '';
+  }
+
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+/**
+ * Normaliza horários de agendamento (inclusive formatos localizados como `13.30`) para `HH:mm`.
+ * Retorna string vazia se o horário for inválido.
+ */
+export function normalizeCanonicalAppointmentTime(value?: string): string {
+  const raw = String(value || '').trim();
+  if (!raw) return '';
+  const match = raw.match(/^(\d{1,2})\s*[:.hH]\s*(\d{2})(?:[:.]\d{2})?$/);
+  if (!match) return '';
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) return '';
+  return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
+}
+

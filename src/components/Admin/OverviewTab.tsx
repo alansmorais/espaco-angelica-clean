@@ -1,6 +1,10 @@
 import React, { useState } from 'react';
 import { Appointment } from '../../types';
-import { formatBRL } from '../../services/notificationTemplates';
+import {
+  formatBRL,
+  normalizeCanonicalAppointmentDate,
+  normalizeCanonicalAppointmentTime
+} from '../../services/notificationTemplates';
 import { OverviewCalendar } from './OverviewCalendar';
 
 interface OverviewTabProps {
@@ -33,7 +37,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
   const startEditing = (apt: Appointment) => {
     setEditingAppointment(apt);
     setEditDate(normalizeAppointmentDate(apt.date));
-    setEditTime(apt.time || '');
+    setEditTime(normalizeCanonicalAppointmentTime(apt.time) || apt.time || '');
     setEditName(apt.clientName || '');
     setEditPhone(apt.clientPhone || '');
     setEditNotes(apt.notes || '');
@@ -42,9 +46,11 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
   const saveEditing = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!editingAppointment || !editDate || !editTime || !editName.trim()) return;
+    const canonicalDate = normalizeCanonicalAppointmentDate(editDate) || editDate;
+    const canonicalTime = normalizeCanonicalAppointmentTime(editTime) || editTime;
     setEditBusy(true);
     try {
-      await onSaveAppointment({ ...editingAppointment, date: editDate, time: editTime, clientName: editName.trim(), clientPhone: editPhone.trim(), notes: editNotes.trim() });
+      await onSaveAppointment({ ...editingAppointment, date: canonicalDate, time: canonicalTime, clientName: editName.trim(), clientPhone: editPhone.trim(), notes: editNotes.trim() });
       setEditingAppointment(null);
     } finally { setEditBusy(false); }
   };

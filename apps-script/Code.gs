@@ -2478,17 +2478,24 @@ function doPost(e) {
         var existingRowData = updateRows[foundRowIndex - 1];
         var finalStatus = data.status !== undefined ? String(data.status).trim().toLowerCase() : String(existingRowData[8] || "").trim().toLowerCase();
         var finalDate = data.date !== undefined ? normalizeBookingDate(data.date) : normalizeBookingDate(existingRowData[5]);
-        var finalTimeRaw = data.time !== undefined ? String(data.time).trim() : String(existingRowData[6] || "").trim();
-        var finalTimeKey = normalizeBookingTime(finalTimeRaw);
-// Defensive normalization at the write boundary: the edit form may submit 13.30
-// depending on the device locale, while Google Calendar requires HH:mm.
-finalTimeKey = String(finalTimeKey || "").trim().replace(".", ":");
-if (finalTimeKey && !/^([01]\\d|2[0-3]):[0-5]\\d$/.test(finalTimeKey)) {
-  return responseJSON({
-    status: "error", success: false, persisted: false,
-    message: "Horário inválido. Use o formato HH:mm (ex.: 13:30)."
-  });
-}
+        var finalTimeSource = data.time !== undefined ? data.time : existingRowData[6];
+        var finalTimeKey = normalizeBookingTime(finalTimeSource);
+        // Validate canonical date (yyyy-MM-dd) and time (HH:mm) before conflict checks,
+        // Google Calendar parsing (Utilities.parseDate), or Sheet writes.
+        if (data.date !== undefined && !isValidBookingDateKey(finalDate)) {
+          return responseJSON({
+            status: "error", success: false, persisted: false,
+            message: "Data inválida. Use o formato AAAA-MM-DD ou DD/MM/AAAA (ex.: 2026-12-01)."
+          });
+        }
+        if (finalStatus !== "bloqueado" && (data.time !== undefined || finalTimeKey)) {
+          if (!isValidBookingTime(finalTimeKey)) {
+            return responseJSON({
+              status: "error", success: false, persisted: false,
+              message: "Horário inválido. Use o formato HH:mm (ex.: 13:30)."
+            });
+          }
+        }
         var targetDuration = null;
         var linkedCalendarEventId = String(existingRowData[19] || "").trim();
         var currentDateKey = normalizeBookingDate(existingRowData[5]);
@@ -2614,6 +2621,9 @@ if (finalTimeKey && !/^([01]\\d|2[0-3]):[0-5]\\d$/.test(finalTimeKey)) {
             if (!linkedCalendarEvent || linkedCalendarEvent.status === "cancelled") {
               throw new Error("O evento vinculado não existe mais no Google Agenda.");
             }
+            if (!isValidBookingDateKey(finalDate) || !isValidBookingTime(finalTimeKey)) {
+              throw new Error("Data ou horário inválido para o Google Agenda (" + finalDate + " " + finalTimeKey + ").");
+            }
             var updateTimeZone = Session.getScriptTimeZone() || "America/Sao_Paulo";
             var calendarStart = Utilities.parseDate(finalDate + " " + finalTimeKey, updateTimeZone, "yyyy-MM-dd HH:mm");
             var calendarEnd = new Date(calendarStart.getTime() + targetDuration * 60000);
@@ -2635,8 +2645,8 @@ if (finalTimeKey && !/^([01]\\d|2[0-3]):[0-5]\\d$/.test(finalTimeKey)) {
         if (data.clientPhone !== undefined) updateSheet.getRange(foundRowIndex, 3).setValue(String(data.clientPhone).trim());
         if (data.clientEmail !== undefined) updateSheet.getRange(foundRowIndex, 4).setValue(String(data.clientEmail).trim());
         if (data.serviceTitle !== undefined) updateSheet.getRange(foundRowIndex, 5).setValue(String(data.serviceTitle).trim());
-        if (data.date !== undefined) updateSheet.getRange(foundRowIndex, 6).setValue(String(data.date).trim());
-        if (data.time !== undefined) updateSheet.getRange(foundRowIndex, 7).setValue(String(data.time).trim());
+        if (data.date !== undefined) updateSheet.getRange(foundRowIndex, 6).setValue(finalDate);
+        if (data.time !== undefined) updateSheet.getRange(foundRowIndex, 7).setValue(finalStatus === "bloqueado" ? String(data.time).trim() : finalTimeKey);
         if (data.depositAmount !== undefined) updateSheet.getRange(foundRowIndex, 8).setValue(Number(data.depositAmount));
         if (data.status !== undefined) updateSheet.getRange(foundRowIndex, 9).setValue(String(data.status).trim());
         if (data.notes !== undefined) updateSheet.getRange(foundRowIndex, 11).setValue(String(data.notes).trim());
@@ -2656,6 +2666,8 @@ if (finalTimeKey && !/^([01]\\d|2[0-3]):[0-5]\\d$/.test(finalTimeKey)) {
           updated: true,
           persisted: true,
           appointmentId: rawUpdateId,
+          date: finalDate,
+          time: finalStatus === "bloqueado" ? String(finalTimeSource || "").trim() : finalTimeKey,
           message: "Agendamento atualizado com sucesso na planilha oficial."
         });
       } finally {
@@ -3654,9 +3666,14 @@ function normalizeBookingDate(value) {
     return Utilities.formatDate(value, "America/Sao_Paulo", "yyyy-MM-dd");
   }
   var text = String(value || "").trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return text;
-  var dmy = text.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
-  if (dmy) return dmy[3] + "-" + dmy[2] + "-" + dmy[1];
+  var iso = text.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (iso) {
+    return iso[1] + "-" + ("0" + Number(iso[2])).slice(-2) + "-" + ("0" + Number(iso[3])).slice(-2);
+  }
+  var dmy = text.match(/^(\d{1,2})[\/.](\d{1,2})[\/.](\d{4})$/);
+  if (dmy) {
+    return dmy[3] + "-" + ("0" + Number(dmy[2])).slice(-2) + "-" + ("0" + Number(dmy[1])).slice(-2);
+  }
   return text;
 }
 
@@ -3685,9 +3702,9 @@ function normalizeBookingTime(value) {
     return Utilities.formatDate(value, Session.getScriptTimeZone() || "America/Sao_Paulo", "HH:mm");
   }
   var text = String(value || "").trim();
-  // Accept both browser/localized formats (13:30 and 13.30) and
+  // Accept both browser/localized formats (13:30, 13.30, 9.30, 13h30, 13:30:00) and
   // normalize to the canonical HH:mm value used by Sheets and Calendar.
-  var match = text.match(/^(\d{1,2})[:.](\d{2})$/);
+  var match = text.match(/^(\d{1,2})\s*[:.hH]\s*(\d{2})(?:[:.]\d{2})?$/);
   if (!match) return text;
   var hours = Number(match[1]);
   var minutes = Number(match[2]);

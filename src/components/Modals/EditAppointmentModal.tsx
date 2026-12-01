@@ -8,6 +8,10 @@ import {
   getEligibleFinishingAddons,
   normalizeAdditionalServiceIds
 } from '../../services/addonService';
+import {
+  normalizeCanonicalAppointmentDate,
+  normalizeCanonicalAppointmentTime
+} from '../../services/notificationTemplates';
 
 interface EditAppointmentModalProps {
   isOpen: boolean;
@@ -108,6 +112,16 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
       setSubmitError('O horário do agendamento é obrigatório.');
       return;
     }
+    const canonicalDate = normalizeCanonicalAppointmentDate(date);
+    if (!canonicalDate) {
+      setSubmitError('Data inválida. Use o formato DD/MM/AAAA ou AAAA-MM-DD (ex.: 01/12/2026).');
+      return;
+    }
+    const canonicalTime = status === 'bloqueado' ? time.trim() : normalizeCanonicalAppointmentTime(time);
+    if (status !== 'bloqueado' && !canonicalTime) {
+      setSubmitError('Horário inválido. Use o formato HH:mm (ex.: 13:30).');
+      return;
+    }
     if (appointmentLocation === 'home' && homeAddress.trim().length < 8) {
       setSubmitError('Informe o endereço completo para atendimento em domicílio.');
       return;
@@ -159,8 +173,8 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
       customRequest: customRequest.trim() || undefined,
       appointmentLocation,
       homeAddress: appointmentLocation === 'home' ? homeAddress.trim() : undefined,
-      date: date.trim(),
-      time: time.trim(),
+      date: canonicalDate,
+      time: canonicalTime,
       status,
       notes: notes.trim() || undefined,
       recurrence: appointment.recurrence

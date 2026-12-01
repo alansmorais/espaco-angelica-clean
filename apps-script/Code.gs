@@ -997,8 +997,7 @@ function buildServiceDurationLookup_() {
 }
 
 function getCalendarBusySlotsForPublic_() {
-  var tz = Session.getScriptTimeZone() || "America/Sao_Paulo";
-  var now = new Date();
+  var tz = Session.getScriptTimeZone() || "America/Sao_Paulo";  var now = new Date();
   var rangeStartKey = Utilities.formatDate(now, tz, "yyyy-MM-dd");
   var rangeEndKey = addDaysToIsoDateKey_(rangeStartKey, 366);
   var rangeStart = new Date(rangeStartKey + "T00:00:00-03:00");
@@ -1997,8 +1996,7 @@ function getClientsData() {
       }
       profile._bookingCount = Number(profile._bookingCount || 0) + 1;
       if (profile._bookingCount > 1 && !profilesByPhone[phoneKey]?.tier) {
-        profile.tier = "Frequente";
-        profile.status = "frequente";
+        profile.tier = "Frequente";        profile.status = "frequente";
       }
     }
     Object.keys(derived).forEach(function(key) { profilesByPhone[key] = derived[key]; });
@@ -2540,9 +2538,8 @@ function doPost(e) {
           }
         }
 
-        // Calendar-first consistency: when this Sheet row is linked to a Google event,
-        // move the actual Calendar event before committing the Sheet update. If Calendar fails,
-        // abort so the two sources cannot silently diverge and the next sync cannot revert it.
+        // Calendar-first consistency: update a linked Calendar event before committing the Sheet row.
+        // If Calendar cannot be updated, abort without changing the Sheet so a later sync cannot revert it.
         var appointmentDateTimeChanged = finalDate !== currentDateKey || finalTimeKey !== currentTimeKey;
         if (appointmentDateTimeChanged && linkedCalendarEventId) {
           if (typeof Calendar === "undefined" || !Calendar.Events ||
@@ -2567,11 +2564,9 @@ function doPost(e) {
             var updateTimeZone = Session.getScriptTimeZone() || "America/Sao_Paulo";
             var calendarStart = Utilities.parseDate(finalDate + " " + finalTimeKey, updateTimeZone, "yyyy-MM-dd HH:mm");
             var calendarEnd = new Date(calendarStart.getTime() + targetDuration * 60000);
-            var calendarStartPatch = { dateTime: calendarStart.toISOString(), timeZone: updateTimeZone };
-            var calendarEndPatch = { dateTime: calendarEnd.toISOString(), timeZone: updateTimeZone };
             Calendar.Events.patch({
-              start: calendarStartPatch,
-              end: calendarEndPatch
+              start: { dateTime: calendarStart.toISOString(), timeZone: updateTimeZone },
+              end: { dateTime: calendarEnd.toISOString(), timeZone: updateTimeZone }
             }, linkedCalendarId, linkedCalendarEventId);
           } catch (calendarUpdateError) {
             console.error("updateAppointment Calendar patch failed: " + String(calendarUpdateError));
@@ -3115,8 +3110,7 @@ function doPost(e) {
             );
             if (matchesId || (!idToFind && matchesTitle)) {
               var candidateMeta = {
-                updatedAtMs: parseSheetUpdatedAtMs_(serviceRow[12]),
-                isAuthoritativeTab: isAuthoritativeCatalogTabMatch_(rowId, rowCategory, sheetEntry.isDepilation)
+                updatedAtMs: parseSheetUpdatedAtMs_(serviceRow[12]),                isAuthoritativeTab: isAuthoritativeCatalogTabMatch_(rowId, rowCategory, sheetEntry.isDepilation)
               };
               if (!bestMatch || shouldPreferCatalogEntry_(bestMeta, candidateMeta)) {
                 bestMatch = { id: rowId, title: rowTitle, category: rowCategory, price: rowPrice, active: isActive };
@@ -4115,8 +4109,7 @@ function getCalendarAuthorizationUrl() {
 /** OAuth callback routed from doGet(e); consumes one-time state before exchange. */
 function handleAngelicaCalendarOAuthCallback_(e) {
   var params = e.parameter || {};
-  if (params.error) {
-    return HtmlService.createHtmlOutput("<h2>Authorization not completed</h2><p>Google returned: " + escapeHtml(params.error) + "</p>You may close this window.");
+  if (params.error) {    return HtmlService.createHtmlOutput("<h2>Authorization not completed</h2><p>Google returned: " + escapeHtml(params.error) + "</p>You may close this window.");
   }
   var cache = CacheService.getScriptCache();
   var expectedState = cache.get("ANGELICA_CALENDAR_OAUTH_STATE");

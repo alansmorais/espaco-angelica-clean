@@ -2275,13 +2275,13 @@ function doPost(e) {
 
     if (data.action === "deleteGoogleCalendarBlock") {
       var syntheticGoogleBlockId = String(data.appointmentId || "").trim();
-      var googleBlockMatch = syntheticGoogleBlockId.match(/^gcal-busy-(.+)-(\\d{4}-\\d{2}-\\d{2})$/);
+      var googleBlockMatch = syntheticGoogleBlockId.match(/^gcal-busy-(.+)-(\d{4}-\d{2}-\d{2})$/);
       if (!googleBlockMatch) {
         return responseJSON({ status: "error", message: "ID do bloqueio do Google Agenda inválido." });
       }
       var googleEventId = googleBlockMatch[1];
       var googleBlockDate = googleBlockMatch[2];
-      if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(googleBlockDate)) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(googleBlockDate)) {
         return responseJSON({ status: "error", message: "Data do bloqueio inválida." });
       }
 

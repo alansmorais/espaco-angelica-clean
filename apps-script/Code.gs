@@ -2438,11 +2438,15 @@ function doPost(e) {
         var finalDate = data.date !== undefined ? normalizeBookingDate(data.date) : normalizeBookingDate(existingRowData[5]);
         var finalTimeRaw = data.time !== undefined ? String(data.time).trim() : String(existingRowData[6] || "").trim();
         var finalTimeKey = normalizeBookingTime(finalTimeRaw);
+        var targetDuration = null;
+        var linkedCalendarEventId = String(existingRowData[19] || "").trim();
+        var currentDateKey = normalizeBookingDate(existingRowData[5]);
+        var currentTimeKey = normalizeBookingTime(existingRowData[6]);
 
         if (finalStatus !== "cancelado" && finalStatus !== "bloqueado" && finalDate && finalTimeKey) {
           var targetServiceId = data.serviceId !== undefined ? String(data.serviceId).trim() : String(existingRowData[15] || "").trim();
           var targetServiceTitle = data.serviceTitle !== undefined ? String(data.serviceTitle).trim() : String(existingRowData[4] || "").trim();
-          var targetDuration = getServiceDurationMinutes(targetServiceId, targetServiceTitle);
+          targetDuration = getServiceDurationMinutes(targetServiceId, targetServiceTitle);
           if (!targetDuration || targetDuration <= 0) {
             return responseJSON({
               status: "error",
@@ -2533,6 +2537,49 @@ function doPost(e) {
                 });
               }
             }
+          }
+        }
+
+        // Calendar-first consistency: when this Sheet row is linked to a Google event,
+        // move the actual Calendar event before committing the Sheet update. If Calendar fails,
+        // abort so the two sources cannot silently diverge and the next sync cannot revert it.
+        var appointmentDateTimeChanged = finalDate !== currentDateKey || finalTimeKey !== currentTimeKey;
+        if (appointmentDateTimeChanged && linkedCalendarEventId) {
+          if (typeof Calendar === "undefined" || !Calendar.Events ||
+              typeof Calendar.Events.get !== "function" || typeof Calendar.Events.patch !== "function") {
+            return responseJSON({
+              status: "error", success: false, persisted: false,
+              message: "O serviço avançado Google Calendar API não está disponível. O horário não foi alterado."
+            });
+          }
+          if (!targetDuration || targetDuration <= 0) {
+            return responseJSON({
+              status: "error", success: false, persisted: false,
+              message: "Não foi possível determinar a duração oficial para atualizar o Google Agenda."
+            });
+          }
+          try {
+            var linkedCalendarId = getBookingCalendarId_();
+            var linkedCalendarEvent = Calendar.Events.get(linkedCalendarId, linkedCalendarEventId);
+            if (!linkedCalendarEvent || linkedCalendarEvent.status === "cancelled") {
+              throw new Error("O evento vinculado não existe mais no Google Agenda.");
+            }
+            var updateTimeZone = Session.getScriptTimeZone() || "America/Sao_Paulo";
+            var calendarStart = Utilities.parseDate(finalDate + " " + finalTimeKey, updateTimeZone, "yyyy-MM-dd HH:mm");
+            var calendarEnd = new Date(calendarStart.getTime() + targetDuration * 60000);
+            var calendarStartPatch = { dateTime: calendarStart.toISOString(), timeZone: updateTimeZone };
+            var calendarEndPatch = { dateTime: calendarEnd.toISOString(), timeZone: updateTimeZone };
+            Calendar.Events.patch({
+              start: calendarStartPatch,
+              end: calendarEndPatch
+            }, linkedCalendarId, linkedCalendarEventId);
+          } catch (calendarUpdateError) {
+            console.error("updateAppointment Calendar patch failed: " + String(calendarUpdateError));
+            return responseJSON({
+              status: "error", success: false, persisted: false,
+              message: "Não foi possível atualizar o evento no Google Agenda. A planilha não foi alterada. " +
+                String(calendarUpdateError && (calendarUpdateError.message || calendarUpdateError) || "")
+            });
           }
         }
 

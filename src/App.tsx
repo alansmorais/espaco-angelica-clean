@@ -23,7 +23,25 @@ import {
   getDayConfigIntervals,
   mergeRemoteWeeklyScheduleIntoDaySchedules
 } from './services/scheduleOverrideService';
-import { playDiscreteAdminNotificationSound, registerUserInteraction } from './services/soundNotificationService';
+import {
+  registerUserInteraction,
+  unlockAdminAudio,
+  isAudioUnlocked,
+  isAdminBellEnabled,
+  setAdminBellEnabled,
+  startLoudBookingBellAlarm,
+  stopLoudBookingBellAlarm,
+  isLoudBookingBellBlocked,
+  requestBrowserNotificationPermission,
+  getBrowserNotificationPermission,
+  showBrowserBookingNotification
+} from './services/soundNotificationService';
+import {
+  NewBookingAlertItem,
+  detectNewIncomingBookings,
+  broadcastNewBookingToAdminTabs,
+  subscribeToCrossTabBookings
+} from './services/bookingAlertService';
 import { calculateDeposit40, formatBRL } from './services/notificationTemplates';
 import {
   deleteRemoteAppointment,
@@ -77,6 +95,7 @@ import { ManualBookingModal } from './components/Modals/ManualBookingModal';
 import { BlockScheduleModal, BlockScheduleData } from './components/Modals/BlockScheduleModal';
 import { ExtraEncaixeModal } from './components/Modals/ExtraEncaixeModal';
 import { NewClientModal } from './components/Modals/NewClientModal';
+import { NewBookingBellModal } from './components/Modals/NewBookingBellModal';
 import { expandRecurringAppointments, updateRecurringSeries, cancelRecurringSeries } from './services/recurrenceService';
 
 import {
@@ -141,10 +160,13 @@ export default function App() {
           sessionStorage.setItem('angelica_admin_session', session.token);
         } catch {}
         setAppointments(mergeAndExpandAppointments(result.appointments));
+        detectNewIncomingBookings(result.appointments, seenNotificationIdsRef.current, false);
+        bookingAlertBaselineReadyRef.current = true;
         setRemoteAppointmentsError(null);
         setAdminLoginModalOpen(false);
         setAdminPasswordInput('');
         setAppMode('admin');
+        void unlockAdminAudio().then(() => setAudioUnlocked(isAudioUnlocked()));
       } else if (result.statusCode === 401) {
         setAdminLoginError('Senha administrativa incorreta ou não configurada no servidor. Acesso não autorizado.');
       } else {
@@ -168,6 +190,7 @@ export default function App() {
       const result = await fetchRemoteAppointmentsDetailed(token, { syncCalendar });
       if (result.success) {
         setAppointments(mergeAndExpandAppointments(result.appointments));
+        processSyncedAppointmentsForBell(result.appointments);
         if (result.calendarSync?.error) {
           setRemoteAppointmentsError(result.calendarSync.error);
         } else if (result.lastBackgroundSync?.status === 'error' && result.lastBackgroundSync.error) {
@@ -184,6 +207,11 @@ export default function App() {
   };
 
   const handleAdminLogout = () => {
+    stopLoudBookingBellAlarm();
+    setNewBookingAlerts([]);
+    setAudioBlockedDuringAlert(false);
+    bookingAlertBaselineReadyRef.current = false;
+    seenNotificationIdsRef.current.clear();
     const token = adminSessionToken;
     if (token) void revokeAdminSession(token);
     try {
@@ -451,6 +479,8 @@ export default function App() {
       if (!active) return;
       if (result.success) {
         setAppointments(mergeAndExpandAppointments(result.appointments));
+        detectNewIncomingBookings(result.appointments, seenNotificationIdsRef.current, false);
+        bookingAlertBaselineReadyRef.current = true;
         setRemoteAppointmentsError(null);
         setAppMode('admin');
       } else {
@@ -486,7 +516,13 @@ export default function App() {
         if (result.success) {
           setRemoteAppointmentsError(null);
           setAppointments(mergeAndExpandAppointments(result.appointments));
+          processSyncedAppointmentsForBell(result.appointments);
         } else if (result.statusCode === 401) {
+          stopLoudBookingBellAlarm();
+          setNewBookingAlerts([]);
+          setAudioBlockedDuringAlert(false);
+          bookingAlertBaselineReadyRef.current = false;
+          seenNotificationIdsRef.current.clear();
           try {
             sessionStorage.removeItem('angelica_admin_session');
           } catch {}
@@ -646,51 +682,157 @@ export default function App() {
     fallbackUrl?: string;
   } | null>(null);
 
-  // Admin Real-time Pre-Booking Notification Toast State
-  const [adminNewBookingToast, setAdminNewBookingToast] = useState<{
-    id: string;
-    clientName: string;
-    serviceTitle: string;
-    date: string;
-    time: string;
-    depositAmount: number;
-  } | null>(null);
+  // Admin Real-time Loud Bell Notification State (rings continuously until closed)
+  const [newBookingAlerts, setNewBookingAlerts] = useState<NewBookingAlertItem[]>([]);
+  const [bellEnabled, setBellEnabled] = useState<boolean>(() => isAdminBellEnabled());
+  const [audioUnlocked, setAudioUnlocked] = useState<boolean>(() => isAudioUnlocked());
+  const [audioBlockedDuringAlert, setAudioBlockedDuringAlert] = useState<boolean>(false);
+  const [browserNotifPermission, setBrowserNotifPermission] = useState<NotificationPermission | 'unsupported'>(() =>
+    getBrowserNotificationPermission()
+  );
 
-  // Set of appointment IDs already notified to avoid repeating alerts
-  const seenNotificationIdsRef = React.useRef<Set<string>>(new Set());
+  // Set of appointment IDs already seen so historical bookings never ring on login/refresh
+  const seenNotificationIdsRef = useRef<Set<string>>(new Set());
+  const bookingAlertBaselineReadyRef = useRef<boolean>(false);
 
-  // On mount: mark existing appointments as already seen so we never trigger alerts for historical data
-  useEffect(() => {
-    appointments.forEach(a => seenNotificationIdsRef.current.add(a.id));
+  const triggerIncomingBookingBell = React.useCallback((
+    items: NewBookingAlertItem[],
+    options?: { force?: boolean }
+  ) => {
+    if (!items.length) return;
+    setNewBookingAlerts(prev => {
+      const incomingIds = new Set(items.map(item => item.id));
+      return [...items, ...prev.filter(existing => !incomingIds.has(existing.id))];
+    });
+    const alarmState = startLoudBookingBellAlarm({ force: options?.force });
+    setAudioBlockedDuringAlert(alarmState.blocked);
+    setAudioUnlocked(isAudioUnlocked());
+
+    if (!items[0].isTestPreview) {
+      showBrowserBookingNotification({
+        clientName: items[0].clientName,
+        serviceTitle: items[0].serviceTitle,
+        date: items[0].date,
+        time: items[0].time,
+        count: items.length
+      });
+    }
   }, []);
 
-  // Helper to trigger alert when a new pre-booking arrives
-  const notifyNewPreBooking = (apt: Appointment) => {
-    if (seenNotificationIdsRef.current.has(apt.id)) return;
-    seenNotificationIdsRef.current.add(apt.id);
+  const handleCloseAndSilenceBell = React.useCallback(() => {
+    stopLoudBookingBellAlarm();
+    setAudioBlockedDuringAlert(false);
+    setNewBookingAlerts([]);
+  }, []);
 
-    setAdminNewBookingToast({
-      id: apt.id,
-      clientName: apt.clientName,
-      serviceTitle: apt.serviceTitle,
-      date: apt.date,
-      time: apt.time,
-      depositAmount: apt.depositAmount
+  const processSyncedAppointmentsForBell = React.useCallback((rawAppointments: Appointment[]) => {
+    const incoming = detectNewIncomingBookings(
+      rawAppointments,
+      seenNotificationIdsRef.current,
+      bookingAlertBaselineReadyRef.current
+    );
+    bookingAlertBaselineReadyRef.current = true;
+    if (incoming.length > 0) {
+      triggerIncomingBookingBell(incoming);
+    }
+  }, [triggerIncomingBookingBell]);
+
+  const handleUnlockAudio = React.useCallback(() => {
+    void unlockAdminAudio().then(unlocked => {
+      setAudioUnlocked(unlocked || isAudioUnlocked());
+      setAudioBlockedDuringAlert(isLoudBookingBellBlocked());
     });
+  }, []);
 
-    playDiscreteAdminNotificationSound();
-  };
+  const handleToggleBellEnabled = React.useCallback(() => {
+    setBellEnabled(prev => {
+      const next = !prev;
+      setAdminBellEnabled(next);
+      if (!next) {
+        setAudioBlockedDuringAlert(false);
+      }
+      return next;
+    });
+  }, []);
 
-  // Register user interaction to unlock Web Audio API seamlessly
+  const handleTestLoudBell = React.useCallback(() => {
+    void unlockAdminAudio().then(() => {
+      setAudioUnlocked(isAudioUnlocked());
+      triggerIncomingBookingBell(
+        [{
+          id: `test-bell-${Date.now()}`,
+          clientName: 'Teste de Campainha',
+          serviceTitle: 'Novo Agendamento (Demonstração)',
+          date: 'Hoje',
+          time: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }),
+          depositAmount: 40,
+          isTestPreview: true
+        }],
+        { force: true }
+      );
+    });
+  }, [triggerIncomingBookingBell]);
+
+  const handleEnableBrowserNotifications = React.useCallback(() => {
+    void requestBrowserNotificationPermission().then(permission => {
+      setBrowserNotifPermission(permission);
+    });
+  }, []);
+
+  // Unlock browser Web Audio API on user interaction (and keep status synced)
   useEffect(() => {
     const handleInteraction = () => {
       registerUserInteraction();
+      setAudioUnlocked(isAudioUnlocked());
+      setAudioBlockedDuringAlert(isLoudBookingBellBlocked());
     };
-    window.addEventListener('click', handleInteraction, { once: true });
-    window.addEventListener('touchstart', handleInteraction, { once: true });
+    window.addEventListener('pointerdown', handleInteraction);
+    window.addEventListener('click', handleInteraction);
+    window.addEventListener('touchstart', handleInteraction);
+    window.addEventListener('keydown', handleInteraction);
     return () => {
+      window.removeEventListener('pointerdown', handleInteraction);
       window.removeEventListener('click', handleInteraction);
       window.removeEventListener('touchstart', handleInteraction);
+      window.removeEventListener('keydown', handleInteraction);
+    };
+  }, []);
+
+  // Instant cross-tab notification if a customer books in another tab of the same browser
+  useEffect(() => {
+    if (appMode !== 'admin') return;
+    return subscribeToCrossTabBookings(booking => {
+      if (seenNotificationIdsRef.current.has(booking.id)) return;
+      seenNotificationIdsRef.current.add(booking.id);
+      triggerIncomingBookingBell([booking]);
+      void refreshRemoteAppointments(false);
+    });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [appMode, triggerIncomingBookingBell]);
+
+  // Flash browser tab title while the booking bell popup is open; restore on close
+  useEffect(() => {
+    if (typeof document === 'undefined' || newBookingAlerts.length === 0) return;
+    const originalTitle = document.title;
+    let showingAlertTitle = true;
+    const alertTitle = newBookingAlerts.length > 1
+      ? `🔔 (${newBookingAlerts.length}) NOVOS AGENDAMENTOS!`
+      : '🔔 NOVO AGENDAMENTO!';
+    document.title = alertTitle;
+    const titleInterval = setInterval(() => {
+      showingAlertTitle = !showingAlertTitle;
+      document.title = showingAlertTitle ? alertTitle : originalTitle;
+    }, 900);
+    return () => {
+      clearInterval(titleInterval);
+      document.title = originalTitle;
+    };
+  }, [newBookingAlerts.length]);
+
+  // Ensure alarm stops if App unmounts
+  useEffect(() => {
+    return () => {
+      stopLoudBookingBellAlarm();
     };
   }, []);
 
@@ -778,7 +920,8 @@ export default function App() {
     if (READ_ONLY_PREVIEW) return;
     setAppointments(prev => expandRecurringAppointments([newApt, ...prev.filter(a => a.id !== newApt.id)]));
     setPublicAvailability(prev => [newApt, ...prev.filter(a => a.id !== newApt.id)]);
-    notifyNewPreBooking(newApt);
+    // Notify any open Admin Panel tab in this browser without ringing on the public customer page.
+    broadcastNewBookingToAdminTabs(newApt);
     fetchPublicAvailability().then(res => {
       if (res.success) {
         if (Array.isArray(res.appointments)) setPublicAvailability(res.appointments);
@@ -888,6 +1031,8 @@ export default function App() {
 
   const handleManualBookingSave = async (newApt: Appointment) => {
     if (READ_ONLY_PREVIEW) { window.alert('Agendamentos manuais desativados na pré-visualização.'); return; }
+    // Mark admin-created manual booking as already seen so it does not trigger the incoming-booking alarm.
+    if (newApt.id) seenNotificationIdsRef.current.add(String(newApt.id));
     // 1. Atualiza lista local imediatamente expandindo a recorrência e evitando duplicações
     setAppointments(prev => {
       const merged = [newApt, ...prev.filter(a => a.id !== newApt.id)];
@@ -985,6 +1130,7 @@ export default function App() {
       savedAppointmentIds.push(item.appointment.id);
     }
 
+    savedAppointmentIds.forEach(id => seenNotificationIdsRef.current.add(String(id)));
     setAppointments(prev => [...blocks.map(item => item.appointment), ...prev.filter(a => !savedAppointmentIds.includes(a.id))]);
     await refreshRemoteAppointments();
     return { success: true };
@@ -1232,53 +1378,32 @@ export default function App() {
               onSwitchToPublic={handleAdminLogout}
               searchQuery={adminSearch}
               onSearchChange={setAdminSearch}
+              bellEnabled={bellEnabled}
+              isAudioUnlocked={audioUnlocked}
+              isBellRinging={newBookingAlerts.length > 0}
+              browserNotificationPermission={browserNotifPermission}
+              onToggleBellEnabled={handleToggleBellEnabled}
+              onTestLoudBell={handleTestLoudBell}
+              onEnableBrowserNotifications={handleEnableBrowserNotifications}
+              onUnlockAudio={handleUnlockAudio}
             />
 
-            {/* Visual Notification Toast for New Pre-Booking */}
-            {adminNewBookingToast && (
-              <div className="fixed top-20 right-4 sm:right-6 z-50 max-w-md w-full bg-[#FFFFFF] border-2 border-[#D4AF37] shadow-2xl rounded-2xl p-4 flex items-start gap-3.5 animate-fadeIn">
-                <div className="w-10 h-10 rounded-full bg-[#FBF2D5] text-[#D4AF37] flex items-center justify-center shrink-0 border border-[#E8D9B5]">
-                  <span className="material-symbols-outlined text-[24px]">notifications_active</span>
-                </div>
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center justify-between gap-1 mb-1">
-                    <span className="font-syne text-xs font-bold text-[#3C2F00] uppercase tracking-wider">
-                      Novo Pré-Agendamento!
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setAdminNewBookingToast(null)}
-                      className="text-[#786C63] hover:text-[#49382E] text-xs cursor-pointer p-0.5"
-                      title="Dispensar aviso"
-                    >
-                      <span className="material-symbols-outlined text-[16px]">close</span>
-                    </button>
-                  </div>
-                  <p className="font-jakarta text-xs text-[#49382E] font-bold">
-                    {adminNewBookingToast.clientName}
-                  </p>
-                  <p className="font-jakarta text-[11px] text-[#786C63] mt-0.5">
-                    {adminNewBookingToast.serviceTitle} • <strong>{adminNewBookingToast.date} às {adminNewBookingToast.time}</strong>
-                  </p>
-                  <div className="mt-2.5 flex items-center gap-2">
-                    <span className="px-2 py-0.5 rounded-full bg-[#F7EFEA] border border-[#E8D9B5] text-[10px] font-bold text-[#D4AF37]">
-                      Sinal Pix: R$ {formatBRL(adminNewBookingToast.depositAmount)}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAdminTab('confirmacao-sinais-pix');
-                        setAdminNewBookingToast(null);
-                      }}
-                      className="text-[11px] font-bold text-[#D4AF37] hover:underline flex items-center gap-0.5 cursor-pointer ml-auto"
-                    >
-                      <span>Conferir no Extrato</span>
-                      <span className="material-symbols-outlined text-[12px]">arrow_forward</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
+            {/* Persistent Pop-Up Bell Alert for Incoming Bookings (rings loud until closed) */}
+            <NewBookingBellModal
+              alerts={newBookingAlerts}
+              isAudioBlocked={audioBlockedDuringAlert}
+              isBellSoundEnabled={bellEnabled || newBookingAlerts.some(item => item.isTestPreview)}
+              onUnlockAudio={handleUnlockAudio}
+              onCloseAndSilence={handleCloseAndSilenceBell}
+              onReviewPix={() => {
+                handleCloseAndSilenceBell();
+                setAdminTab('confirmacao-sinais-pix');
+              }}
+              onOpenCalendar={() => {
+                handleCloseAndSilenceBell();
+                setAdminTab('agenda-bloqueios');
+              }}
+            />
 
             {/* Admin Tab View Content */}
             <main className="flex-1 pt-24 px-4 sm:px-6 lg:px-8 pb-16">

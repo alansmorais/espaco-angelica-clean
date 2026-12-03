@@ -1558,6 +1558,111 @@ function buildWhatsAppConfirmationText(data) {
     "Felicidade é fazer as unhas. 💖";
 }
 
+/**
+ * Sends a Pushover Emergency Priority (priority=2) repeating alarm to the owner's iPhone
+ * whenever a real new booking arrives. Repeats every `retry` seconds (default 30s) until
+ * acknowledged on the iPhone. Reads secrets strictly from Script Properties:
+ * - PUSHOVER_APP_TOKEN (required)
+ * - PUSHOVER_USER_KEY (required)
+ * - PUSHOVER_DEVICE (optional: target only the iPhone device name)
+ * - PUSHOVER_SOUND (optional: default "siren")
+ * - PUSHOVER_RETRY_SECONDS (optional: min 30, default 30)
+ * - PUSHOVER_EXPIRE_SECONDS (optional: max 10800, default 3600)
+ */
+function sendPushoverNewBookingAlarm_(booking) {
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var appToken = String(props.getProperty("PUSHOVER_APP_TOKEN") || "").trim();
+    var userKey = String(props.getProperty("PUSHOVER_USER_KEY") || "").trim();
+    if (!appToken || !userKey) {
+      return { configured: false, sent: false, skipped: true };
+    }
+
+    var device = String(props.getProperty("PUSHOVER_DEVICE") || "").trim();
+    var sound = String(props.getProperty("PUSHOVER_SOUND") || "siren").trim() || "siren";
+    var rawRetry = Number(props.getProperty("PUSHOVER_RETRY_SECONDS") || 30);
+    var retrySeconds = isFinite(rawRetry) ? Math.max(30, Math.min(3600, Math.round(rawRetry))) : 30;
+    var rawExpire = Number(props.getProperty("PUSHOVER_EXPIRE_SECONDS") || 3600);
+    var expireSeconds = isFinite(rawExpire) ? Math.max(60, Math.min(10800, Math.round(rawExpire))) : 3600;
+
+    var rawDate = String((booking && booking.date) || "").trim();
+    var isoMatch = rawDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    var formattedDate = isoMatch ? (isoMatch[3] + "/" + isoMatch[2] + "/" + isoMatch[1]) : rawDate;
+
+    var lines = [
+      "Cliente: " + String((booking && booking.clientName) || "Nova cliente").trim(),
+      "Procedimento: " + String((booking && booking.serviceTitle) || "Procedimento").trim(),
+      "Data: " + formattedDate + " às " + String((booking && booking.time) || "").trim()
+    ];
+    if (booking && booking.clientPhone) {
+      lines.push("Telefone: " + String(booking.clientPhone).trim());
+    }
+    if (booking && booking.depositFormatted) {
+      lines.push("Sinal Pix: R$ " + String(booking.depositFormatted).trim());
+    }
+
+    var payload = {
+      token: appToken,
+      user: userKey,
+      title: "🔔 Novo Agendamento — Espaço Angélica",
+      message: lines.join("\n"),
+      priority: "2",
+      retry: String(retrySeconds),
+      expire: String(expireSeconds),
+      sound: sound,
+      url: "https://espacoangelica.alansmsolutions.com/",
+      url_title: "Abrir Painel Admin"
+    };
+    if (device) {
+      payload.device = device;
+    }
+
+    var response = UrlFetchApp.fetch("https://api.pushover.net/1/messages.json", {
+      method: "post",
+      payload: payload,
+      muteHttpExceptions: true
+    });
+    var statusCode = response.getResponseCode();
+    var bodyText = response.getContentText() || "{}";
+    var parsed = {};
+    try { parsed = JSON.parse(bodyText); } catch (parseErr) {}
+
+    if (statusCode >= 200 && statusCode < 300 && parsed.status === 1) {
+      return {
+        configured: true,
+        sent: true,
+        receipt: String(parsed.receipt || "")
+      };
+    }
+
+    var apiErr = Array.isArray(parsed.errors) && parsed.errors.length
+      ? parsed.errors.join("; ")
+      : ("HTTP " + statusCode);
+    console.error("Pushover booking alarm failed: " + apiErr);
+    return { configured: true, sent: false, error: apiErr };
+  } catch (err) {
+    console.error("Pushover booking alarm error: " + String(err));
+    return { configured: true, sent: false, error: String(err && (err.message || err) || "Erro desconhecido") };
+  }
+}
+
+/**
+ * Helper runnable directly from the Apps Script Editor to test the repeating iPhone alarm
+ * after configuring PUSHOVER_APP_TOKEN and PUSHOVER_USER_KEY in Script Properties.
+ */
+function testPushoverIphoneAlarm() {
+  var result = sendPushoverNewBookingAlarm_({
+    clientName: "Teste de Alarme iPhone",
+    clientPhone: "(12) 99999-9999",
+    serviceTitle: "Alongamento em Fibra (Teste)",
+    date: Utilities.formatDate(new Date(), "America/Sao_Paulo", "yyyy-MM-dd"),
+    time: Utilities.formatDate(new Date(), "America/Sao_Paulo", "HH:mm"),
+    depositFormatted: "40,00"
+  });
+  Logger.log(JSON.stringify(result));
+  return result;
+}
+
 function getWhatsAppStatusData() {
   var props = PropertiesService.getScriptProperties();
   var token = props.getProperty("WHATSAPP_API_TOKEN") || props.getProperty("WHATSAPP_TOKEN") || props.getProperty("META_WA_TOKEN");
@@ -3516,9 +3621,21 @@ function doPost(e) {
       var emailError = null;
       var adminEmailSent = false;
       var clientEmailSent = false;
+      var pushoverResult = { configured: false, sent: false, skipped: true };
       var errorsList = [];
 
       if (!isE2EExecution) {
+        // 11.0 Alarme repetitivo no iPhone via Pushover Emergency Priority (não bloqueia a gravação se falhar)
+        pushoverResult = sendPushoverNewBookingAlarm_({
+          clientName: clientName,
+          clientPhone: clientPhone,
+          serviceTitle: serviceTitle,
+          date: bookingDate,
+          time: bookingTime,
+          depositFormatted: amountFormatted,
+          appointmentId: rawId
+        });
+
         // 11.1 Notificação administrativa para a responsável oficial (angelikm19@gmail.com)
         try {
           var recipient = "angelikm19@gmail.com";
@@ -3642,6 +3759,9 @@ function doPost(e) {
         emailSent: emailSent,
         emailSuppressed: isE2EExecution ? true : false,
         emailError: emailError,
+        pushoverSent: Boolean(pushoverResult && pushoverResult.sent),
+        pushoverReceipt: pushoverResult && pushoverResult.receipt ? pushoverResult.receipt : undefined,
+        pushoverError: pushoverResult && pushoverResult.error ? pushoverResult.error : undefined,
         message: isE2EExecution
           ? "Reserva de teste E2E gravada com sucesso no Sheets (e-mails e notificações suprimidos)."
           : "Reserva registrada com sucesso no Sheets.",

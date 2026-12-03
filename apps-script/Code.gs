@@ -1534,32 +1534,28 @@ function buildWhatsAppConfirmationText(data) {
   var deposit = data.depositAmount !== undefined && data.depositAmount !== null && data.depositAmount !== ""
     ? "R$ " + formatWhatsAppBRL(data.depositAmount) : "";
   var paymentLabel = data.paymentMode === "pre_pagamento_100" ? "Pré-pagamento (100%)" : "Sinal (40%)";
+  var rawDateText = String(data.date || "Hoje").trim();
+  var isoDateMatch = rawDateText.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  var formattedDate = isoDateMatch ? (isoDateMatch[3] + "/" + isoDateMatch[2] + "/" + isoDateMatch[1]) : rawDateText;
   var custom = String(data.customTemplate || "").trim();
   if (custom) {
     return custom.replace(/{cliente}/g, String(data.clientName || ""))
       .replace(/{servico}/g, String(data.serviceTitle || "Procedimento"))
-      .replace(/{data}/g, String(data.date || "Hoje"))
+      .replace(/{data}/g, formattedDate)
       .replace(/{horario}/g, String(data.time || "Horário agendado"))
       .replace(/{valor}/g, price)
       .replace(/{endereco}/g, address)
       .replace(/{sinal}/g, deposit);
   }
 
-  var text = "✨ *Confirmação de Agendamento • Espaço Angélica do Carmo* ✨\n\n" +
-    "Olá, *" + String(data.clientName || "") + "*! Seu horário no nosso atelier privativo foi *CONFIRMADO* com sucesso na grade. 💅✨\n\n" +
-    "📋 *Detalhes do seu atendimento:*\n" +
-    "• *Procedimento:* " + String(data.serviceTitle || "Procedimento de Nail Design") + "\n" +
-    "• *Data:* " + String(data.date || "Hoje") + "\n" +
-    "• *Horário:* às " + String(data.time || "Horário agendado");
-  if (price) text += "\n💳 *Valor do Procedimento:* " + price;
-  if (deposit) text += "\n💰 *" + paymentLabel + ":* " + deposit + " (" + (data.depositStatus === "liquidado" ? "Confirmado via Pix" : "Aguardando validação") + ")";
-  text += "\n\n📍 *Endereço:* " + address + "\n\n" +
-    "ℹ️ *Orientações importantes:*\n" +
-    "• Pedimos a gentileza de chegar com 5 a 10 minutos de antecedência.\n" +
-    "• Mudanças de data exigem pelo menos 24 horas de antecedência, mantendo o sinal pago.\n" +
-    "• Em caso de desistência ou não comparecimento, o sinal não é reembolsado.\n\n" +
-    "Qualquer dúvida ou caso queira enviar uma foto de referência de nail art, pode responder a esta mensagem. Mal podemos esperar para cuidar de você! 💕";
-  return text;
+  return "Olá, " + String(data.clientName || "") + "! 💕\n\n" +
+    "Seu agendamento está confirmado!\n\n" +
+    "📅 Data: " + formattedDate + "\n" +
+    "⏰ Horário: " + String(data.time || "Horário agendado") + "\n" +
+    "💅 Procedimento: " + String(data.serviceTitle || "Procedimento") + "\n\n" +
+    "Até breve! ✨\n\n" +
+    "Espaço Angelica do Carmo\n" +
+    "Felicidade é fazer as unhas. 💖";
 }
 
 function getWhatsAppStatusData() {

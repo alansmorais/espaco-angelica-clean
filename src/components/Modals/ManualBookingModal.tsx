@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Appointment, Service, FinishingAddon, BlacklistEntry, PaymentConfig, RecurrenceConfig, ClientProfile, DayScheduleConfig, DateScheduleOverride } from '../../types';
 import { sendAppointmentWhatsAppConfirmation } from '../../services/whatsappService';
-import { calculateDeposit40, calculateFullPrepayment, formatBRL } from '../../services/notificationTemplates';
+import { calculateDeposit40, calculateFullPrepayment, formatBRL, OFFICIAL_ADMIN_CONFIRMATION_WHATSAPP_TEMPLATE } from '../../services/notificationTemplates';
 import { fetchPublicAvailability, submitManualBooking } from '../../services/emailNotificationService';
 import { calculateRecurrenceDates, validateRecurringOccurrences } from '../../services/recurrenceService';
 import { normalizeDateOverrides } from '../../services/scheduleOverrideService';
@@ -392,21 +392,7 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
       // Disparar WhatsApp se habilitado
       if (sendWhatsAppAuto && trimmedPhone) {
         try {
-          const confirmationTemplate = [
-            'Olá, {cliente}! 💕',
-            '',
-            'Seu agendamento está confirmado!',
-            '',
-            '📅 Data: {data}',
-            '⏰ Horário: {horario}',
-            '💅 Procedimento: {servico}',
-            '',
-            'Até breve! ✨',
-            '',
-            'Angélica do Carmo',
-            'Felicidade é fazer as unhas. 💖'
-          ].join('\n');
-          const waRes = await sendAppointmentWhatsAppConfirmation(newApt, confirmationTemplate);
+          const waRes = await sendAppointmentWhatsAppConfirmation(newApt, OFFICIAL_ADMIN_CONFIRMATION_WHATSAPP_TEMPLATE);
           newApt.whatsappStatus = waRes.status === 'sent' ? 'enviado' : waRes.status === 'simulated' ? 'simulado' : 'falha';
           newApt.whatsappSentAt = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
           newApt.whatsappLastMessage = waRes.previewText || waRes.message;

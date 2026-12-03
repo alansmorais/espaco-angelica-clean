@@ -9,6 +9,7 @@ import {
   appendNextScheduleInterval
 } from '../../services/scheduleOverrideService';
 import { checkWhatsAppStatus, testWhatsAppMessage, fetchWhatsAppLogs, WhatsAppStatus } from '../../services/whatsappService';
+import { OFFICIAL_ADMIN_CONFIRMATION_WHATSAPP_TEMPLATE } from '../../services/notificationTemplates';
 import {
   DEFAULT_APPS_SCRIPT_WEBHOOK_URL,
   getNotificationWebhookUrl,
@@ -413,25 +414,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const [waStatus, setWaStatus] = useState<WhatsAppStatus | null>(null);
   const [waConfig, setWaConfig] = useState<WhatsAppConfig>(() => propWhatsappConfig || { autoSendOnConfirm: false });
   const [waTemplate, setWaTemplate] = useState<string>(() => {
-    return waConfig.customTemplate || `✨ *Solicitação de agendamento • Espaço Angélica do Carmo* ✨
-
-Olá, Angélica! 💅✨ Gostaria de solicitar um horário no seu espaço privativo.
-
-📋 *Detalhes do atendimento:*
-• *Procedimento:* {servico}
-• *Data desejada:* {data}
-• *Horário desejado:* {horario}
-• *Valor informado:* {valor}
-• *Sinal de 40%:* {sinal}
-
-📍 *Endereço do atendimento:* {endereco}
-
-Estou ciente de que:
-• Devo chegar com 5 a 10 minutos de antecedência.
-• Para alterar a data, preciso avisar com pelo menos 24 horas de antecedência.
-• Em caso de desistência ou não comparecimento, o sinal pago não é reembolsável.
-
-Por favor, confirme a disponibilidade e as instruções para o pagamento do sinal. Obrigada! 💕`;
+    return waConfig.customTemplate || OFFICIAL_ADMIN_CONFIRMATION_WHATSAPP_TEMPLATE;
   });
   const [waLogs, setWaLogs] = useState<any[]>([]);
   const [testPhone, setTestPhone] = useState<string>('');
@@ -1841,7 +1824,7 @@ Por favor, confirme a disponibilidade e as instruções para o pagamento do sina
               <button
                 type="button"
                 onClick={() => {
-                  setWaTemplate(`✨ *Confirmação de Agendamento • Espaço Angélica do Carmo* ✨\n\nOlá, *{cliente}*! Seu horário no nosso Espaço privativo foi *CONFIRMADO* com sucesso na grade. 💅✨\n\n📋 *Detalhes do seu atendimento:*\n• *Procedimento:* {servico}\n• *Data:* {data}\n• *Horário:* às {horario}\n• *Valor:* {valor}\n• *Sinal:* {sinal}\n\n📍 *Endereço:* {endereco}\n\nℹ️ *Orientações importantes:*\n• Pedimos a gentileza de chegar com 5 a 10 minutos de antecedência.\n• Mudanças de data exigem pelo menos 24 horas de antecedência, mantendo o sinal pago.\n• Em caso de desistência ou não comparecimento, o sinal não é reembolsado.\n\nQualquer dúvida, pode responder a esta mensagem. Mal podemos esperar para cuidar de você! 💕`);
+                  setWaTemplate(OFFICIAL_ADMIN_CONFIRMATION_WHATSAPP_TEMPLATE);
                   notify('Modelo padrão restaurado!');
                 }}
                 className="px-3 py-1 rounded-full bg-[#F7EFEA] hover:bg-[#E8D3C7] text-[#786C63] hover:text-[#49382E] font-semibold cursor-pointer transition-colors"

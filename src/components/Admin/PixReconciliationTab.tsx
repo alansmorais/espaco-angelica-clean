@@ -91,6 +91,9 @@ export const PixReconciliationTab: React.FC<PixReconciliationTabProps> = ({
       const waRes = await sendAppointmentWhatsAppConfirmation(reviewedAppointment);
       waSent = waRes.status === 'sent';
       waMessage = waRes.previewText || waRes.message;
+      if (waRes.status !== 'sent' && waRes.fallbackUrl && typeof window !== 'undefined') {
+        window.open(waRes.fallbackUrl, '_blank');
+      }
 
       if (onUpdateAppointment) {
         await onUpdateAppointment({
@@ -114,6 +117,9 @@ export const PixReconciliationTab: React.FC<PixReconciliationTabProps> = ({
     setIsSendingWa(true);
     try {
       const waRes = await sendAppointmentWhatsAppConfirmation(apt);
+      if (waRes.status !== 'sent' && waRes.fallbackUrl && typeof window !== 'undefined') {
+        window.open(waRes.fallbackUrl, '_blank');
+      }
       if (onUpdateAppointment) {
         await onUpdateAppointment({
           ...apt,

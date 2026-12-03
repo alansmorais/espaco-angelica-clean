@@ -72,6 +72,48 @@ export function buildOfficialPreBookingWhatsAppMessage(data: PreBookingTemplateD
 }
 
 /**
+ * Modelo padrão oficial de confirmação enviada pelo painel administrativo para a cliente.
+ */
+export const OFFICIAL_ADMIN_CONFIRMATION_WHATSAPP_TEMPLATE = [
+  'Olá, {cliente}! 💕',
+  '',
+  'Seu agendamento está confirmado!',
+  '',
+  '📅 Data: {data}',
+  '⏰ Horário: {horario}',
+  '💅 Procedimento: {servico}',
+  '',
+  'Até breve! ✨',
+  '',
+  'Espaço Angelica do Carmo',
+  'Felicidade é fazer as unhas. 💖'
+].join('\n');
+
+export function buildAdminConfirmationWhatsAppMessage(
+  data: {
+    clientName?: string;
+    serviceTitle?: string;
+    date?: string;
+    time?: string;
+    servicePrice?: string;
+    depositAmount?: number;
+    studioAddress?: string;
+  },
+  customTemplate?: string
+): string {
+  const template = (customTemplate && customTemplate.trim()) || OFFICIAL_ADMIN_CONFIRMATION_WHATSAPP_TEMPLATE;
+  const formattedDate = formatDateForWhatsAppMessage(data.date || '');
+  return template
+    .replace(/{cliente}/g, String(data.clientName || '').trim())
+    .replace(/{servico}/g, String(data.serviceTitle || 'Procedimento').trim())
+    .replace(/{data}/g, formattedDate)
+    .replace(/{horario}/g, String(data.time || '').trim())
+    .replace(/{valor}/g, String(data.servicePrice || '').trim())
+    .replace(/{sinal}/g, data.depositAmount ? `R$ ${formatBRL(data.depositAmount)}` : '')
+    .replace(/{endereco}/g, String(data.studioAddress || '').trim());
+}
+
+/**
  * Retorna o link oficial do WhatsApp da Angélica com a mensagem pré-preenchida.
  */
 export function buildOfficialWhatsAppUrl(data: PreBookingTemplateData, phone: string = '5512974062241'): string {

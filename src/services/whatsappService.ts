@@ -1,6 +1,9 @@
 import { Appointment } from '../types';
 import { getNotificationWebhookUrl } from './emailNotificationService';
-import { formatBRL } from './notificationTemplates';
+import {
+  OFFICIAL_ADMIN_CONFIRMATION_WHATSAPP_TEMPLATE,
+  buildAdminConfirmationWhatsAppMessage
+} from './notificationTemplates';
 
 export interface SendConfirmationResult {
   success: boolean;
@@ -106,29 +109,19 @@ export async function sendAppointmentWhatsAppConfirmation(
 ): Promise<SendConfirmationResult> {
   const phoneDigits = (apt.clientPhone || '').replace(/\D/g, '');
   const cleanPhone = phoneDigits.startsWith('55') ? phoneDigits : (phoneDigits ? `55${phoneDigits}` : '');
-  const template = customTemplate || [
-    'Olá, {cliente}! 💕',
-    '',
-    'Seu agendamento está confirmado!',
-    '',
-    '📅 Data: {data}',
-    '⏰ Horário: {horario}',
-    '💅 Procedimento: {servico}',
-    '',
-    'Até breve! ✨',
-    '',
-    'Angélica do Carmo',
-    'Felicidade é fazer as unhas. 💖'
-  ].join('\n');
-
-  const filledText = template
-    .replace(/{cliente}/g, apt.clientName || '')
-    .replace(/{servico}/g, apt.serviceTitle || 'Procedimento')
-    .replace(/{data}/g, apt.date || '')
-    .replace(/{horario}/g, apt.time || '')
-    .replace(/{valor}/g, apt.servicePrice || '')
-    .replace(/{sinal}/g, apt.depositAmount ? `R$ ${formatBRL(apt.depositAmount)}` : '')
-    .replace(/{endereco}/g, studioAddress || '');
+  const template = customTemplate || OFFICIAL_ADMIN_CONFIRMATION_WHATSAPP_TEMPLATE;
+  const filledText = buildAdminConfirmationWhatsAppMessage(
+    {
+      clientName: apt.clientName,
+      serviceTitle: apt.serviceTitle,
+      date: apt.date,
+      time: apt.time,
+      servicePrice: apt.servicePrice,
+      depositAmount: apt.depositAmount,
+      studioAddress
+    },
+    template
+  );
 
   const localFallbackUrl = cleanPhone ? `https://wa.me/${cleanPhone}?text=${encodeURIComponent(filledText)}` : undefined;
 

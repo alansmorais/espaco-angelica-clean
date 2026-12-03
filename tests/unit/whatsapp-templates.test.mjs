@@ -3,6 +3,8 @@ import assert from 'node:assert';
 import {
   buildOfficialPreBookingWhatsAppMessage,
   buildOfficialWhatsAppUrl,
+  OFFICIAL_ADMIN_CONFIRMATION_WHATSAPP_TEMPLATE,
+  buildAdminConfirmationWhatsAppMessage,
   formatBRL
 } from '../../src/services/notificationTemplates.ts';
 
@@ -60,34 +62,32 @@ test('buildOfficialWhatsAppUrl creates properly encoded wa.me URL', () => {
   assert.ok(!url.includes('%5Cn'), 'URL should not contain literal \\n encoded as %5Cn');
 });
 
-test('manual booking confirmation template uses real line breaks and interpolates fields', () => {
-  const rawTemplate = [
-    'Olá, {cliente}! 💕',
+test('admin confirmation WhatsApp template matches exact approved message with real line breaks', () => {
+  // Verify real newlines and no literal \n
+  assert.strictEqual(OFFICIAL_ADMIN_CONFIRMATION_WHATSAPP_TEMPLATE.includes('\\n'), false, 'Must not contain escaped \\n');
+  assert.strictEqual(OFFICIAL_ADMIN_CONFIRMATION_WHATSAPP_TEMPLATE.split('\n').length, 12, 'Must have 12 lines');
+
+  const filled = buildAdminConfirmationWhatsAppMessage({
+    clientName: 'Ana Santos',
+    serviceTitle: 'Blindagem em Gel',
+    date: '2026-11-22',
+    time: '10:30'
+  });
+
+  const expected = [
+    'Olá, Ana Santos! 💕',
     '',
     'Seu agendamento está confirmado!',
     '',
-    '📅 Data: {data}',
-    '⏰ Horário: {horario}',
-    '💅 Procedimento: {servico}',
+    '📅 Data: 22/11/2026',
+    '⏰ Horário: 10:30',
+    '💅 Procedimento: Blindagem em Gel',
     '',
     'Até breve! ✨',
     '',
-    'Angélica do Carmo',
+    'Espaço Angelica do Carmo',
     'Felicidade é fazer as unhas. 💖'
   ].join('\n');
 
-  // Verify real newlines
-  assert.strictEqual(rawTemplate.includes('\\n'), false, 'Must not contain escaped \\n');
-  assert.strictEqual(rawTemplate.split('\n').length, 12, 'Must have 12 lines');
-
-  const filled = rawTemplate
-    .replace(/{cliente}/g, 'Ana Santos')
-    .replace(/{servico}/g, 'Blindagem em Gel')
-    .replace(/{data}/g, '22/11/2026')
-    .replace(/{horario}/g, '10:30');
-
-  assert.ok(filled.includes('Olá, Ana Santos! 💕'));
-  assert.ok(filled.includes('💅 Procedimento: Blindagem em Gel'));
-  assert.ok(filled.includes('📅 Data: 22/11/2026'));
-  assert.ok(filled.includes('⏰ Horário: 10:30'));
+  assert.strictEqual(filled, expected);
 });

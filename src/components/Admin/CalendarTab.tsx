@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Appointment, TimeSlotConfig, Service, FinishingAddon } from '../../types';
 import { sendAppointmentWhatsAppConfirmation } from '../../services/whatsappService';
-import { formatBRL, areDatesEqual } from '../../services/notificationTemplates';
+import { formatBRL, areDatesEqual, buildAdminConfirmationWhatsAppMessage } from '../../services/notificationTemplates';
 import {
   isAllDayCalendarBlock,
   isPartialCalendarBlock,
@@ -134,10 +134,18 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
       alert('Número de telefone não informado para esta cliente.');
       return;
     }
+    const cleanPhone = phoneDigits.startsWith('55') ? phoneDigits : `55${phoneDigits}`;
     const msg = encodeURIComponent(
-      `Olá, ${apt.clientName}! Passando para lembrar do seu atendimento no Espaço Angelica do Carmo agendado para ${apt.date} às ${apt.time} (${apt.serviceTitle}). Nos vemos em breve no Pontal da Cruz, São Sebastião!`
+      buildAdminConfirmationWhatsAppMessage({
+        clientName: apt.clientName,
+        serviceTitle: apt.serviceTitle,
+        date: apt.date,
+        time: apt.time,
+        servicePrice: apt.servicePrice,
+        depositAmount: apt.depositAmount
+      })
     );
-    window.open(`https://wa.me/${phoneDigits}?text=${msg}`, '_blank');
+    window.open(`https://wa.me/${cleanPhone}?text=${msg}`, '_blank');
   };
 
   const [visibleMonth, setVisibleMonth] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1));

@@ -6,7 +6,7 @@ import {
   formatBRL
 } from '../../src/services/notificationTemplates.ts';
 
-test('buildOfficialPreBookingWhatsAppMessage generates approved template with clean price', () => {
+test('buildOfficialPreBookingWhatsAppMessage generates approved client booking template', () => {
   const msg = buildOfficialPreBookingWhatsAppMessage({
     clientName: 'Maria Silva',
     serviceTitle: 'Alongamento em Fibra Slim',
@@ -16,17 +16,32 @@ test('buildOfficialPreBookingWhatsAppMessage generates approved template with cl
     depositAmount: 64
   });
 
-  assert.ok(msg.includes('Olá, Angelica! Sou Maria Silva'));
-  assert.ok(msg.includes('Procedimento: Alongamento em Fibra Slim'));
-  assert.ok(msg.includes('Data: 2026-11-20'));
-  assert.ok(msg.includes('Horário: 14:00'));
-  // Ensure no duplicate 'R$ R$' in price
-  assert.ok(msg.includes('Valor: R$ 160,00'), 'Should contain Valor: R$ 160,00');
-  assert.ok(!msg.includes('R$ R$'), 'Must not contain duplicated R$ R$');
-  // Check Pix key
-  assert.ok(msg.includes('(12) 97406-2241'));
-  // Ensure real line breaks \n
-  assert.ok(msg.split('\n').length >= 8, 'Must have multiple real line breaks');
+  const expected = [
+    'Olá! 😊 Tudo bem?',
+    '',
+    'Meu nome é Maria Silva e acabei de realizar um agendamento pelo site do Espaço Angélica do Carmo Unhas',
+    '',
+    '💅 Procedimento: Alongamento em Fibra Slim',
+    '📅 Data: 20/11/2026',
+    '🕒 Horário: 14:00',
+    '',
+    'Observação: ',
+    '',
+    'Aguardo a confirmação do espaço. Desde já, agradeço pela atenção! ❤️'
+  ].join('\n');
+
+  assert.strictEqual(msg, expected);
+
+  const msgWithNotes = buildOfficialPreBookingWhatsAppMessage({
+    clientName: 'Maria Silva',
+    serviceTitle: 'Alongamento em Fibra Slim',
+    date: '20/11/2026',
+    time: '14:00',
+    depositAmount: 64,
+    notes: 'Prefiro formato amendoado'
+  });
+  assert.ok(msgWithNotes.includes('Observação: Prefiro formato amendoado'));
+  assert.ok(msgWithNotes.includes('📅 Data: 20/11/2026'));
 });
 
 test('buildOfficialWhatsAppUrl creates properly encoded wa.me URL', () => {

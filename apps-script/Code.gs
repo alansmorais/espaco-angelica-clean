@@ -3572,11 +3572,16 @@ function doPost(e) {
             var clientSubject = "Recebemos seu pré-agendamento no Espaço Angélica do Carmo — ID: " + rawId;
 
             // Link estruturado do WhatsApp com parâmetros válidos e codificados
-            var waMessage = "Olá Angélica! Segue o comprovante do meu pré-agendamento no Espaço Angélica:\n" +
-              "• Procedimento: " + serviceTitle + "\n" +
-              "• Data: " + bookingDate + " às " + bookingTime + "\n" +
-              "• Cliente: " + clientName + "\n" +
-              "• ID da Reserva: " + rawId;
+            var waDateMatch = String(bookingDate || "").trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+            var waFormattedDate = waDateMatch ? (waDateMatch[3] + "/" + waDateMatch[2] + "/" + waDateMatch[1]) : String(bookingDate || "").trim();
+            var waObservation = String(data.customRequest || "").trim();
+            var waMessage = "Olá! 😊 Tudo bem?\n\n" +
+              "Meu nome é " + clientName + " e acabei de realizar um agendamento pelo site do Espaço Angélica do Carmo Unhas\n\n" +
+              "💅 Procedimento: " + serviceTitle + "\n" +
+              "📅 Data: " + waFormattedDate + "\n" +
+              "🕒 Horário: " + bookingTime + "\n\n" +
+              "Observação: " + waObservation + "\n\n" +
+              "Aguardo a confirmação do espaço. Desde já, agradeço pela atenção! ❤️";
             var waLink = configuredWhatsAppLink ? configuredWhatsAppLink + "?text=" + encodeURIComponent(waMessage) : "";
 
             var clientBody = "Olá " + clientName + ",\n\n" +

@@ -37,23 +37,38 @@ export interface PreBookingTemplateData {
   pixKey?: string;
   pixBeneficiary?: string;
   depositPercent?: number;
+  notes?: string;
+}
+
+function formatDateForWhatsAppMessage(rawDate: string): string {
+  const clean = String(rawDate || '').trim();
+  const isoMatch = clean.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (isoMatch) {
+    return `${isoMatch[3]}/${isoMatch[2]}/${isoMatch[1]}`;
+  }
+  return clean;
 }
 
 /**
  * Constrói a mensagem oficial aprovada pela Angélica com os dados reais da reserva.
  */
 export function buildOfficialPreBookingWhatsAppMessage(data: PreBookingTemplateData): string {
-  return `Olá, Angelica! Sou ${data.clientName} e gostaria de confirmar meu pré-agendamento no Espaço Angelica
-Nome completo: ${data.clientName}
-Procedimento: ${data.serviceTitle}
-Data: ${data.date}
-Horário: ${data.time}
-Valor: R$ ${String(data.servicePrice || formatBRL(data.depositAmount)).replace(/^R\$\s*/i, '')}
-💰 PAGAMENTO DO SINAL VIA PIX
-🔑 Chave Pix (WhatsApp):
-*(12) 97406-2241*
-Após o pagamento, envio o comprovante por aqui para confirmação do meu agendamento.
-Aguardo a confirmação! 💖`;
+  const formattedDate = formatDateForWhatsAppMessage(data.date);
+  const observation = String(data.notes || '').trim();
+
+  return [
+    'Olá! 😊 Tudo bem?',
+    '',
+    `Meu nome é ${data.clientName} e acabei de realizar um agendamento pelo site do Espaço Angélica do Carmo Unhas`,
+    '',
+    `💅 Procedimento: ${data.serviceTitle}`,
+    `📅 Data: ${formattedDate}`,
+    `🕒 Horário: ${data.time}`,
+    '',
+    `Observação: ${observation}`,
+    '',
+    'Aguardo a confirmação do espaço. Desde já, agradeço pela atenção! ❤️'
+  ].join('\n');
 }
 
 /**

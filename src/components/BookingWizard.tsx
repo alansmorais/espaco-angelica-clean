@@ -1708,7 +1708,11 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                     paymentMode: confirmedAppointment?.paymentMode || effectivePaymentMode,
                     pixKey: paymentConfig.pixKey,
                     pixBeneficiary: paymentConfig.pixBeneficiary,
-                    depositPercent: paymentConfig.depositAmount
+                    depositPercent: paymentConfig.depositAmount,
+                    notes: [confirmedAppointment?.notes || clientNotes, confirmedAppointment?.customRequest || customRequest]
+                      .map(value => String(value || '').trim())
+                      .filter(Boolean)
+                      .join(' • ') || undefined
                   })}
                   target="_blank"
                   rel="noopener noreferrer"

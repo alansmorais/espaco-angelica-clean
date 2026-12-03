@@ -81,19 +81,106 @@ function uploadImageToDrive(base64Data, fileName, mimeType) {
   }
 }
 
+var ADMIN_PERSISTENT_SESSIONS_KEY = "ADMIN_PERSISTENT_SESSIONS";
+var ADMIN_PERSISTENT_SESSION_TTL_MS = 90 * 24 * 60 * 60 * 1000; // 90 dias com renovação automática no uso
+var ADMIN_PERSISTENT_SESSION_SLIDE_THRESHOLD_MS = 60 * 24 * 60 * 60 * 1000;
+var ADMIN_PERSISTENT_SESSION_MAX_ENTRIES = 20;
+
+function hashAdminSessionValue_(value) {
+  var text = String(value || "");
+  if (typeof Utilities !== "undefined" && typeof Utilities.computeDigest === "function" && Utilities.DigestAlgorithm) {
+    var digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, text);
+    var hex = "";
+    for (var i = 0; i < digest.length; i++) {
+      var byteVal = digest[i] < 0 ? digest[i] + 256 : digest[i];
+      hex += ("0" + byteVal.toString(16)).slice(-2);
+    }
+    return hex;
+  }
+  return text;
+}
+
+function getAdminPasswordFingerprint_(props) {
+  var configuredPassword = String(props.getProperty("ADMIN_PASSWORD") || "");
+  if (!configuredPassword) return "";
+  return hashAdminSessionValue_("pw:" + configuredPassword).slice(0, 16);
+}
+
+function loadPersistentAdminSessions_(props) {
+  try {
+    var raw = String(props.getProperty(ADMIN_PERSISTENT_SESSIONS_KEY) || "").trim();
+    if (!raw) return {};
+    var parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch (err) {
+    return {};
+  }
+}
+
+function savePersistentAdminSessions_(props, sessionsMap) {
+  var now = Date.now();
+  var validEntries = [];
+  Object.keys(sessionsMap || {}).forEach(function(key) {
+    var entry = sessionsMap[key];
+    if (!entry || typeof entry !== "object") return;
+    if (Number(entry.expiresAt || 0) <= now) return;
+    validEntries.push({ key: key, entry: entry });
+  });
+  validEntries.sort(function(a, b) {
+    return Number(b.entry.lastUsedAt || b.entry.createdAt || 0) - Number(a.entry.lastUsedAt || a.entry.createdAt || 0);
+  });
+  var trimmed = {};
+  var limit = Math.min(validEntries.length, ADMIN_PERSISTENT_SESSION_MAX_ENTRIES);
+  for (var i = 0; i < limit; i++) {
+    trimmed[validEntries[i].key] = validEntries[i].entry;
+  }
+  if (typeof props.setProperty === "function") {
+    props.setProperty(ADMIN_PERSISTENT_SESSIONS_KEY, JSON.stringify(trimmed));
+  }
+}
+
 function validateAuthorization(tokenProvided) {
   var provided = String(tokenProvided || "").trim();
   if (!provided) return { valid: false, error: "Acesso não autorizado: token de autorização inválido ou ausente." };
 
-  var expectedToken = String(PropertiesService.getScriptProperties().getProperty("APPS_SCRIPT_TOKEN") || "").trim();
+  var props = PropertiesService.getScriptProperties();
+  var expectedToken = String(props.getProperty("APPS_SCRIPT_TOKEN") || "").trim();
   if (expectedToken && provided === expectedToken) return { valid: true };
 
+  var currentPwFp = getAdminPasswordFingerprint_(props);
+
   try {
-    if (CacheService.getScriptCache().get("ADMIN_SESSION_" + provided) === "1") {
+    var cached = CacheService.getScriptCache().get("ADMIN_SESSION_" + provided);
+    if (cached === "1" || (currentPwFp && cached === currentPwFp)) {
       return { valid: true, session: true };
     }
   } catch (cacheError) {
-    console.error("Unable to validate admin session: " + cacheError);
+    console.error("Unable to validate admin session cache: " + cacheError);
+  }
+
+  try {
+    var tokenHash = hashAdminSessionValue_(provided);
+    var sessions = loadPersistentAdminSessions_(props);
+    var entry = sessions[tokenHash];
+    var now = Date.now();
+    if (entry && Number(entry.expiresAt || 0) > now && (!currentPwFp || !entry.pwFp || entry.pwFp === currentPwFp)) {
+      try {
+        CacheService.getScriptCache().put("ADMIN_SESSION_" + provided, currentPwFp || "1", 21600);
+      } catch (reCacheErr) {}
+
+      // Sliding expiration: refresh persistent TTL when under 60 days remaining so active admins stay signed in.
+      if (Number(entry.expiresAt) - now < ADMIN_PERSISTENT_SESSION_SLIDE_THRESHOLD_MS) {
+        try {
+          entry.lastUsedAt = now;
+          entry.expiresAt = now + ADMIN_PERSISTENT_SESSION_TTL_MS;
+          sessions[tokenHash] = entry;
+          savePersistentAdminSessions_(props, sessions);
+        } catch (slideErr) {}
+      }
+      return { valid: true, session: true, persistent: true };
+    }
+  } catch (persistentError) {
+    console.error("Unable to validate persistent admin session: " + persistentError);
   }
 
   return {
@@ -105,7 +192,8 @@ function validateAuthorization(tokenProvided) {
 }
 
 function createAdminSession(password) {
-  var configuredPassword = String(PropertiesService.getScriptProperties().getProperty("ADMIN_PASSWORD") || "");
+  var props = PropertiesService.getScriptProperties();
+  var configuredPassword = String(props.getProperty("ADMIN_PASSWORD") || "");
   if (!configuredPassword) {
     return { status: "error", success: false, message: "Configure ADMIN_PASSWORD nas Propriedades do Script do Google Apps Script antes de entrar no painel." };
   }
@@ -113,13 +201,65 @@ function createAdminSession(password) {
     return { status: "error", success: false, message: "Senha administrativa incorreta." };
   }
   var token = Utilities.getUuid().replace(/-/g, "") + Utilities.getUuid().replace(/-/g, "");
-  CacheService.getScriptCache().put("ADMIN_SESSION_" + token, "1", 21600);
-  return { status: "success", success: true, token: token, expiresInSeconds: 21600 };
+  var pwFp = getAdminPasswordFingerprint_(props);
+  var now = Date.now();
+
+  try {
+    CacheService.getScriptCache().put("ADMIN_SESSION_" + token, pwFp || "1", 21600);
+  } catch (cachePutErr) {}
+
+  try {
+    var lock = LockService.getScriptLock();
+    lock.waitLock(5000);
+    try {
+      var sessions = loadPersistentAdminSessions_(props);
+      sessions[hashAdminSessionValue_(token)] = {
+        pwFp: pwFp,
+        createdAt: now,
+        lastUsedAt: now,
+        expiresAt: now + ADMIN_PERSISTENT_SESSION_TTL_MS
+      };
+      savePersistentAdminSessions_(props, sessions);
+    } finally {
+      lock.releaseLock();
+    }
+  } catch (persistErr) {
+    console.error("Unable to persist admin session: " + persistErr);
+  }
+
+  return {
+    status: "success",
+    success: true,
+    token: token,
+    persistent: true,
+    expiresInSeconds: Math.floor(ADMIN_PERSISTENT_SESSION_TTL_MS / 1000)
+  };
 }
 
 function revokeAdminSession(token) {
   var provided = String(token || "").trim();
-  if (provided) CacheService.getScriptCache().remove("ADMIN_SESSION_" + provided);
+  if (provided) {
+    try {
+      CacheService.getScriptCache().remove("ADMIN_SESSION_" + provided);
+    } catch (cacheErr) {}
+    try {
+      var props = PropertiesService.getScriptProperties();
+      var lock = LockService.getScriptLock();
+      lock.waitLock(5000);
+      try {
+        var sessions = loadPersistentAdminSessions_(props);
+        var tokenHash = hashAdminSessionValue_(provided);
+        if (sessions[tokenHash]) {
+          delete sessions[tokenHash];
+          savePersistentAdminSessions_(props, sessions);
+        }
+      } finally {
+        lock.releaseLock();
+      }
+    } catch (revokeErr) {
+      console.error("Unable to revoke persistent admin session: " + revokeErr);
+    }
+  }
   return { status: "success", success: true };
 }
 

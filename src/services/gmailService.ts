@@ -1,4 +1,5 @@
 import { getNotificationWebhookUrl } from './emailNotificationService';
+import { getStoredAdminSessionToken } from './adminSessionStorage';
 
 export const AUTHORIZED_SENDER_EMAIL = 'kontakt@alansmsolutions.com';
 export const TARGET_NOTIFICATION_EMAIL = 'angelikm19@gmail.com';
@@ -11,11 +12,7 @@ export interface GmailSendResult {
 }
 
 function getAdminSessionToken(): string {
-  try {
-    return typeof window !== 'undefined' ? window.sessionStorage.getItem('angelica_admin_session') || '' : '';
-  } catch {
-    return '';
-  }
+  return getStoredAdminSessionToken();
 }
 
 async function callAppsScriptEmail(action: string, payload: Record<string, unknown> = {}): Promise<any> {

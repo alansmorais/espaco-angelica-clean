@@ -37,6 +37,11 @@ import {
   showBrowserBookingNotification
 } from './services/soundNotificationService';
 import {
+  getStoredAdminSessionToken,
+  saveStoredAdminSessionToken,
+  clearStoredAdminSessionToken
+} from './services/adminSessionStorage';
+import {
   NewBookingAlertItem,
   detectNewIncomingBookings,
   broadcastNewBookingToAdminTabs,
@@ -118,21 +123,17 @@ const READ_ONLY_PREVIEW = false; // Admin actions are enabled; every write must 
 export default function App() {
   // The isolated preview must never write to the official spreadsheet or expose admin controls.
   // Enable mutations only after Apps Script and payment flows are validated and approved.
-  // Mode: 'public' (Client) vs 'admin' (Executive Espaço)
-  const [appMode, setAppMode] = useState<'public' | 'admin'>('public');
-
-  // Admin Login Modal & Session State (volatile, never stored permanently or in bundle)
+  // Admin Login Modal & Persistent Session State (server-issued revocable token saved in localStorage)
+  const [adminSessionToken, setAdminSessionToken] = useState<string>(() => getStoredAdminSessionToken());
+  // Start directly in admin mode when a saved admin session token exists; server validation runs immediately
+  // and falls back to 'public' if the session was revoked or expired (HTTP 401).
+  const [appMode, setAppMode] = useState<'public' | 'admin'>(() =>
+    !READ_ONLY_PREVIEW && Boolean(getStoredAdminSessionToken()) ? 'admin' : 'public'
+  );
   const [adminLoginModalOpen, setAdminLoginModalOpen] = useState(false);
   const [adminPasswordInput, setAdminPasswordInput] = useState('');
   const [adminLoginError, setAdminLoginError] = useState<string | null>(null);
   const [isVerifyingAdminLogin, setIsVerifyingAdminLogin] = useState(false);
-  const [adminSessionToken, setAdminSessionToken] = useState<string>(() => {
-    try {
-      return sessionStorage.getItem('angelica_admin_session') || '';
-    } catch {
-      return '';
-    }
-  });
 
   const [isLoadingRemoteAppointments, setIsLoadingRemoteAppointments] = useState(false);
   const [remoteAppointmentsError, setRemoteAppointmentsError] = useState<string | null>(null);
@@ -156,9 +157,7 @@ export default function App() {
       const result = await fetchRemoteAppointmentsDetailed(session.token);
       if (result.success) {
         setAdminSessionToken(session.token);
-        try {
-          sessionStorage.setItem('angelica_admin_session', session.token);
-        } catch {}
+        saveStoredAdminSessionToken(session.token);
         setAppointments(mergeAndExpandAppointments(result.appointments));
         detectNewIncomingBookings(result.appointments, seenNotificationIdsRef.current, false);
         bookingAlertBaselineReadyRef.current = true;
@@ -182,7 +181,7 @@ export default function App() {
   };
 
   const refreshRemoteAppointments = async (syncCalendar = true) => {
-    const token = adminSessionToken || (typeof window !== 'undefined' ? sessionStorage.getItem('angelica_admin_session') || '' : '');
+    const token = getStoredAdminSessionToken(adminSessionToken);
     if (!token) return;
     setIsLoadingRemoteAppointments(true);
     setRemoteAppointmentsError(null);
@@ -206,17 +205,31 @@ export default function App() {
     }
   };
 
+  const handleViewAsClient = () => {
+    stopLoudBookingBellAlarm();
+    setNewBookingAlerts([]);
+    setAudioBlockedDuringAlert(false);
+    setAppMode('public');
+  };
+
+  const handleOpenAdminAccess = () => {
+    setAdminLoginError(null);
+    if (!READ_ONLY_PREVIEW && getStoredAdminSessionToken(adminSessionToken)) {
+      setAppMode('admin');
+      return;
+    }
+    setAdminLoginModalOpen(true);
+  };
+
   const handleAdminLogout = () => {
     stopLoudBookingBellAlarm();
     setNewBookingAlerts([]);
     setAudioBlockedDuringAlert(false);
     bookingAlertBaselineReadyRef.current = false;
     seenNotificationIdsRef.current.clear();
-    const token = adminSessionToken;
+    const token = getStoredAdminSessionToken(adminSessionToken);
     if (token) void revokeAdminSession(token);
-    try {
-      sessionStorage.removeItem('angelica_admin_session');
-    } catch {}
+    clearStoredAdminSessionToken();
     setAdminSessionToken('');
     setAppMode('public');
   };
@@ -483,10 +496,13 @@ export default function App() {
         bookingAlertBaselineReadyRef.current = true;
         setRemoteAppointmentsError(null);
         setAppMode('admin');
-      } else {
-        try { sessionStorage.removeItem('angelica_admin_session'); } catch {}
+      } else if (result.statusCode === 401) {
+        clearStoredAdminSessionToken();
         setAdminSessionToken('');
         setAppMode('public');
+      } else {
+        // Keep the saved session on transient network/502 errors so the next sync reconnects seamlessly.
+        setRemoteAppointmentsError(result.error || 'Não foi possível validar a sessão administrativa no momento.');
       }
     }).catch(() => {
       if (!active) return;
@@ -505,7 +521,7 @@ export default function App() {
     let isMounted = true;
 
     const syncRemote = async () => {
-      const token = adminSessionToken || (typeof window !== 'undefined' ? sessionStorage.getItem('angelica_admin_session') || '' : '');
+      const token = getStoredAdminSessionToken(adminSessionToken);
       if (!token) return;
 
       try {
@@ -523,9 +539,7 @@ export default function App() {
           setAudioBlockedDuringAlert(false);
           bookingAlertBaselineReadyRef.current = false;
           seenNotificationIdsRef.current.clear();
-          try {
-            sessionStorage.removeItem('angelica_admin_session');
-          } catch {}
+          clearStoredAdminSessionToken();
           setAdminSessionToken('');
           setAppMode('public');
           setAdminLoginError('Sessão administrativa expirada ou não autorizada pelo servidor. Faça login novamente.');
@@ -961,7 +975,7 @@ export default function App() {
 
   const handleDeleteAppointment = async (appointment: Appointment) => {
     if (READ_ONLY_PREVIEW) throw new Error('Exclusão de agendamentos desativada na pré-visualização.');
-    const token = adminSessionToken || (typeof window !== 'undefined' ? sessionStorage.getItem('angelica_admin_session') || '' : '');
+    const token = getStoredAdminSessionToken(adminSessionToken);
     const isGoogleCalendarBlock = appointment.id.startsWith('gcal-busy-');
     const result = isGoogleCalendarBlock
       ? await deleteRemoteGoogleCalendarBlock(appointment.id, token)
@@ -986,7 +1000,7 @@ export default function App() {
 
   const handleDeleteClient = async (client: ClientProfile) => {
     if (READ_ONLY_PREVIEW) { window.alert('Exclusão de clientes desativada na pré-visualização.'); return; }
-    const token = adminSessionToken || (typeof window !== 'undefined' ? sessionStorage.getItem('angelica_admin_session') || '' : '');
+    const token = getStoredAdminSessionToken(adminSessionToken);
     const result = await deleteRemoteClient(client.id, token);
     if (!result.success && result.error) {
       console.warn('[Exclusão de cliente] Aviso:', result.error);
@@ -1178,7 +1192,7 @@ export default function App() {
             studioWhatsApp={String(whatsappConfig?.phone || '')}
             studioCityLabel={studioAddress.city ? [studioAddress.city, studioAddress.state].filter(Boolean).join(' • ') : ''}
             onOpenBooking={handleOpenBookingFromCta}
-            onOpenAdmin={() => { setAdminLoginError(null); setAdminLoginModalOpen(true); }}
+            onOpenAdmin={handleOpenAdminAccess}
             onOpenAbout={() => setAboutModalOpen(true)}
             onOpenFAQ={() => setFaqModalOpen(true)}
             onOpenServices={() => {
@@ -1268,7 +1282,7 @@ export default function App() {
             instagramUrl={String((whatsappConfig as WhatsAppConfig & { instagramUrl?: string }).instagramUrl || '')}
             onOpenAbout={() => setAboutModalOpen(true)}
             onOpenFAQ={() => setFaqModalOpen(true)}
-            onOpenAdmin={() => { setAdminLoginError(null); setAdminLoginModalOpen(true); }}
+            onOpenAdmin={handleOpenAdminAccess}
           />
 
           {/* ONLY ONE Floating Action Button on Public Website: Centered "Agendar" */}
@@ -1363,7 +1377,8 @@ export default function App() {
           <AdminSidebar
             activeTab={adminTab}
             onSelectTab={setAdminTab}
-            onSwitchToPublic={handleAdminLogout}
+            onSwitchToPublic={handleViewAsClient}
+            onLogout={handleAdminLogout}
             isOpenMobile={mobileSidebarOpen}
             onCloseMobile={() => setMobileSidebarOpen(false)}
             pendingPixCount={pendingPixCount}
@@ -1375,7 +1390,7 @@ export default function App() {
             <AdminHeader
               onOpenManualBooking={() => setManualBookingModalOpen(true)}
               onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
-              onSwitchToPublic={handleAdminLogout}
+              onSwitchToPublic={handleViewAsClient}
               searchQuery={adminSearch}
               onSearchChange={setAdminSearch}
               bellEnabled={bellEnabled}

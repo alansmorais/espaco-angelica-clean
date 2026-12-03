@@ -9,6 +9,11 @@ import {
   normalizeCanonicalAppointmentDate,
   normalizeCanonicalAppointmentTime
 } from './notificationTemplates';
+import {
+  getStoredAdminSessionToken,
+  saveStoredAdminSessionToken,
+  clearStoredAdminSessionToken
+} from './adminSessionStorage';
 
 export { AUTHORIZED_SENDER_EMAIL, TARGET_NOTIFICATION_EMAIL };
 
@@ -76,11 +81,7 @@ const NOTIFICATION_WEBHOOK_STORAGE_KEY = 'angelica_notification_webhook';
 const NOTIFICATION_WEBHOOK_TOKEN_KEY = 'angelica_notification_webhook_token';
 
 function getAdminSessionToken(explicitToken?: string): string {
-  if (explicitToken && explicitToken.trim()) return explicitToken.trim();
-  if (typeof window !== 'undefined') {
-    try { return window.sessionStorage.getItem('angelica_admin_session') || ''; } catch {}
-  }
-  return '';
+  return getStoredAdminSessionToken(explicitToken);
 }
 
 /**
@@ -227,12 +228,9 @@ export function getNotificationWebhookToken(): string {
 
 /** Legacy API kept for callers; only a short-lived session token is held in sessionStorage. */
 export function setNotificationWebhookToken(token: string): void {
-  if (typeof window === 'undefined') return;
-  try {
-    const clean = token.trim();
-    if (clean) window.sessionStorage.setItem('angelica_admin_session', clean);
-    else window.sessionStorage.removeItem('angelica_admin_session');
-  } catch {}
+  const clean = token.trim();
+  if (clean) saveStoredAdminSessionToken(clean);
+  else clearStoredAdminSessionToken();
 }
 
 /**
@@ -363,10 +361,7 @@ export async function testNotificationWebhook(
     isTest: true
   };
 
-  const sessionToken = typeof window !== 'undefined'
-    ? window.sessionStorage?.getItem('angelica_admin_session') || ''
-    : '';
-  const effectiveToken = (token || getNotificationWebhookToken() || sessionToken).trim();
+  const effectiveToken = (token || getNotificationWebhookToken() || getStoredAdminSessionToken()).trim();
   const res = await sendWebhookNotification(url, testPayload, effectiveToken);
   return {
     success: res.success,
@@ -635,7 +630,7 @@ export async function deleteRemoteAppointment(
 ): Promise<DeleteAppointmentResult> {
   try {
     const endpoint = getNotificationWebhookUrl();
-    const token = (authToken || (typeof window !== 'undefined' ? sessionStorage.getItem('angelica_admin_session') || '' : '')).trim();
+    const token = getAdminSessionToken(authToken);
     if (!endpoint || !token) return { success: false, error: 'URL do Apps Script ou sessão administrativa ausente.' };
 
     // Se o identificador for de bloqueio da agenda, tenta também remoção no ScheduleConfig
@@ -672,7 +667,7 @@ export async function deleteRemoteGoogleCalendarBlock(
 ): Promise<DeleteAppointmentResult> {
   try {
     const endpoint = getNotificationWebhookUrl();
-    const token = (authToken || (typeof window !== 'undefined' ? sessionStorage.getItem('angelica_admin_session') || '' : '')).trim();
+    const token = getAdminSessionToken(authToken);
     if (!endpoint || !token) return { success: false, error: 'URL do Apps Script ou sessão administrativa ausente.' };
     if (!/^gcal-busy-[a-zA-Z0-9_-]+-\d{4}-\d{2}-\d{2}$/.test(syntheticBlockId)) {
       return { success: false, error: 'Identificador do bloqueio do Google Agenda inválido.' };
@@ -708,7 +703,7 @@ export async function submitBlockSchedule(
 ): Promise<BlockScheduleResult> {
   try {
     const endpoint = getNotificationWebhookUrl();
-    const token = (authToken || (typeof window !== 'undefined' ? sessionStorage.getItem('angelica_admin_session') || '' : '')).trim();
+    const token = getAdminSessionToken(authToken);
     if (!endpoint || !token) return { success: false, persisted: false, error: 'URL do Apps Script ou sessão administrativa ausente.' };
     const response = await fetch(endpoint, {
       method: 'POST',
@@ -748,7 +743,7 @@ export async function updateRemoteAppointment(
 ): Promise<UpdateAppointmentResult> {
   try {
     const endpoint = getNotificationWebhookUrl();
-    const token = (authToken || (typeof window !== 'undefined' ? sessionStorage.getItem('angelica_admin_session') || '' : '')).trim();
+    const token = getAdminSessionToken(authToken);
     if (!endpoint || !token) return { success: false, persisted: false, error: 'URL do Apps Script ou sessão administrativa ausente.' };
     const { id, ...rawFields } = appointment;
     const fields: Record<string, unknown> = { ...rawFields };
@@ -1103,7 +1098,7 @@ export interface DrivePhoto {
 /** Lista fotos da pasta oficial via Apps Script, protegendo a ação com o token administrativo configurado. */
 export async function listDrivePhotos(authToken?: string): Promise<{ success: boolean; photos?: DrivePhoto[]; error?: string }> {
   const endpoint = getNotificationWebhookUrl();
-  const token = (authToken || (typeof window !== 'undefined' ? sessionStorage.getItem('angelica_admin_session') || '' : '') || getNotificationWebhookToken()).trim();
+  const token = (getAdminSessionToken(authToken) || getNotificationWebhookToken()).trim();
   if (!endpoint) return { success: false, error: 'Configure o URL do Google Apps Script nas definições antes de selecionar fotos.' };
   if (!token) return { success: false, error: 'Token administrativo do Google Apps Script não configurado.' };
   try {
@@ -1170,7 +1165,7 @@ export async function uploadServicePhoto(
   if (file.size > 5 * 1024 * 1024) {
     return { success: false, error: 'A imagem deve ter no máximo 5MB.' };
   }
-  const token = (authToken || (typeof window !== 'undefined' ? sessionStorage.getItem('angelica_admin_session') || '' : '') || getNotificationWebhookToken()).trim();
+  const token = (getAdminSessionToken(authToken) || getNotificationWebhookToken()).trim();
   if (!token) return { success: false, error: 'Sessão administrativa do Google Apps Script não configurada.' };
   try {
     const dataUrl = await new Promise<string>((resolve, reject) => {

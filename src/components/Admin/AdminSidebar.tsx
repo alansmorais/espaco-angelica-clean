@@ -13,6 +13,7 @@ interface AdminSidebarProps {
   activeTab: AdminTab;
   onSelectTab: (tab: AdminTab) => void;
   onSwitchToPublic: () => void;
+  onLogout?: () => void;
   pendingPixCount?: number;
   isOpenMobile: boolean;
   onCloseMobile: () => void;
@@ -22,6 +23,7 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
   activeTab,
   onSelectTab,
   onSwitchToPublic,
+  onLogout,
   pendingPixCount = 0,
   isOpenMobile,
   onCloseMobile
@@ -167,8 +169,8 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
         </div>
 
         {/* Bottom Profile & Client Switcher */}
-        <div className="p-4 flex flex-col gap-3 border-t border-[#E8D9B5]">
-          {/* Switch to Client View */}
+        <div className="p-4 flex flex-col gap-2.5 border-t border-[#E8D9B5]">
+          {/* Switch to Client View (keeps saved admin session active) */}
           <button
             type="button"
             onClick={onSwitchToPublic}
@@ -177,6 +179,17 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
             <span className="material-symbols-outlined text-[16px] text-[#D4AF37]">visibility</span>
             <span>Ver como Cliente</span>
           </button>
+
+          {onLogout && (
+            <button
+              type="button"
+              onClick={onLogout}
+              className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-xl bg-red-50/70 hover:bg-red-100/80 text-red-700 font-jakarta text-xs font-semibold border border-red-200/80 transition-all cursor-pointer"
+            >
+              <span className="material-symbols-outlined text-[16px]">logout</span>
+              <span>Sair da Conta</span>
+            </button>
+          )}
 
           {/* Master Artist Profile card */}
           <div className="p-3 rounded-2xl bg-[#FDFBF9] flex items-center gap-3 border border-[#E8D9B5] shadow-xs">

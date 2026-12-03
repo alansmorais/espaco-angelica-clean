@@ -3,6 +3,7 @@ import { Appointment, Service, FinishingAddon, BlacklistEntry, PaymentConfig, Re
 import { sendAppointmentWhatsAppConfirmation } from '../../services/whatsappService';
 import { calculateDeposit40, calculateFullPrepayment, formatBRL, OFFICIAL_ADMIN_CONFIRMATION_WHATSAPP_TEMPLATE } from '../../services/notificationTemplates';
 import { fetchPublicAvailability, submitManualBooking } from '../../services/emailNotificationService';
+import { getStoredAdminSessionToken } from '../../services/adminSessionStorage';
 import { calculateRecurrenceDates, validateRecurringOccurrences } from '../../services/recurrenceService';
 import { normalizeDateOverrides } from '../../services/scheduleOverrideService';
 import {
@@ -349,9 +350,7 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
     };
 
     try {
-      const token =
-        (adminSessionToken || '').trim() ||
-        (typeof window !== 'undefined' ? sessionStorage.getItem('angelica_admin_session') || '' : '');
+      const token = getStoredAdminSessionToken(adminSessionToken);
 
       const dispatchResult = await submitManualBooking(newApt, token);
 

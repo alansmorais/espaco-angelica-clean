@@ -1,5 +1,6 @@
 import { Appointment } from '../types';
 import { getNotificationWebhookUrl } from './emailNotificationService';
+import { getStoredAdminSessionToken } from './adminSessionStorage';
 import {
   OFFICIAL_ADMIN_CONFIRMATION_WHATSAPP_TEMPLATE,
   buildAdminConfirmationWhatsAppMessage
@@ -28,12 +29,7 @@ export interface WhatsAppStatus {
 }
 
 function getAdminSessionToken(authToken?: string): string {
-  if (authToken) return authToken.trim();
-  try {
-    return typeof window !== 'undefined' ? window.sessionStorage.getItem('angelica_admin_session') || '' : '';
-  } catch {
-    return '';
-  }
+  return getStoredAdminSessionToken(authToken);
 }
 
 async function callAppsScript(action: string, payload: Record<string, unknown> = {}, authToken?: string): Promise<any> {

@@ -20,6 +20,10 @@ import {
   getEligibleFinishingAddons,
   normalizeAdditionalServiceIds
 } from '../../services/addonService';
+import {
+  buildCleanManualBookingState,
+  getTodaySaoPauloIso
+} from '../../services/manualBookingFormService';
 
 interface ManualBookingModalProps {
   isOpen: boolean;
@@ -56,26 +60,27 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
   initialDate,
   isEncaixeMode = false
 }) => {
-  const [clientName, setClientName] = useState('');
-  const [clientPhone, setClientPhone] = useState('');
-  const [clientEmail, setClientEmail] = useState('');
-  const [clientBirthDate, setClientBirthDate] = useState('');
-  const [paymentMethod, setPaymentMethod] = useState<'debito' | 'credito' | 'pix' | 'permuta' | 'pacote_mensal' | 'outro'>('pix');
-  const [selectedServiceId, setSelectedServiceId] = useState(services[0]?.id || '');
-  const [additionalServiceIds, setAdditionalServiceIds] = useState<string[]>([]);
-  const [showAdditionalServices, setShowAdditionalServices] = useState(false);
-  const [customRequest, setCustomRequest] = useState('');
-  const [appointmentLocation, setAppointmentLocation] = useState<'salon' | 'home'>('salon');
-  const [homeAddress, setHomeAddress] = useState('');
-  const [date, setDate] = useState(() => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' }));
-  const [time, setTime] = useState('14:30');
-  const [paymentMode, setPaymentMode] = useState<'sinal_40' | 'pre_pagamento_100'>('sinal_40');
-  const [depositStatus, setDepositStatus] = useState<'liquidado' | 'pendente'>('liquidado');
-  const [isRecurring, setIsRecurring] = useState(false);
-  const [recurrenceInterval, setRecurrenceInterval] = useState<'weekly' | 'biweekly' | 'monthly'>('weekly');
-  const [totalSessions, setTotalSessions] = useState(4);
-  const [notes, setNotes] = useState('');
-  const [sendWhatsAppAuto, setSendWhatsAppAuto] = useState<boolean>(true);
+  const initialForm = buildCleanManualBookingState({ initialDate });
+  const [clientName, setClientName] = useState(initialForm.clientName);
+  const [clientPhone, setClientPhone] = useState(initialForm.clientPhone);
+  const [clientEmail, setClientEmail] = useState(initialForm.clientEmail);
+  const [clientBirthDate, setClientBirthDate] = useState(initialForm.clientBirthDate);
+  const [paymentMethod, setPaymentMethod] = useState<'debito' | 'credito' | 'pix' | 'permuta' | 'pacote_mensal' | 'outro'>(initialForm.paymentMethod);
+  const [selectedServiceId, setSelectedServiceId] = useState(initialForm.selectedServiceId);
+  const [additionalServiceIds, setAdditionalServiceIds] = useState<string[]>(initialForm.additionalServiceIds);
+  const [showAdditionalServices, setShowAdditionalServices] = useState(initialForm.showAdditionalServices);
+  const [customRequest, setCustomRequest] = useState(initialForm.customRequest);
+  const [appointmentLocation, setAppointmentLocation] = useState<'salon' | 'home'>(initialForm.appointmentLocation);
+  const [homeAddress, setHomeAddress] = useState(initialForm.homeAddress);
+  const [date, setDate] = useState(initialForm.date);
+  const [time, setTime] = useState(initialForm.time);
+  const [paymentMode, setPaymentMode] = useState<'sinal_40' | 'pre_pagamento_100'>(initialForm.paymentMode);
+  const [depositStatus, setDepositStatus] = useState<'liquidado' | 'pendente'>(initialForm.depositStatus);
+  const [isRecurring, setIsRecurring] = useState(initialForm.isRecurring);
+  const [recurrenceInterval, setRecurrenceInterval] = useState<'weekly' | 'biweekly' | 'monthly'>(initialForm.recurrenceInterval);
+  const [totalSessions, setTotalSessions] = useState(initialForm.totalSessions);
+  const [notes, setNotes] = useState(initialForm.notes);
+  const [sendWhatsAppAuto, setSendWhatsAppAuto] = useState<boolean>(initialForm.sendWhatsAppAuto);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [pendingOverlapConflicts, setPendingOverlapConflicts] = useState<AdminClientOverlapConflict[] | null>(null);
@@ -84,13 +89,38 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
   const [isNameFocused, setIsNameFocused] = useState(false);
   const overlapAlertRef = useRef<HTMLDivElement | null>(null);
 
+  const resetFormState = (targetDate?: string) => {
+    const clean = buildCleanManualBookingState({ initialDate: targetDate });
+    setClientName(clean.clientName);
+    setClientPhone(clean.clientPhone);
+    setClientEmail(clean.clientEmail);
+    setClientBirthDate(clean.clientBirthDate);
+    setPaymentMethod(clean.paymentMethod);
+    setSelectedServiceId(clean.selectedServiceId);
+    setAdditionalServiceIds(clean.additionalServiceIds);
+    setShowAdditionalServices(clean.showAdditionalServices);
+    setCustomRequest(clean.customRequest);
+    setAppointmentLocation(clean.appointmentLocation);
+    setHomeAddress(clean.homeAddress);
+    setDate(clean.date);
+    setTime(clean.time);
+    setPaymentMode(clean.paymentMode);
+    setDepositStatus(clean.depositStatus);
+    setIsRecurring(clean.isRecurring);
+    setRecurrenceInterval(clean.recurrenceInterval);
+    setTotalSessions(clean.totalSessions);
+    setNotes(clean.notes);
+    setSendWhatsAppAuto(clean.sendWhatsAppAuto);
+    setPersistedAppointmentId(null);
+    setPendingOverlapConflicts(null);
+    setSubmitError(null);
+    setShowSuggestions(false);
+    setIsNameFocused(false);
+  };
+
   useEffect(() => {
     if (!isOpen) return;
-    if (initialDate && /^\d{4}-\d{2}-\d{2}$/.test(initialDate)) {
-      setDate(initialDate);
-    }
-    setSubmitError(null);
-    setPendingOverlapConflicts(null);
+    resetFormState(initialDate);
   }, [isOpen, initialDate]);
 
   useEffect(() => {
@@ -126,10 +156,11 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
 
   const handleClose = () => {
     if (isSubmitting) return;
-    setSubmitError(null);
-    setPendingOverlapConflicts(null);
+    resetFormState(initialDate);
     onClose();
   };
+
+  const todayIso = getTodaySaoPauloIso();
 
   // Check if client phone is in blacklist
   const normalized = clientPhone.replace(/\D/g, '');
@@ -142,24 +173,31 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
   const isInadimplente = Boolean(matchedBlacklist);
   const effectivePaymentMode = isInadimplente ? 'pre_pagamento_100' : paymentMode;
 
-  const serv = services.find(s => s.id === selectedServiceId) || services[0];
-  if (!serv) return null;
-  const eligibleFinishingAddons = getEligibleFinishingAddons(serv, addons);
-  const normalizedAdditionalIds = normalizeAdditionalServiceIds(additionalServiceIds, serv.id, addons);
+  const selectedService = selectedServiceId
+    ? services.find(s => s.id === selectedServiceId) || null
+    : null;
+  const eligibleFinishingAddons = selectedService ? getEligibleFinishingAddons(selectedService, addons) : [];
+  const normalizedAdditionalIds = selectedService
+    ? normalizeAdditionalServiceIds(additionalServiceIds, selectedService.id, addons)
+    : [];
   const selectedFinishingAddons = eligibleFinishingAddons.filter(addon => normalizedAdditionalIds.includes(addon.id));
-  const additionalCatalogServices = services.filter(service => normalizedAdditionalIds.includes(service.id) && service.id !== serv.id);
+  const additionalCatalogServices = selectedService
+    ? services.filter(service => normalizedAdditionalIds.includes(service.id) && service.id !== selectedService.id)
+    : [];
   const additionalServices = [
     ...selectedFinishingAddons.map(addon => ({ id: addon.id, title: addon.title, price: addon.price, priceFormatted: addon.priceFormatted })),
     ...additionalCatalogServices.map(service => ({ id: service.id, title: service.title, price: service.price, priceFormatted: service.priceFormatted }))
   ];
   const canonicalAdditionalServiceIds = additionalServices.map(item => item.id);
   // Price-only finishing add-ons never alter the main procedure's official duration.
-  const procedureDuration = calculateProcedureDuration(serv, additionalCatalogServices);
-  const totalPrice = serv.price + additionalServices.reduce((sum, service) => sum + service.price, 0);
-  const standardDeposit = calculateDeposit40(totalPrice, paymentConfig.depositAmount);
-  const fullPrepayment = calculateFullPrepayment(totalPrice);
+  const procedureDuration = selectedService
+    ? calculateProcedureDuration(selectedService, additionalCatalogServices)
+    : null;
+  const totalPrice = (selectedService?.price || 0) + additionalServices.reduce((sum, service) => sum + service.price, 0);
+  const standardDeposit = selectedService ? calculateDeposit40(totalPrice, paymentConfig.depositAmount) : 0;
+  const fullPrepayment = selectedService ? calculateFullPrepayment(totalPrice) : 0;
 
-  const recurrenceValidation = !isRecurring
+  const recurrenceValidation = !isRecurring || !selectedService || !time.trim()
     ? null
     : validateRecurringOccurrences({
         baseDate: date.trim(),
@@ -174,7 +212,7 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
         ignoreScheduleAndBlocks: true,
         options: {
           clientName: clientName.trim(),
-          serviceTitle: serv.title
+          serviceTitle: selectedService.title
         }
       });
 
@@ -206,8 +244,21 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
       return;
     }
 
-    if (!date.trim() || !time.trim()) {
-      setSubmitError('Por favor, informe a data e o horário do atendimento.');
+    if (!selectedService) {
+      setSubmitError('Por favor, selecione o procedimento do atendimento.');
+      return;
+    }
+
+    if (!date.trim()) {
+      setSubmitError('Por favor, informe a data do atendimento.');
+      return;
+    }
+    if (date.trim() < todayIso) {
+      setSubmitError('Não é possível agendar em uma data passada. Selecione hoje ou uma data futura.');
+      return;
+    }
+    if (!time.trim()) {
+      setSubmitError('Por favor, informe o horário do atendimento.');
       return;
     }
     if (appointmentLocation === 'home' && homeAddress.trim().length < 8) {
@@ -215,12 +266,12 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
       return;
     }
 
-    if (!procedureDuration.isValid || !procedureDuration.totalMinutes) {
-      setSubmitError(procedureDuration.error || OFFICIAL_DURATION_MISSING_ERROR);
+    if (!procedureDuration || !procedureDuration.isValid || !procedureDuration.totalMinutes) {
+      setSubmitError(procedureDuration?.error || OFFICIAL_DURATION_MISSING_ERROR);
       return;
     }
 
-    const finalServiceTitle = [serv.title, ...additionalServices.map(service => service.title)].join(' + ');
+    const finalServiceTitle = [selectedService.title, ...additionalServices.map(service => service.title)].join(' + ');
     const recurrenceUpcomingDates = isRecurring
       ? calculateRecurrenceDates(date.trim(), recurrenceInterval, totalSessions, {
           clientName: trimmedName,
@@ -299,7 +350,7 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
       clientEmail: clientEmail.trim() || undefined,
       clientBirthDate,
       paymentMethod,
-      serviceId: serv.id,
+      serviceId: selectedService.id,
       additionalServiceIds: canonicalAdditionalServiceIds,
       customRequest: customRequest.trim() || undefined,
       appointmentLocation,
@@ -399,14 +450,8 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
         } catch {}
       }
 
-      // Limpar formulário e estado do modal após sucesso
-      setClientName('');
-      setClientPhone('');
-      setClientEmail('');
-      setNotes('');
-      setPersistedAppointmentId(null);
-      setPendingOverlapConflicts(null);
-      setSubmitError(null);
+      // Limpar TODOS os campos do formulário após sucesso
+      resetFormState(initialDate);
       setIsSubmitting(false);
 
       // Notificar salvamento confirmado pelo servidor e fechar modal
@@ -467,11 +512,13 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-4 font-jakarta text-xs">
+        <form onSubmit={handleSubmit} autoComplete="off" className="space-y-4 font-jakarta text-xs">
           <div className="relative">
             <label className="block text-[#49382E] font-semibold mb-1">Nome Completo da Cliente *</label>
             <input
               type="text"
+              name="manual_booking_client_name"
+              autoComplete="off"
               value={clientName}
               onChange={e => {
                 setClientName(e.target.value);
@@ -520,6 +567,8 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
               <label className="block text-[#49382E] font-semibold mb-1">WhatsApp com DDD *</label>
               <input
                 type="tel"
+                name="manual_booking_client_phone"
+                autoComplete="off"
                 value={clientPhone}
                 onChange={e => setClientPhone(e.target.value)}
                 placeholder="(12) 98888-7777"
@@ -531,6 +580,8 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
               <label className="block text-[#49382E] font-semibold mb-1">E-mail da Cliente (Opcional)</label>
               <input
                 type="email"
+                name="manual_booking_client_email"
+                autoComplete="off"
                 value={clientEmail}
                 onChange={e => setClientEmail(e.target.value)}
                 placeholder="cliente@exemplo.com"
@@ -542,17 +593,19 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
 
           <div>
             <label className="block text-[#49382E] font-semibold mb-1">Data de nascimento da cliente *</label>
-            <input required type="date" value={clientBirthDate} max={new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' })} onChange={e => setClientBirthDate(e.target.value)} disabled={isSubmitting}
+            <input required type="date" name="manual_booking_client_birth" autoComplete="off" value={clientBirthDate} max={todayIso} onChange={e => setClientBirthDate(e.target.value)} disabled={isSubmitting}
               className="w-full px-4 py-2.5 rounded-xl bg-[#FDFBF9] text-[#49382E] border border-[#E8D9B5] min-h-[44px]" />
           </div>
           <div>
-            <label className="block text-[#49382E] font-semibold mb-1">Procedimento</label>
+            <label className="block text-[#49382E] font-semibold mb-1">Procedimento *</label>
             <select
+              required
               value={selectedServiceId}
               onChange={e => { setSelectedServiceId(e.target.value); setAdditionalServiceIds([]); setShowAdditionalServices(false); }}
               disabled={isSubmitting}
               className="w-full px-4 py-2.5 rounded-xl bg-[#FDFBF9] text-[#49382E] border border-[#E8D9B5] focus:outline-none focus:border-[#D4AF37] text-base sm:text-sm min-h-[44px] disabled:opacity-60"
             >
+              <option value="">Selecione um procedimento...</option>
               {services.map(s => (
                 <option key={s.id} value={s.id}>
                   {s.title} ({s.priceFormatted})
@@ -564,32 +617,36 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
           <div className="space-y-2 rounded-xl border border-[#E8D9B5] p-3">
             <div className="flex items-center justify-between gap-3">
               <label className="block text-[#49382E] font-semibold">Serviços adicionais</label>
-              <button type="button" onClick={() => setShowAdditionalServices(true)} disabled={isSubmitting}
+              <button type="button" onClick={() => setShowAdditionalServices(true)} disabled={isSubmitting || !selectedService}
                 className="rounded-full border border-[#D4AF37] px-3 py-2 font-bold text-[#49382E] hover:bg-[#F7EFEA] disabled:opacity-50">
                 {additionalServiceIds.length ? `Revisar (${additionalServiceIds.length})` : 'Ver opções'}
               </button>
             </div>
-            <p className="text-[#786C63]">Selecione outros procedimentos para realizar no mesmo atendimento. Os preços cadastrados permanecem inalterados.</p>
+            <p className="text-[#786C63]">
+              {selectedService
+                ? 'Selecione outros procedimentos para realizar no mesmo atendimento. Os preços cadastrados permanecem inalterados.'
+                : 'Selecione primeiro o procedimento principal para liberar os serviços adicionais.'}
+            </p>
             {additionalServiceIds.length > 0 && <div className="space-y-1">{additionalServices.map(service => <div key={service.id} className="flex justify-between gap-2"><span>{service.title}</span><span>{service.priceFormatted}</span></div>)}</div>}
-            {showAdditionalServices && <div className="fixed inset-0 z-[70] bg-[#49382E]/50 backdrop-blur-sm flex items-center justify-center p-4">
+            {showAdditionalServices && selectedService && <div className="fixed inset-0 z-[70] bg-[#49382E]/50 backdrop-blur-sm flex items-center justify-center p-4">
               <div role="dialog" aria-modal="true" aria-label="Serviços adicionais" className="w-full max-w-md max-h-[80vh] overflow-y-auto rounded-2xl bg-white border border-[#E8D9B5] p-5 shadow-2xl">
                 <div className="flex items-center justify-between gap-3 mb-3"><h4 className="font-bold text-sm text-[#49382E]">Adicionar serviços ao agendamento</h4><button type="button" onClick={() => setShowAdditionalServices(false)} className="rounded-full px-3 py-2 border border-[#E8D9B5]">Fechar</button></div>
                 <p className="text-xs text-[#786C63] mb-3">Os valores exibidos são os já cadastrados. Complementos sem preço cadastrado podem ser descritos no pedido personalizado, sem alterar o total automaticamente.</p>
                 {eligibleFinishingAddons.map(addon => (
                   <label key={addon.id} className="flex items-start gap-2 py-3 border-b border-[#E8D9B5] text-xs">
                     <input type="checkbox" checked={canonicalAdditionalServiceIds.includes(addon.id)}
-                      onChange={event => setAdditionalServiceIds(current => event.target.checked ? normalizeAdditionalServiceIds([...current, addon.id], serv.id, addons) : current.filter(id => id !== addon.id))} />
+                      onChange={event => setAdditionalServiceIds(current => event.target.checked ? normalizeAdditionalServiceIds([...current, addon.id], selectedService.id, addons) : current.filter(id => id !== addon.id))} />
                     <span className="flex-1"><span className="block font-semibold">{addon.title}</span><span className="block text-[#786C63]">Adicional de acabamento (não altera a duração do procedimento)</span></span><span className="font-semibold whitespace-nowrap">{addon.priceFormatted}</span>
                   </label>
                 ))}
-                {services.filter(service => service.active !== false && service.id !== serv.id).map(service => (
+                {services.filter(service => service.active !== false && service.id !== selectedService.id).map(service => (
                   <label key={service.id} className="flex items-start gap-2 py-3 border-b border-[#E8D9B5] text-xs">
                     <input type="checkbox" checked={canonicalAdditionalServiceIds.includes(service.id)}
-                      onChange={event => setAdditionalServiceIds(current => event.target.checked ? normalizeAdditionalServiceIds([...current, service.id], serv.id, addons) : current.filter(id => id !== service.id))} />
+                      onChange={event => setAdditionalServiceIds(current => event.target.checked ? normalizeAdditionalServiceIds([...current, service.id], selectedService.id, addons) : current.filter(id => id !== service.id))} />
                     <span className="flex-1"><span className="block font-semibold">{service.title}</span><span className="block text-[#786C63]">{service.description}</span></span><span className="font-semibold whitespace-nowrap">{service.priceFormatted}</span>
                   </label>
                 ))}
-                {eligibleFinishingAddons.length === 0 && services.filter(service => service.active !== false && service.id !== serv.id).length === 0 && <p className="text-xs text-[#786C63] py-3">Não há outros serviços ativos cadastrados.</p>}
+                {eligibleFinishingAddons.length === 0 && services.filter(service => service.active !== false && service.id !== selectedService.id).length === 0 && <p className="text-xs text-[#786C63] py-3">Não há outros serviços ativos cadastrados.</p>}
                 <button type="button" onClick={() => setShowAdditionalServices(false)} className="mt-4 w-full rounded-full bg-[#D4AF37] px-4 py-3 font-bold text-[#49382E]">Confirmar seleção</button>
               </div>
             </div>}
@@ -606,12 +663,17 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
               <textarea required value={homeAddress} onChange={event => setHomeAddress(event.target.value)} rows={2}
                 className="mt-1 w-full rounded-lg border border-[#E8D9B5] bg-[#FDFBF9] p-2" />
             </label>}
-            <div className="font-bold text-sm">Total dos serviços: R$ {formatBRL(totalPrice)}</div>
-            <div className="text-xs text-[#786C63] mt-0.5">
-              Duração oficial total: <strong className="text-[#49382E]">{procedureDuration.formatted || 'Não configurada'}</strong>
-              {time && procedureDuration.totalMinutes ? ` (término previsto às ${calculateEndTime(time, procedureDuration.totalMinutes)})` : ''}
+            <div className="font-bold text-sm">
+              Total dos serviços: {selectedService ? `R$ ${formatBRL(totalPrice)}` : 'Selecione um procedimento'}
             </div>
-            {!procedureDuration.isValid && (
+            <div className="text-xs text-[#786C63] mt-0.5">
+              Duração oficial total:{' '}
+              <strong className="text-[#49382E]">
+                {selectedService ? (procedureDuration?.formatted || 'Não configurada') : 'Selecione um procedimento'}
+              </strong>
+              {selectedService && time && procedureDuration?.totalMinutes ? ` (término previsto às ${calculateEndTime(time, procedureDuration.totalMinutes)})` : ''}
+            </div>
+            {selectedService && procedureDuration && !procedureDuration.isValid && (
               <div className="text-xs text-rose-600 font-semibold mt-1">
                 ⚠️ {procedureDuration.error || OFFICIAL_DURATION_MISSING_ERROR}
               </div>
@@ -621,22 +683,27 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
           <div className="space-y-2">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-[#49382E] font-semibold mb-1">Data</label>
+                <label className="block text-[#49382E] font-semibold mb-1">Data *</label>
                 <input
+                  required
                   type="date"
+                  name="manual_booking_date"
+                  autoComplete="off"
                   value={date}
                   onChange={e => setDate(e.target.value)}
-                  min={new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' })}
+                  min={todayIso}
                   className="w-full px-4 py-2.5 rounded-xl bg-[#FDFBF9] text-[#49382E] border border-[#E8D9B5] focus:outline-none focus:border-[#D4AF37] text-base sm:text-sm min-h-[44px]"
                 />
               </div>
               <div>
-                <label className="block text-[#49382E] font-semibold mb-1">Horário</label>
+                <label className="block text-[#49382E] font-semibold mb-1">Horário *</label>
                 <input
+                  required
                   type="time"
+                  name="manual_booking_time"
+                  autoComplete="off"
                   value={time}
                   onChange={e => setTime(e.target.value)}
-                  placeholder="Ex: 14:30"
                   className="w-full px-4 py-2.5 rounded-xl bg-[#FDFBF9] text-[#49382E] border border-[#E8D9B5] focus:outline-none focus:border-[#D4AF37] text-base sm:text-sm min-h-[44px]"
                 />
               </div>
@@ -770,7 +837,7 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
                     : 'bg-[#FFFFFF] text-[#49382E] border-[#E8D9B5] hover:bg-[#FDFBF9]'
                 }`}
               >
-                Sinal 40% (R$ {formatBRL(standardDeposit)})
+                Sinal 40% ({selectedService ? `R$ ${formatBRL(standardDeposit)}` : '—'})
               </button>
               <button
                 type="button"
@@ -781,7 +848,7 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
                     : 'bg-[#FFFFFF] text-[#49382E] border-[#E8D9B5] hover:bg-[#FDFBF9]'
                 }`}
               >
-                100% Pré-pago ({serv.priceFormatted})
+                100% Pré-pago ({selectedService ? `R$ ${formatBRL(fullPrepayment)}` : '—'})
               </button>
             </div>
           </div>
@@ -818,6 +885,8 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
             <label className="block text-[#49382E] font-semibold mb-1">Observações / Ficha</label>
             <input
               type="text"
+              name="manual_booking_notes"
+              autoComplete="off"
               value={notes}
               onChange={e => setNotes(e.target.value)}
               placeholder="Ex: Formato almond, sensibilidade leve"

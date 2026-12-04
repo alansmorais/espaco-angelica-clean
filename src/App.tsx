@@ -101,6 +101,7 @@ import { BlockScheduleModal, BlockScheduleData } from './components/Modals/Block
 import { NewClientModal } from './components/Modals/NewClientModal';
 import { NewBookingBellModal } from './components/Modals/NewBookingBellModal';
 import { expandRecurringAppointments, updateRecurringSeries, cancelRecurringSeries } from './services/recurrenceService';
+import { getTodaySaoPauloIso, resolveInitialManualBookingDate } from './services/manualBookingFormService';
 
 import {
   mergeClients,
@@ -861,13 +862,16 @@ export default function App() {
   const [manualBookingModalOpen, setManualBookingModalOpen] = useState<boolean>(false);
   const [manualBookingInitialDate, setManualBookingInitialDate] = useState<string | undefined>(undefined);
   const [manualBookingEncaixeMode, setManualBookingEncaixeMode] = useState<boolean>(false);
+  const [manualBookingOpenCount, setManualBookingOpenCount] = useState<number>(0);
+  const [selectedCalendarDate, setSelectedCalendarDate] = useState<string>(() => getTodaySaoPauloIso());
   const [blockModalOpen, setBlockModalOpen] = useState<boolean>(false);
   const [blockModalInitialDate, setBlockModalInitialDate] = useState<string | undefined>(undefined);
   const [newClientModalOpen, setNewClientModalOpen] = useState<boolean>(false);
 
   const openManualBookingModal = (options?: { date?: string; encaixe?: boolean }) => {
-    setManualBookingInitialDate(options?.date);
+    setManualBookingInitialDate(resolveInitialManualBookingDate(options?.date));
     setManualBookingEncaixeMode(Boolean(options?.encaixe));
+    setManualBookingOpenCount(count => count + 1);
     setManualBookingModalOpen(true);
   };
 
@@ -1368,7 +1372,11 @@ export default function App() {
           <div className="flex-1 xl:pl-72 flex flex-col min-w-0 min-h-screen">
             {/* Admin Header */}
             <AdminHeader
-              onOpenManualBooking={() => openManualBookingModal()}
+              onOpenManualBooking={() =>
+                openManualBookingModal(
+                  adminTab === 'agenda-bloqueios' ? { date: selectedCalendarDate } : undefined
+                )
+              }
               onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
               onSwitchToPublic={handleViewAsClient}
               searchQuery={adminSearch}
@@ -1488,6 +1496,9 @@ export default function App() {
                     setBlockModalOpen(true);
                   }}
                   onOpenExtraEncaixeModal={(date) => openManualBookingModal({ date, encaixe: true })}
+                  onOpenManualBookingForDate={(date) => openManualBookingModal({ date })}
+                  selectedDateKey={selectedCalendarDate}
+                  onSelectedDateChange={(date) => setSelectedCalendarDate(resolveInitialManualBookingDate(date))}
                   onOpenScheduleSettings={() => setAdminTab('configuracoes')}
                   onSelectClientForDossier={_name => {
                     setAdminTab('gestao-clientes');
@@ -1581,27 +1592,30 @@ export default function App() {
         }}
       />
 
-      <ManualBookingModal
-        isOpen={manualBookingModalOpen}
-        onClose={() => {
-          setManualBookingModalOpen(false);
-          setManualBookingEncaixeMode(false);
-          setManualBookingInitialDate(undefined);
-        }}
-        onSaveAppointment={handleManualBookingSave}
-        services={services}
-        addons={finishingAddons}
-        blacklist={blacklist}
-        adminSessionToken={adminSessionToken}
-        paymentConfig={paymentConfig}
-        clients={clients}
-        appointments={appointments}
-        blockedDates={publicBlockedDates}
-        daySchedules={daySchedules}
-        dateOverrides={dateScheduleOverrides}
-        initialDate={manualBookingInitialDate}
-        isEncaixeMode={manualBookingEncaixeMode}
-      />
+      {manualBookingModalOpen && (
+        <ManualBookingModal
+          key={manualBookingOpenCount}
+          isOpen={manualBookingModalOpen}
+          onClose={() => {
+            setManualBookingModalOpen(false);
+            setManualBookingEncaixeMode(false);
+            setManualBookingInitialDate(undefined);
+          }}
+          onSaveAppointment={handleManualBookingSave}
+          services={services}
+          addons={finishingAddons}
+          blacklist={blacklist}
+          adminSessionToken={adminSessionToken}
+          paymentConfig={paymentConfig}
+          clients={clients}
+          appointments={appointments}
+          blockedDates={publicBlockedDates}
+          daySchedules={daySchedules}
+          dateOverrides={dateScheduleOverrides}
+          initialDate={manualBookingInitialDate}
+          isEncaixeMode={manualBookingEncaixeMode}
+        />
+      )}
 
       <BlockScheduleModal
         isOpen={blockModalOpen}

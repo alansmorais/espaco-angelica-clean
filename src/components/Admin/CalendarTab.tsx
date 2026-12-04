@@ -10,12 +10,16 @@ import {
   formatCalendarBlockExplanation
 } from '../../services/calendarBlockFormatting';
 import { EditAppointmentModal } from '../Modals/EditAppointmentModal';
+import { getTodaySaoPauloIso, resolveInitialManualBookingDate } from '../../services/manualBookingFormService';
 
 interface CalendarTabProps {
   onOpenBlockModal: (date?: string) => void;
   onOpenExtraEncaixeModal: (date?: string) => void;
+  onOpenManualBookingForDate?: (date: string) => void;
   onOpenScheduleSettings?: () => void;
   onSelectClientForDossier: (clientName: string) => void;
+  selectedDateKey?: string;
+  onSelectedDateChange?: (date: string) => void;
   appointments?: Appointment[];
   timeSlots?: TimeSlotConfig[];
   services?: Service[];
@@ -29,8 +33,11 @@ interface CalendarTabProps {
 export const CalendarTab: React.FC<CalendarTabProps> = ({
   onOpenBlockModal,
   onOpenExtraEncaixeModal,
+  onOpenManualBookingForDate,
   onOpenScheduleSettings,
   onSelectClientForDossier,
+  selectedDateKey,
+  onSelectedDateChange,
   appointments = [],
   timeSlots = [],
   services = [],
@@ -43,8 +50,16 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
   const [editingAppointment, setEditingAppointment] = useState<Appointment | null>(null);
   const [selectedSlotKey, setSelectedSlotKey] = useState<string | null>(null);
   const [activeView, setActiveView] = useState<'dia' | 'semana' | 'mes'>('mes');
-  const [selectedDayLabel, setSelectedDayLabel] = useState<string>(() => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); });
+  const [selectedDayLabel, setSelectedDayLabel] = useState<string>(() =>
+    resolveInitialManualBookingDate(selectedDateKey)
+  );
   const [actionNotice, setActionNotice] = useState<string | null>(null);
+
+  const handleSelectDay = (nextDate: string) => {
+    setSelectedDayLabel(nextDate);
+    setSelectedSlotKey(null);
+    onSelectedDateChange?.(resolveInitialManualBookingDate(nextDate));
+  };
 
   const showNotice = (msg: string) => {
     setActionNotice(msg);
@@ -159,7 +174,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
   const monthStart = (visibleMonth.getDay() + 6) % 7;
   const daysInMonth = new Date(visibleMonth.getFullYear(), visibleMonth.getMonth() + 1, 0).getDate();
   const monthCells = [...Array(monthStart).fill(null), ...Array.from({ length: daysInMonth }, (_, i) => i + 1)] as (number | null)[];
-  const todayKey = formatDate(new Date());
+  const todayKey = getTodaySaoPauloIso();
   const dayAppointments = appointments
     .filter(a => a.status !== 'cancelado' && areDatesEqual(a.date, selectedDayLabel))
     .sort((a, b) => String(a.time || '').localeCompare(String(b.time || '')));
@@ -305,7 +320,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                   const items = day ? appointments.filter(a => a.status !== 'cancelado' && areDatesEqual(a.date, date)) : [];
                   const allDayBlocked = items.some(a => isAllDayCalendarBlock(a));
                   const partialBlocked = !allDayBlocked && items.some(a => isPartialCalendarBlock(a));
-                  return <button key={i} type="button" disabled={!day || isPastDay} onClick={() => { if (day && !isPastDay) { setSelectedDayLabel(date); setSelectedSlotKey(null); } }} className={`min-h-14 rounded-lg border flex flex-col items-center justify-center gap-1 ${!day ? 'border-transparent' : isPastDay ? 'bg-gray-100 text-gray-400 border-gray-200 opacity-60 cursor-not-allowed' : date === todayKey ? 'bg-emerald-50 border-emerald-400 font-bold' : date === selectedDayLabel ? 'bg-[#FBF2D5] border-[#D4AF37]' : 'border-[#E8D9B5] hover:bg-[#F7EFEA]'}`}>
+                  return <button key={i} type="button" disabled={!day || isPastDay} onClick={() => { if (day && !isPastDay) { handleSelectDay(date); } }} className={`min-h-14 rounded-lg border flex flex-col items-center justify-center gap-1 ${!day ? 'border-transparent' : isPastDay ? 'bg-gray-100 text-gray-400 border-gray-200 opacity-60 cursor-not-allowed' : date === todayKey ? 'bg-emerald-50 border-emerald-400 font-bold' : date === selectedDayLabel ? 'bg-[#FBF2D5] border-[#D4AF37]' : 'border-[#E8D9B5] hover:bg-[#F7EFEA]'}`}>
                     {day || ''}{items.length > 0 && <span className={`text-[10px] rounded-full px-1.5 ${allDayBlocked ? 'bg-red-100 text-red-800' : partialBlocked ? 'bg-amber-100 text-amber-900' : 'bg-[#D4AF37] text-[#3C2F00]'}`}>{items.length}{allDayBlocked ? ' 🔒' : ''}</span>}
                   </button>;
                 })}
@@ -313,7 +328,25 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
               <div className="mt-4 border-t pt-3">
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                   <strong>Agendamentos de {selectedDate.toLocaleDateString('pt-BR')}</strong>
-                  <button type="button" onClick={() => onOpenBlockModal(selectedDayLabel)} className="px-3 py-2 rounded-lg bg-[#D4AF37] text-xs font-bold">Bloquear esta data / horário</button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {onOpenManualBookingForDate && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenManualBookingForDate(selectedDayLabel)}
+                        className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-[#D4AF37] hover:bg-[#E5C158] text-[#3C2F00] text-xs font-bold cursor-pointer transition-colors"
+                      >
+                        <span className="material-symbols-outlined text-[15px]">add_circle</span>
+                        <span>Agendar nesta data</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onOpenBlockModal(selectedDayLabel)}
+                      className="px-3 py-2 rounded-lg bg-[#F7EFEA] hover:bg-[#E8D3C7] text-[#49382E] border border-[#E8D9B5] text-xs font-bold cursor-pointer transition-colors"
+                    >
+                      Bloquear esta data / horário
+                    </button>
+                  </div>
                 </div>
                 {dayAppointments.length === 0 ? <p className="text-xs text-[#786C63]">Nenhum agendamento nesta data.</p> : dayAppointments.map(a => {
                   const isBlock = a.status === 'bloqueado';
@@ -369,7 +402,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                 <button
                   key={d.full}
                   type="button"
-                  onClick={() => setSelectedDayLabel(d.full)}
+                  onClick={() => handleSelectDay(d.full)}
                   className={`flex flex-col items-center p-2.5 rounded-xl transition-all cursor-pointer border relative ${
                     selectedDayLabel === d.full
                       ? dayAllDayBlocked

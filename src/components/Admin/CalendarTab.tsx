@@ -13,7 +13,7 @@ import { EditAppointmentModal } from '../Modals/EditAppointmentModal';
 
 interface CalendarTabProps {
   onOpenBlockModal: (date?: string) => void;
-  onOpenExtraEncaixeModal: () => void;
+  onOpenExtraEncaixeModal: (date?: string) => void;
   onOpenScheduleSettings?: () => void;
   onSelectClientForDossier: (clientName: string) => void;
   appointments?: Appointment[];
@@ -231,7 +231,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
 
           <button
             type="button"
-            onClick={onOpenExtraEncaixeModal}
+            onClick={() => onOpenExtraEncaixeModal(selectedDayLabel)}
             className="flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#FFFFFF] text-[#49382E] hover:text-[#D4AF37] hover:bg-[#FDFBF9] transition-all font-jakarta text-xs font-semibold border border-[#E8D9B5] shadow-xs cursor-pointer"
           >
             <span className="material-symbols-outlined text-[17px] text-[#D4AF37]">flash_on</span>

@@ -51,11 +51,20 @@ export interface EmailNotificationPayload {
   isTest?: boolean;
 }
 
+export interface ManualBookingSubmitOptions {
+  adminOverride?: boolean;
+  allowClientOverlap?: boolean;
+}
+
 export interface EmailDispatchResult {
   success: boolean;
   persisted?: boolean;
   duplicate?: boolean;
   conflict?: boolean;
+  clientOverlap?: boolean;
+  conflictingClientName?: string;
+  conflictingTime?: string;
+  conflictingService?: string;
   code?: string;
   delivered?: boolean;
   emailSent?: boolean;
@@ -376,7 +385,8 @@ export async function testNotificationWebhook(
  */
 export async function triggerNewPreBookingEmailNotification(
   apt: Appointment,
-  _authToken?: string
+  authToken?: string,
+  options?: ManualBookingSubmitOptions
 ): Promise<EmailDispatchResult> {
   const payload = buildPreBookingEmailPayload(apt);
   const url = getNotificationWebhookUrl();
@@ -395,11 +405,27 @@ export async function triggerNewPreBookingEmailNotification(
   }
 
   // O agendamento público grava diretamente no Google Apps Script e na planilha oficial.
+  // Agendamentos manuais do painel administrativo enviam token + adminOverride para
+  // validação segura no servidor (nunca aplicado a reservas públicas).
   try {
+    const isAdminOverride = Boolean(options?.adminOverride);
+    const trimmedToken = typeof authToken === 'string' ? authToken.trim() : '';
+    const requestBody: Record<string, unknown> = {
+      ...payload,
+      action: 'createBooking'
+    };
+    if (isAdminOverride) {
+      requestBody.adminOverride = true;
+      requestBody.allowClientOverlap = Boolean(options?.allowClientOverlap);
+      if (trimmedToken) {
+        requestBody.token = trimmedToken;
+      }
+    }
+
     const response = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ ...payload, action: 'createBooking' })
+      body: JSON.stringify(requestBody)
     });
 
     const responseText = await response.text();
@@ -416,6 +442,10 @@ export async function triggerNewPreBookingEmailNotification(
         persisted: false,
         duplicate: Boolean(data?.duplicate),
         conflict: Boolean(data?.conflict),
+        clientOverlap: Boolean(data?.clientOverlap || data?.code === 'CLIENT_OVERLAP'),
+        conflictingClientName: typeof data?.conflictingClientName === 'string' ? data.conflictingClientName : undefined,
+        conflictingTime: typeof data?.conflictingTime === 'string' ? data.conflictingTime : undefined,
+        conflictingService: typeof data?.conflictingService === 'string' ? data.conflictingService : undefined,
         code: data?.code || (data?.conflict ? 'SLOT_UNAVAILABLE' : undefined),
         appointmentId: apt.id,
         mode: 'webhook_rejected',
@@ -453,14 +483,18 @@ export async function triggerNewPreBookingEmailNotification(
 
 /**
  * Persiste um agendamento manual criado no painel administrativo diretamente no Google Sheets
- * através do endpoint oficial do backend seguro (/api/notifications/new-booking).
- * Transmite a credencial administrativa para validação e persistência prioritária.
+ * através do endpoint oficial do backend seguro.
+ * Transmite a credencial administrativa para validação segura no servidor e liberação de agenda.
  */
 export async function submitManualBooking(
   apt: Appointment,
-  authToken?: string
+  authToken?: string,
+  options?: ManualBookingSubmitOptions
 ): Promise<EmailDispatchResult> {
-  return triggerNewPreBookingEmailNotification(apt, authToken);
+  return triggerNewPreBookingEmailNotification(apt, authToken, {
+    adminOverride: options?.adminOverride !== false,
+    allowClientOverlap: Boolean(options?.allowClientOverlap)
+  });
 }
 
 export interface AdminSessionResult {

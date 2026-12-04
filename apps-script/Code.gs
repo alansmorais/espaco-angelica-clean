@@ -1583,6 +1583,37 @@ function validateAndNormalizeDateOverrides_(rawOverrides) {
   return normalized;
 }
 
+function resolveAdminBookingOverride_(data, e) {
+  var wantsAdminOverride = Boolean(data && (data.adminOverride === true || data.adminOverride === "true"));
+  if (!wantsAdminOverride) {
+    return {
+      requested: false,
+      authorized: false,
+      allowClientOverlap: false,
+      error: null
+    };
+  }
+
+  var tokenProvided = (data && (data.token || data.authToken || data.key)) ||
+    (e && e.parameter && e.parameter.token) || "";
+  var auth = validateAuthorization(tokenProvided);
+  if (!auth || !auth.valid) {
+    return {
+      requested: true,
+      authorized: false,
+      allowClientOverlap: false,
+      error: (auth && auth.error) || "Sessão administrativa expirada ou inválida. Faça login novamente no painel."
+    };
+  }
+
+  return {
+    requested: true,
+    authorized: true,
+    allowClientOverlap: Boolean(data.allowClientOverlap === true || data.allowClientOverlap === "true"),
+    error: null
+  };
+}
+
 function validateAgainstSavedSchedule(dateKey, timeKey, durationMinutes) {
   var config = getScheduleConfigData();
   var start = timeToMinutes(timeKey);
@@ -3589,36 +3620,52 @@ function doPost(e) {
         return responseJSON({ status: "error", message: "Horário inválido. Use o formato HH:mm." });
       }
 
-      // Enforce persisted weekly hours and date/time blocks on the authoritative
-      // booking endpoint, not only in the public calendar UI.
-      var savedScheduleValidation = validateAgainstSavedSchedule(
-        requestedDateKey, requestedTimeKey, requestedServiceDuration
-      );
-      if (!savedScheduleValidation.allowed) {
+      var adminBookingOverride = resolveAdminBookingOverride_(data, e);
+      if (adminBookingOverride.requested && !adminBookingOverride.authorized) {
         return responseJSON({
           status: "error",
           success: false,
           persisted: false,
-          conflict: true,
-          code: "SLOT_UNAVAILABLE",
-          message: savedScheduleValidation.message
+          code: "ADMIN_AUTH_REQUIRED",
+          message: adminBookingOverride.error
         });
       }
+      var isAuthorizedAdminBooking = adminBookingOverride.authorized;
+      var allowAdminClientOverlap = adminBookingOverride.allowClientOverlap;
 
-      // Final server-side check against the real Google Calendar immediately
-      // before persistence. This prevents a booking even if the UI is stale.
-      var googleCalendarValidation = validateAgainstGoogleCalendar(
-        requestedDateKey, requestedTimeKey, requestedServiceDuration
-      );
-      if (!googleCalendarValidation.allowed) {
-        return responseJSON({
-          status: "error",
-          success: false,
-          persisted: false,
-          conflict: true,
-          code: "SLOT_UNAVAILABLE",
-          message: googleCalendarValidation.message
-        });
+      // Enforce persisted weekly hours, date/time blocks and Google Calendar busy events
+      // on public bookings. Authenticated administrators creating manual bookings from
+      // the admin panel may schedule regardless of closed hours, breaks or calendar blocks.
+      if (!isAuthorizedAdminBooking) {
+        var savedScheduleValidation = validateAgainstSavedSchedule(
+          requestedDateKey, requestedTimeKey, requestedServiceDuration
+        );
+        if (!savedScheduleValidation.allowed) {
+          return responseJSON({
+            status: "error",
+            success: false,
+            persisted: false,
+            conflict: true,
+            code: "SLOT_UNAVAILABLE",
+            message: savedScheduleValidation.message
+          });
+        }
+
+        // Final server-side check against the real Google Calendar immediately
+        // before persistence. This prevents a booking even if the UI is stale.
+        var googleCalendarValidation = validateAgainstGoogleCalendar(
+          requestedDateKey, requestedTimeKey, requestedServiceDuration
+        );
+        if (!googleCalendarValidation.allowed) {
+          return responseJSON({
+            status: "error",
+            success: false,
+            persisted: false,
+            conflict: true,
+            code: "SLOT_UNAVAILABLE",
+            message: googleCalendarValidation.message
+          });
+        }
       }
 
       var location = data.appointmentLocation === undefined ? "salon" : String(data.appointmentLocation).trim();
@@ -3704,7 +3751,8 @@ function doPost(e) {
             }
           }
         }
-        if (allDayBlocked || slotBlocked || activeBookingConflict) {
+        var blockConflict = !isAuthorizedAdminBooking && (allDayBlocked || slotBlocked);
+        if (blockConflict) {
           return responseJSON({
             status: "error",
             success: false,
@@ -3713,9 +3761,35 @@ function doPost(e) {
             code: "SLOT_UNAVAILABLE",
             message: allDayBlocked
               ? "Esta data está bloqueada para atendimentos. Escolha outro dia."
-              : slotBlocked
-                ? "Este intervalo está bloqueado. Escolha outro horário."
-                : "Este horário acabou de ser reservado. Por favor, escolha outro horário."
+              : "Este intervalo está bloqueado. Escolha outro horário."
+          });
+        }
+        if (activeBookingConflict && (!isAuthorizedAdminBooking || !allowAdminClientOverlap)) {
+          if (isAuthorizedAdminBooking) {
+            var conflictClientName = String(existing[i][1] || "").trim();
+            var conflictTimeDisplay = existingTimeKey || existingTimeRaw;
+            return responseJSON({
+              status: "error",
+              success: false,
+              persisted: false,
+              conflict: true,
+              clientOverlap: true,
+              code: "CLIENT_OVERLAP",
+              conflictingClientName: conflictClientName,
+              conflictingTime: conflictTimeDisplay,
+              conflictingService: existingServiceTitle,
+              message: "Já existe um atendimento agendado neste horário" +
+                (conflictClientName ? " (" + conflictClientName + " às " + conflictTimeDisplay + ")" : " (às " + conflictTimeDisplay + ")") +
+                ". Confirme se deseja encaixar mesmo assim."
+            });
+          }
+          return responseJSON({
+            status: "error",
+            success: false,
+            persisted: false,
+            conflict: true,
+            code: "SLOT_UNAVAILABLE",
+            message: "Este horário acabou de ser reservado. Por favor, escolha outro horário."
           });
         }
       }

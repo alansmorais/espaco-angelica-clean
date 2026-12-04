@@ -1,13 +1,17 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Appointment, Service, FinishingAddon, BlacklistEntry, PaymentConfig, RecurrenceConfig, ClientProfile, DayScheduleConfig, DateScheduleOverride } from '../../types';
 import { sendAppointmentWhatsAppConfirmation } from '../../services/whatsappService';
 import { calculateDeposit40, calculateFullPrepayment, formatBRL, OFFICIAL_ADMIN_CONFIRMATION_WHATSAPP_TEMPLATE } from '../../services/notificationTemplates';
 import { fetchPublicAvailability, submitManualBooking } from '../../services/emailNotificationService';
 import { getStoredAdminSessionToken } from '../../services/adminSessionStorage';
-import { calculateRecurrenceDates, validateRecurringOccurrences } from '../../services/recurrenceService';
-import { normalizeDateOverrides } from '../../services/scheduleOverrideService';
 import {
-  parseDurationMinutes,
+  AdminClientOverlapConflict,
+  calculateRecurrenceDates,
+  findRealClientOverlaps,
+  mergeAvailabilityWithAdminAppointments,
+  validateRecurringOccurrences
+} from '../../services/recurrenceService';
+import {
   calculateProcedureDuration,
   calculateEndTime,
   OFFICIAL_DURATION_MISSING_ERROR
@@ -31,6 +35,8 @@ interface ManualBookingModalProps {
   blockedDates?: string[];
   daySchedules?: DayScheduleConfig[];
   dateOverrides?: DateScheduleOverride[];
+  initialDate?: string;
+  isEncaixeMode?: boolean;
 }
 
 export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
@@ -46,7 +52,9 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
   appointments = [],
   blockedDates = [],
   daySchedules = [],
-  dateOverrides = []
+  dateOverrides = [],
+  initialDate,
+  isEncaixeMode = false
 }) => {
   const [clientName, setClientName] = useState('');
   const [clientPhone, setClientPhone] = useState('');
@@ -70,9 +78,30 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
   const [sendWhatsAppAuto, setSendWhatsAppAuto] = useState<boolean>(true);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [pendingOverlapConflicts, setPendingOverlapConflicts] = useState<AdminClientOverlapConflict[] | null>(null);
   const [persistedAppointmentId, setPersistedAppointmentId] = useState<string | null>(null);
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [isNameFocused, setIsNameFocused] = useState(false);
+  const overlapAlertRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    if (initialDate && /^\d{4}-\d{2}-\d{2}$/.test(initialDate)) {
+      setDate(initialDate);
+    }
+    setSubmitError(null);
+    setPendingOverlapConflicts(null);
+  }, [isOpen, initialDate]);
+
+  useEffect(() => {
+    setPendingOverlapConflicts(null);
+  }, [date, time, selectedServiceId, additionalServiceIds, isRecurring, recurrenceInterval, totalSessions]);
+
+  useEffect(() => {
+    if (pendingOverlapConflicts && pendingOverlapConflicts.length > 0) {
+      overlapAlertRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [pendingOverlapConflicts]);
 
   const trimmedInput = clientName.trim();
   const searchDigits = trimmedInput.replace(/\D/g, '');
@@ -98,6 +127,7 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
   const handleClose = () => {
     if (isSubmitting) return;
     setSubmitError(null);
+    setPendingOverlapConflicts(null);
     onClose();
   };
 
@@ -141,14 +171,19 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
         dateOverrides,
         blockedDates,
         appointments,
+        ignoreScheduleAndBlocks: true,
         options: {
           clientName: clientName.trim(),
           serviceTitle: serv.title
         }
       });
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const formatDateBR = (isoDate: string) => {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(isoDate || '').trim());
+    return match ? `${match[3]}/${match[2]}/${match[1]}` : isoDate;
+  };
+
+  const submitBooking = async (allowClientOverlap: boolean) => {
     // GitHub Pages uses the official Google Apps Script backend. Do not block
     // manual bookings by hostname; submitManualBooking must confirm persisted=true.
     setSubmitError(null);
@@ -185,97 +220,48 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
       return;
     }
 
-    // Atualiza a disponibilidade usando a mesma consulta em tempo real do agendamento público.
-    // Se a consulta falhar, mantém os dados já carregados no painel, sem inventar disponibilidade.
-    let currentAppointments = appointments;
-    let currentBlockedDates = blockedDates;
-    let currentDateOverrides = dateOverrides;
-    try {
-      const freshAvailability = await fetchPublicAvailability();
-      if (freshAvailability.success) {
-        if (Array.isArray(freshAvailability.appointments)) {
-          currentAppointments = freshAvailability.appointments;
-        }
-        if (Array.isArray(freshAvailability.blockedDates)) {
-          currentBlockedDates = freshAvailability.blockedDates;
-        }
-        if (freshAvailability.weeklySchedule && Array.isArray(freshAvailability.weeklySchedule.dateOverrides)) {
-          currentDateOverrides = normalizeDateOverrides(freshAvailability.weeklySchedule.dateOverrides);
-        }
-      }
-    } catch (error) {
-      console.warn('[ManualBooking] Não foi possível atualizar a disponibilidade; usando dados já carregados.', error);
-    }
-
-    // Revalida toda a série com os dados mais recentes da mesma disponibilidade pública.
-    const currentRecurrenceValidation = isRecurring
-      ? validateRecurringOccurrences({
-          baseDate: date.trim(),
-          time: time.trim(),
-          durationMinutes: procedureDuration.totalMinutes,
-          frequencyOrType: recurrenceInterval,
-          totalSessions,
-          daySchedules,
-          dateOverrides: currentDateOverrides,
-          blockedDates: currentBlockedDates,
-          appointments: currentAppointments,
-          options: { clientName: clientName.trim(), serviceTitle: serv.title }
+    const finalServiceTitle = [serv.title, ...additionalServices.map(service => service.title)].join(' + ');
+    const recurrenceUpcomingDates = isRecurring
+      ? calculateRecurrenceDates(date.trim(), recurrenceInterval, totalSessions, {
+          clientName: trimmedName,
+          serviceTitle: finalServiceTitle
         })
-      : null;
+      : undefined;
 
-    if (currentRecurrenceValidation && !currentRecurrenceValidation.valid) {
-      setSubmitError(currentRecurrenceValidation.error || 'Conflito detectado na série recorrente. Por favor, escolha outro dia ou horário.');
-      return;
-    }
+    // A administradora pode agendar livremente fora do expediente, em pausas, dias fechados ou bloqueios.
+    // Só exibimos um aviso rápido (com confirmação em 1 clique) se houver sobreposição com outra cliente real.
+    if (!allowClientOverlap) {
+      let mergedAppointments = appointments;
+      try {
+        const freshAvailability = await fetchPublicAvailability();
+        if (freshAvailability.success && Array.isArray(freshAvailability.appointments)) {
+          mergedAppointments = mergeAvailabilityWithAdminAppointments(
+            appointments,
+            freshAvailability.appointments
+          );
+        }
+      } catch (error) {
+        console.warn('[ManualBooking] Não foi possível atualizar a disponibilidade; usando dados já carregados.', error);
+      }
 
-    // Check overlap with existing appointments or blocked dates
-    const timeToMinutes = (val: string): number | null => {
-      const match = /^(\d{1,2}):(\d{2})$/.exec(String(val || '').trim());
-      if (!match) return null;
-      const h = Number(match[1]), m = Number(match[2]);
-      return h <= 23 && m <= 59 ? h * 60 + m : null;
-    };
-    const reqStart = timeToMinutes(time.trim());
-    const reqDuration = procedureDuration.totalMinutes;
-    const reqEnd = reqStart !== null ? reqStart + reqDuration : null;
+      const targetDates = isRecurring && recurrenceUpcomingDates
+        ? [date.trim(), ...recurrenceUpcomingDates]
+        : [date.trim()];
 
-    if (reqStart !== null && reqEnd !== null) {
-      const targetDateKey = date.trim();
-      const isDateBlk = (currentBlockedDates || []).some(bd => bd === targetDateKey);
-      if (isDateBlk) {
-        setSubmitError('Esta data está bloqueada para atendimentos. Escolha outro dia.');
+      const clientOverlaps = findRealClientOverlaps({
+        dates: targetDates,
+        time: time.trim(),
+        durationMinutes: procedureDuration.totalMinutes,
+        appointments: mergedAppointments
+      });
+
+      if (clientOverlaps.length > 0) {
+        setPendingOverlapConflicts(clientOverlaps);
         return;
       }
-
-      if (currentAppointments && currentAppointments.length > 0) {
-        const conflict = currentAppointments.find(a => {
-          if (a.status === 'cancelado' || a.status === 'teste_sistema') return false;
-          if (String(a.date || '').trim() !== targetDateKey) return false;
-          const raw = String(a.time || '').trim();
-          if (a.status === 'bloqueado') {
-            if (['dia inteiro', 'dia todo', 'all day'].includes(raw.toLowerCase())) return true;
-            const interval = /^(\d{1,2}:\d{2})\s*(?:às|as|-)\s*(\d{1,2}:\d{2})$/i.exec(raw);
-            if (interval) {
-              const bs = timeToMinutes(interval[1]), be = timeToMinutes(interval[2]);
-              return bs !== null && be !== null && reqStart < be && reqEnd > bs;
-            }
-            return false;
-          }
-          const oStart = timeToMinutes(raw);
-          if (oStart === null) return false;
-          const oDur = parseDurationMinutes(a.serviceDuration);
-          if (!oDur || oDur <= 0) return false;
-          const oEnd = oStart + oDur;
-          return reqStart < oEnd && reqEnd > oStart;
-        });
-
-        if (conflict) {
-          setSubmitError('Este horário acabou de ser reservado ou se sobrepõe a outro agendamento. Por favor, escolha outro horário.');
-          return;
-        }
-      }
     }
 
+    setPendingOverlapConflicts(null);
     setIsSubmitting(true);
 
     // Reuse appointmentId across retries to prevent duplicate Google Sheets records
@@ -284,7 +270,6 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
       setPersistedAppointmentId(appointmentId);
     }
 
-    const finalServiceTitle = [serv.title, ...additionalServices.map(service => service.title)].join(' + ');
     const seriesId = `series-${Date.now()}`;
     const freqDays = recurrenceInterval === 'weekly' ? 7 : recurrenceInterval === 'biweekly' ? 14 : 30;
     const freqLabel = recurrenceInterval === 'weekly'
@@ -292,13 +277,6 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
       : recurrenceInterval === 'biweekly'
       ? 'Semanal (a cada 2 semanas / quinzenal)'
       : 'Mensal (mesmo dia do mês)';
-
-    const recurrenceUpcomingDates = isRecurring
-      ? calculateRecurrenceDates(date.trim(), recurrenceInterval, totalSessions, {
-          clientName: trimmedName,
-          serviceTitle: finalServiceTitle
-        })
-      : undefined;
 
     const recurrenceConfig: RecurrenceConfig | undefined = isRecurring
       ? {
@@ -326,7 +304,7 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
       customRequest: customRequest.trim() || undefined,
       appointmentLocation,
       homeAddress: appointmentLocation === 'home' ? homeAddress.trim() : undefined,
-      serviceTitle: [serv.title, ...additionalServices.map(service => service.title)].join(' + '),
+      serviceTitle: finalServiceTitle,
       servicePrice: `R$ ${formatBRL(totalPrice)}`,
       serviceDuration: procedureDuration.formatted,
       date: date.trim(),
@@ -352,10 +330,27 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
     try {
       const token = getStoredAdminSessionToken(adminSessionToken);
 
-      const dispatchResult = await submitManualBooking(newApt, token);
+      const dispatchResult = await submitManualBooking(newApt, token, {
+        adminOverride: true,
+        allowClientOverlap
+      });
 
       if (!dispatchResult.success || dispatchResult.persisted !== true) {
         setIsSubmitting(false);
+        if (dispatchResult.clientOverlap || dispatchResult.code === 'CLIENT_OVERLAP') {
+          setPendingOverlapConflicts([
+            {
+              session: 1,
+              date: date.trim(),
+              clientName: dispatchResult.conflictingClientName || '',
+              time: dispatchResult.conflictingTime || time.trim(),
+              endTime: '',
+              serviceTitle: dispatchResult.conflictingService || '',
+              appointmentId: ''
+            }
+          ]);
+          return;
+        }
         setSubmitError(
           dispatchResult.message ||
             'Falha ao persistir agendamento no Google Sheets. O servidor não confirmou a gravação.'
@@ -384,7 +379,10 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
               currentSession: sessionNum
             }
           };
-          void submitManualBooking(subApt, token).catch(e => console.warn('Falha ao persistir sessão futura:', e));
+          void submitManualBooking(subApt, token, {
+            adminOverride: true,
+            allowClientOverlap
+          }).catch(e => console.warn('Falha ao persistir sessão futura:', e));
         }
       }
 
@@ -407,6 +405,7 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
       setClientEmail('');
       setNotes('');
       setPersistedAppointmentId(null);
+      setPendingOverlapConflicts(null);
       setSubmitError(null);
       setIsSubmitting(false);
 
@@ -422,14 +421,21 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
     }
   };
 
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitBooking(false);
+  };
+
   return (
     <div className="fixed inset-0 z-50 bg-[#49382E]/50 backdrop-blur-md flex items-center justify-center p-4">
       <div className="bg-[#FFFFFF] p-6 sm:p-8 rounded-3xl max-w-lg w-full border border-[#E8D9B5] shadow-2xl relative max-h-[90vh] overflow-y-auto">
         <div className="flex items-center justify-between pb-3 border-b border-[#E8D9B5] mb-5">
           <div className="flex items-center gap-2">
-            <span className="material-symbols-outlined text-[#D4AF37] text-[24px]">add_circle</span>
+            <span className="material-symbols-outlined text-[#D4AF37] text-[24px]">
+              {isEncaixeMode ? 'flash_on' : 'add_circle'}
+            </span>
             <h3 className="font-syne text-lg sm:text-xl text-[#49382E] font-bold">
-              Novo Agendamento Manual
+              {isEncaixeMode ? 'Encaixe / Agendamento Manual' : 'Novo Agendamento Manual'}
             </h3>
           </div>
           <button
@@ -612,27 +618,33 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
             )}
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-[#49382E] font-semibold mb-1">Data</label>
-              <input
-                type="date"
-                value={date}
-                onChange={e => setDate(e.target.value)}
-                min={new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' })}
-                className="w-full px-4 py-2.5 rounded-xl bg-[#FDFBF9] text-[#49382E] border border-[#E8D9B5] focus:outline-none focus:border-[#D4AF37] text-base sm:text-sm min-h-[44px]"
-              />
+          <div className="space-y-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[#49382E] font-semibold mb-1">Data</label>
+                <input
+                  type="date"
+                  value={date}
+                  onChange={e => setDate(e.target.value)}
+                  min={new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' })}
+                  className="w-full px-4 py-2.5 rounded-xl bg-[#FDFBF9] text-[#49382E] border border-[#E8D9B5] focus:outline-none focus:border-[#D4AF37] text-base sm:text-sm min-h-[44px]"
+                />
+              </div>
+              <div>
+                <label className="block text-[#49382E] font-semibold mb-1">Horário</label>
+                <input
+                  type="time"
+                  value={time}
+                  onChange={e => setTime(e.target.value)}
+                  placeholder="Ex: 14:30"
+                  className="w-full px-4 py-2.5 rounded-xl bg-[#FDFBF9] text-[#49382E] border border-[#E8D9B5] focus:outline-none focus:border-[#D4AF37] text-base sm:text-sm min-h-[44px]"
+                />
+              </div>
             </div>
-            <div>
-              <label className="block text-[#49382E] font-semibold mb-1">Horário</label>
-              <input
-                type="time"
-                value={time}
-                onChange={e => setTime(e.target.value)}
-                placeholder="Ex: 14:30"
-                className="w-full px-4 py-2.5 rounded-xl bg-[#FDFBF9] text-[#49382E] border border-[#E8D9B5] focus:outline-none focus:border-[#D4AF37] text-base sm:text-sm min-h-[44px]"
-              />
-            </div>
+            <p className="text-[11px] text-[#786C63] flex items-center gap-1.5">
+              <span className="material-symbols-outlined text-[#D4AF37] text-[15px] shrink-0">verified_user</span>
+              <span>Modo administradora: você pode agendar em qualquer dia ou horário (inclusive pausas, dias fechados e bloqueios). Se houver outra cliente no mesmo horário, avisaremos antes de salvar.</span>
+            </p>
           </div>
 
           {/* Agendamento Recorrente */}
@@ -720,13 +732,16 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
                       })}
                     </div>
                     {recurrenceValidation.conflicts.length > 0 && (
-                      <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-300 text-rose-800 text-[11px] leading-relaxed">
-                        <strong className="block mb-0.5">Aviso de Conflito para a Angélica:</strong>
+                      <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 text-[11px] leading-relaxed">
+                        <strong className="block mb-0.5">Aviso de Sobreposição com Outra Cliente:</strong>
                         {recurrenceValidation.conflicts.map(c => (
                           <div key={c.session} className="text-[10px]">
-                            • Sessão {c.session} ({c.date}): {c.reason}
+                            • Sessão {c.session} ({formatDateBR(c.date)}): {c.reason}
                           </div>
                         ))}
+                        <span className="block mt-1 text-[10px] text-amber-800">
+                          Ao salvar, você poderá confirmar o encaixe mesmo assim em 1 clique.
+                        </span>
                       </div>
                     )}
                   </div>
@@ -834,6 +849,55 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
               <div className="w-9 h-5 bg-[#E8D9B5] peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-[#25D366]"></div>
             </label>
           </div>
+
+          {pendingOverlapConflicts && pendingOverlapConflicts.length > 0 && (
+            <div
+              ref={overlapAlertRef}
+              role="alert"
+              className="p-4 rounded-2xl bg-amber-50 border-2 border-amber-400 text-amber-950 text-xs space-y-3 shadow-sm"
+            >
+              <div className="flex items-start gap-2.5">
+                <span className="material-symbols-outlined text-[22px] text-amber-600 shrink-0 mt-0.5">warning</span>
+                <div className="space-y-1">
+                  <strong className="block text-sm font-bold text-amber-950">
+                    Já existe atendimento agendado nesse horário
+                  </strong>
+                  <p className="text-amber-900 leading-relaxed">
+                    Encontramos outra cliente marcada no mesmo intervalo. Deseja confirmar o encaixe mesmo assim?
+                  </p>
+                  <ul className="space-y-1 pt-1 text-[11px] text-amber-900">
+                    {pendingOverlapConflicts.map((item, idx) => (
+                      <li key={`${item.date}-${item.appointmentId || idx}`} className="font-medium">
+                        • {isRecurring ? `Sessão ${item.session} • ` : ''}{formatDateBR(item.date)} —{' '}
+                        <strong>{item.clientName || 'Outra cliente agendada'}</strong> às{' '}
+                        {item.endTime ? `${item.time} às ${item.endTime}` : item.time}
+                        {item.serviceTitle ? ` (${item.serviceTitle})` : ''}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setPendingOverlapConflicts(null)}
+                  disabled={isSubmitting}
+                  className="px-4 py-2 rounded-full bg-white border border-amber-300 text-amber-950 font-semibold hover:bg-amber-100/60 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  Alterar Horário
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void submitBooking(true)}
+                  disabled={isSubmitting}
+                  className="px-5 py-2 rounded-full bg-amber-500 hover:bg-amber-600 text-white font-bold shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <span className="material-symbols-outlined text-[16px]">check_circle</span>
+                  <span>Confirmar Encaixe Mesmo Assim</span>
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className="flex items-center justify-end gap-3 pt-3 border-t border-[#E8D9B5]">
             <button

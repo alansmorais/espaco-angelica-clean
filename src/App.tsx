@@ -98,7 +98,6 @@ import { SettingsTab } from './components/Admin/SettingsTab';
 // Modals
 import { ManualBookingModal } from './components/Modals/ManualBookingModal';
 import { BlockScheduleModal, BlockScheduleData } from './components/Modals/BlockScheduleModal';
-import { ExtraEncaixeModal } from './components/Modals/ExtraEncaixeModal';
 import { NewClientModal } from './components/Modals/NewClientModal';
 import { NewBookingBellModal } from './components/Modals/NewBookingBellModal';
 import { expandRecurringAppointments, updateRecurringSeries, cancelRecurringSeries } from './services/recurrenceService';
@@ -860,10 +859,17 @@ export default function App() {
   });
   const [faqModalOpen, setFaqModalOpen] = useState<boolean>(false);
   const [manualBookingModalOpen, setManualBookingModalOpen] = useState<boolean>(false);
+  const [manualBookingInitialDate, setManualBookingInitialDate] = useState<string | undefined>(undefined);
+  const [manualBookingEncaixeMode, setManualBookingEncaixeMode] = useState<boolean>(false);
   const [blockModalOpen, setBlockModalOpen] = useState<boolean>(false);
   const [blockModalInitialDate, setBlockModalInitialDate] = useState<string | undefined>(undefined);
-  const [encaixeModalOpen, setEncaixeModalOpen] = useState<boolean>(false);
   const [newClientModalOpen, setNewClientModalOpen] = useState<boolean>(false);
+
+  const openManualBookingModal = (options?: { date?: string; encaixe?: boolean }) => {
+    setManualBookingInitialDate(options?.date);
+    setManualBookingEncaixeMode(Boolean(options?.encaixe));
+    setManualBookingModalOpen(true);
+  };
 
   // Disable service writes during the isolated read-only preview.
   const handleUpdateService = async (updated: Service) => {
@@ -1150,32 +1156,6 @@ export default function App() {
     return { success: true };
   };
 
-  const handleExtraEncaixeConfirm = (name: string, procedure: string, dateTime: string, feeApplied: boolean) => {
-    const encaixePrice = feeApplied ? 265 : 220;
-    const encaixeApt: Appointment = {
-      id: `encaixe-${Date.now()}`,
-      clientName: name,
-      clientPhone: '',
-      serviceTitle: `${procedure} ${feeApplied ? '(+ Taxa Urgência)' : ''}`,
-      servicePrice: feeApplied ? 'R$ 265,00' : 'R$ 220,00',
-      serviceDuration: '1h 30min',
-      date: dateTime.split('•')[0]?.trim() || 'Qua, 13 Nov',
-      time: dateTime.split('•')[1]?.trim() || '20:15',
-      status: 'pendente_pix',
-      depositAmount: calculateDeposit40(encaixePrice),
-      depositStatus: 'pendente',
-      paymentMode: 'sinal_40',
-      isVip: true,
-      clientInitials: name
-        .split(' ')
-        .map(n => n[0])
-        .slice(0, 2)
-        .join('')
-        .toUpperCase()
-    };
-    setAppointments(prev => [encaixeApt, ...prev]);
-  };
-
   const pendingPixCount = appointments.filter(
     a => a.status === 'pendente_pix' || a.depositStatus === 'pendente'
   ).length;
@@ -1388,7 +1368,7 @@ export default function App() {
           <div className="flex-1 xl:pl-72 flex flex-col min-w-0 min-h-screen">
             {/* Admin Header */}
             <AdminHeader
-              onOpenManualBooking={() => setManualBookingModalOpen(true)}
+              onOpenManualBooking={() => openManualBookingModal()}
               onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
               onSwitchToPublic={handleViewAsClient}
               searchQuery={adminSearch}
@@ -1479,7 +1459,7 @@ export default function App() {
 
               {adminTab === 'visao-geral' && (
                 <OverviewTab
-                  onOpenManualBooking={() => setManualBookingModalOpen(true)}
+                  onOpenManualBooking={() => openManualBookingModal()}
                   onNavigateToTab={setAdminTab}
                   onSelectAppointmentForReview={_name => {
                     setAdminTab('gestao-clientes');
@@ -1507,7 +1487,7 @@ export default function App() {
                     setBlockModalInitialDate(date);
                     setBlockModalOpen(true);
                   }}
-                  onOpenExtraEncaixeModal={() => setEncaixeModalOpen(true)}
+                  onOpenExtraEncaixeModal={(date) => openManualBookingModal({ date, encaixe: true })}
                   onOpenScheduleSettings={() => setAdminTab('configuracoes')}
                   onSelectClientForDossier={_name => {
                     setAdminTab('gestao-clientes');
@@ -1536,7 +1516,7 @@ export default function App() {
                   clients={clients}
                   onOpenNewClientModal={() => setNewClientModalOpen(true)}
                   onBookNextForClient={_client => {
-                    setManualBookingModalOpen(true);
+                    openManualBookingModal();
                   }}
                   onUpdateClient={handleUpdateClient}
                   onDeleteClient={handleDeleteClient}
@@ -1603,7 +1583,11 @@ export default function App() {
 
       <ManualBookingModal
         isOpen={manualBookingModalOpen}
-        onClose={() => setManualBookingModalOpen(false)}
+        onClose={() => {
+          setManualBookingModalOpen(false);
+          setManualBookingEncaixeMode(false);
+          setManualBookingInitialDate(undefined);
+        }}
         onSaveAppointment={handleManualBookingSave}
         services={services}
         addons={finishingAddons}
@@ -1615,6 +1599,8 @@ export default function App() {
         blockedDates={publicBlockedDates}
         daySchedules={daySchedules}
         dateOverrides={dateScheduleOverrides}
+        initialDate={manualBookingInitialDate}
+        isEncaixeMode={manualBookingEncaixeMode}
       />
 
       <BlockScheduleModal
@@ -1622,12 +1608,6 @@ export default function App() {
         onClose={() => setBlockModalOpen(false)}
         onConfirmBlock={handleBlockConfirm}
         initialDate={blockModalInitialDate}
-      />
-
-      <ExtraEncaixeModal
-        isOpen={encaixeModalOpen}
-        onClose={() => setEncaixeModalOpen(false)}
-        onConfirmEncaixe={handleExtraEncaixeConfirm}
       />
 
       <NewClientModal

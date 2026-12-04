@@ -169,12 +169,128 @@ export interface SlotValidationParams {
   appointments?: Appointment[];
   excludeAppointmentId?: string;
   seriesId?: string;
+  ignoreScheduleAndBlocks?: boolean;
 }
 
 export interface SlotValidationResult {
   valid: boolean;
   reason?: string;
   conflictingAppointment?: Appointment;
+}
+
+export interface AdminClientOverlapConflict {
+  session: number;
+  date: string;
+  clientName: string;
+  time: string;
+  endTime: string;
+  serviceTitle: string;
+  appointmentId: string;
+}
+
+export function isRealScheduledClientAppointment(apt: Partial<Appointment> | null | undefined): boolean {
+  if (!apt) return false;
+  const status = String(apt.status || '').toLowerCase();
+  if (status === 'cancelado' || status === 'teste_sistema' || status === 'bloqueado') {
+    return false;
+  }
+  const id = String(apt.id || '').trim().toLowerCase();
+  if (id.startsWith('gcal-busy-') || id.startsWith('apt-block-')) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Combina os slots mais recentes vindos de getPublicAvailability (fonte em tempo real)
+ * com os agendamentos carregados no painel administrativo (para preservar nome da cliente e serviço).
+ */
+export function mergeAvailabilityWithAdminAppointments(
+  adminAppointments: Appointment[],
+  freshAvailabilityAppointments?: Appointment[]
+): Appointment[] {
+  if (!Array.isArray(freshAvailabilityAppointments)) {
+    return adminAppointments;
+  }
+
+  const adminById = new Map<string, Appointment>();
+  for (const apt of adminAppointments) {
+    if (apt?.id) adminById.set(String(apt.id).trim().toLowerCase(), apt);
+  }
+
+  return freshAvailabilityAppointments.map(slot => {
+    const key = String(slot.id || '').trim().toLowerCase();
+    const existingAdmin = key ? adminById.get(key) : undefined;
+    if (!existingAdmin) return slot;
+    return {
+      ...slot,
+      clientName: existingAdmin.clientName || slot.clientName,
+      serviceTitle: existingAdmin.serviceTitle || slot.serviceTitle,
+      serviceDuration: slot.serviceDuration || existingAdmin.serviceDuration,
+      recurrence: existingAdmin.recurrence || slot.recurrence
+    };
+  });
+}
+
+/**
+ * Verifica exclusivamente sobreposições com agendamentos reais de outras clientes.
+ * Ignora expediente semanal, pausas, dias fechados, datas especiais, bloqueios manuais e Google Agenda.
+ */
+export function findRealClientOverlaps(params: {
+  dates: string[];
+  time: string;
+  durationMinutes: number;
+  appointments?: Appointment[];
+  excludeAppointmentId?: string;
+  seriesId?: string;
+}): AdminClientOverlapConflict[] {
+  const {
+    dates,
+    time,
+    durationMinutes,
+    appointments = [],
+    excludeAppointmentId,
+    seriesId
+  } = params;
+
+  const startMinutes = timeToMinutes(time);
+  if (startMinutes === null || !durationMinutes || durationMinutes <= 0) {
+    return [];
+  }
+  const endMinutes = startMinutes + durationMinutes;
+  const conflicts: AdminClientOverlapConflict[] = [];
+
+  dates.forEach((rawDate, index) => {
+    const normalizedDate = normalizeToISODate(rawDate);
+    if (!normalizedDate) return;
+
+    for (const apt of appointments) {
+      if (excludeAppointmentId && apt.id === excludeAppointmentId) continue;
+      if (seriesId && apt.recurrence?.seriesId === seriesId) continue;
+      if (!isRealScheduledClientAppointment(apt)) continue;
+      if (!areDatesEqual(apt.date, normalizedDate)) continue;
+
+      const aptStart = timeToMinutes(apt.time);
+      if (aptStart === null) continue;
+      const aptDuration = parseDurationMinutes(apt.serviceDuration) || 45;
+      const aptEnd = aptStart + aptDuration;
+
+      const overlap = Math.max(startMinutes, aptStart) < Math.min(endMinutes, aptEnd);
+      if (overlap) {
+        conflicts.push({
+          session: index + 1,
+          date: normalizedDate,
+          clientName: String(apt.clientName || '').trim(),
+          time: String(apt.time || '').trim(),
+          endTime: minutesToTime(aptEnd) || '',
+          serviceTitle: String(apt.serviceTitle || '').trim(),
+          appointmentId: String(apt.id || '')
+        });
+      }
+    }
+  });
+
+  return conflicts;
 }
 
 /**
@@ -193,7 +309,8 @@ export function validateOccurrenceSlot(params: SlotValidationParams): SlotValida
     blockedDates = [],
     appointments = [],
     excludeAppointmentId,
-    seriesId
+    seriesId,
+    ignoreScheduleAndBlocks = false
   } = params;
 
   const normalizedDate = normalizeToISODate(date);
@@ -206,90 +323,92 @@ export function validateOccurrenceSlot(params: SlotValidationParams): SlotValida
   }
   const endMinutes = startMinutes + durationMinutes;
 
-  // 1. Verificação de Horário de Funcionamento (exceções por data têm precedência sobre daySchedules)
-  const dateOverride = findDateScheduleOverride(dateOverrides, normalizedDate);
-  if (dateOverride) {
-    if (!dateOverride.isOpen || dateOverride.intervals.length === 0) {
-      return {
-        valid: false,
-        reason: `O salão está fechado na data selecionada${dateOverride.label ? ` (${dateOverride.label})` : ''}.`
-      };
-    }
-    if (!doesIntervalFitOperatingHours(startMinutes, endMinutes, dateOverride.intervals)) {
-      return {
-        valid: false,
-        reason: `Horário (${time} às ${minutesToTime(endMinutes)}) fora do expediente especial (${formatDateOverrideIntervals(dateOverride.intervals)}).`
-      };
-    }
-  } else if (daySchedules.length > 0) {
-    const dayKey = getDayKeyForISODate(normalizedDate);
-    const dayConfig = daySchedules.find(d => d.dayKey === dayKey);
-    if (dayConfig) {
-      if (!dayConfig.isOpen) {
+  if (!ignoreScheduleAndBlocks) {
+    // 1. Verificação de Horário de Funcionamento (exceções por data têm precedência sobre daySchedules)
+    const dateOverride = findDateScheduleOverride(dateOverrides, normalizedDate);
+    if (dateOverride) {
+      if (!dateOverride.isOpen || dateOverride.intervals.length === 0) {
         return {
           valid: false,
-          reason: `O salão está fechado no dia selecionado (${dayConfig.dayLabel || dayKey}).`
+          reason: `O salão está fechado na data selecionada${dateOverride.label ? ` (${dateOverride.label})` : ''}.`
         };
       }
-      const dayIntervals = getDayConfigIntervals(dayConfig);
-      if (!doesIntervalFitOperatingHours(startMinutes, endMinutes, dayIntervals)) {
+      if (!doesIntervalFitOperatingHours(startMinutes, endMinutes, dateOverride.intervals)) {
         return {
           valid: false,
-          reason: `Horário (${time} às ${minutesToTime(endMinutes)}) fora do expediente (${formatDateOverrideIntervals(dayIntervals) || `${dayConfig.openTime} às ${dayConfig.closeTime}`}).`
+          reason: `Horário (${time} às ${minutesToTime(endMinutes)}) fora do expediente especial (${formatDateOverrideIntervals(dateOverride.intervals)}).`
         };
       }
-    }
-  }
-
-  // 2. Verificação de Bloqueios Manuais (blockedDates)
-  const normalizedKey = normalizeDateKey(normalizedDate);
-  const isDirectlyBlocked = blockedDates.some(b => {
-    const bKey = normalizeDateKey(b);
-    return bKey === normalizedKey || b === normalizedDate;
-  });
-  if (isDirectlyBlocked) {
-    return {
-      valid: false,
-      reason: `A data ${normalizedDate} possui um bloqueio manual na agenda.`
-    };
-  }
-
-  // 3. Verificação de Bloqueios Administrativos na lista de agendamentos (status === 'bloqueado')
-  for (const apt of appointments) {
-    if (apt.id === excludeAppointmentId) continue;
-    if (apt.status !== 'bloqueado') continue;
-
-    if (areDatesEqual(apt.date, normalizedDate)) {
-      const aptTimeStr = String(apt.time || '').trim().toLowerCase();
-      // Bloqueio de dia inteiro
-      if (!aptTimeStr || aptTimeStr === 'dia todo' || aptTimeStr === 'fechado') {
-        return {
-          valid: false,
-          reason: `A data ${normalizedDate} está bloqueada pelo administrador (${apt.blockReason || 'Bloqueio administrativo'}).`
-        };
-      }
-
-      // Bloqueio de intervalo (ex: "12:00 às 15:30" ou horário único)
-      let blockStart: number | null = null;
-      let blockEnd: number | null = null;
-
-      const intervalMatch = aptTimeStr.match(/^(\d{1,2}:\d{2})\s*(?:às|as|-)\s*(\d{1,2}:\d{2})/);
-      if (intervalMatch) {
-        blockStart = timeToMinutes(intervalMatch[1]);
-        blockEnd = timeToMinutes(intervalMatch[2]);
-      } else {
-        blockStart = timeToMinutes(aptTimeStr);
-        const blockDuration = parseDurationMinutes(apt.serviceDuration) || 30;
-        if (blockStart !== null) blockEnd = blockStart + blockDuration;
-      }
-
-      if (blockStart !== null && blockEnd !== null) {
-        const overlap = Math.max(startMinutes, blockStart) < Math.min(endMinutes, blockEnd);
-        if (overlap) {
+    } else if (daySchedules.length > 0) {
+      const dayKey = getDayKeyForISODate(normalizedDate);
+      const dayConfig = daySchedules.find(d => d.dayKey === dayKey);
+      if (dayConfig) {
+        if (!dayConfig.isOpen) {
           return {
             valid: false,
-            reason: `Horário coincide com bloqueio administrativo (${apt.time} - ${apt.blockReason || 'Indisponível'}).`
+            reason: `O salão está fechado no dia selecionado (${dayConfig.dayLabel || dayKey}).`
           };
+        }
+        const dayIntervals = getDayConfigIntervals(dayConfig);
+        if (!doesIntervalFitOperatingHours(startMinutes, endMinutes, dayIntervals)) {
+          return {
+            valid: false,
+            reason: `Horário (${time} às ${minutesToTime(endMinutes)}) fora do expediente (${formatDateOverrideIntervals(dayIntervals) || `${dayConfig.openTime} às ${dayConfig.closeTime}`}).`
+          };
+        }
+      }
+    }
+
+    // 2. Verificação de Bloqueios Manuais (blockedDates)
+    const normalizedKey = normalizeDateKey(normalizedDate);
+    const isDirectlyBlocked = blockedDates.some(b => {
+      const bKey = normalizeDateKey(b);
+      return bKey === normalizedKey || b === normalizedDate;
+    });
+    if (isDirectlyBlocked) {
+      return {
+        valid: false,
+        reason: `A data ${normalizedDate} possui um bloqueio manual na agenda.`
+      };
+    }
+
+    // 3. Verificação de Bloqueios Administrativos na lista de agendamentos (status === 'bloqueado')
+    for (const apt of appointments) {
+      if (apt.id === excludeAppointmentId) continue;
+      if (apt.status !== 'bloqueado') continue;
+
+      if (areDatesEqual(apt.date, normalizedDate)) {
+        const aptTimeStr = String(apt.time || '').trim().toLowerCase();
+        // Bloqueio de dia inteiro
+        if (!aptTimeStr || aptTimeStr === 'dia todo' || aptTimeStr === 'fechado') {
+          return {
+            valid: false,
+            reason: `A data ${normalizedDate} está bloqueada pelo administrador (${apt.blockReason || 'Bloqueio administrativo'}).`
+          };
+        }
+
+        // Bloqueio de intervalo (ex: "12:00 às 15:30" ou horário único)
+        let blockStart: number | null = null;
+        let blockEnd: number | null = null;
+
+        const intervalMatch = aptTimeStr.match(/^(\d{1,2}:\d{2})\s*(?:às|as|-)\s*(\d{1,2}:\d{2})/);
+        if (intervalMatch) {
+          blockStart = timeToMinutes(intervalMatch[1]);
+          blockEnd = timeToMinutes(intervalMatch[2]);
+        } else {
+          blockStart = timeToMinutes(aptTimeStr);
+          const blockDuration = parseDurationMinutes(apt.serviceDuration) || 30;
+          if (blockStart !== null) blockEnd = blockStart + blockDuration;
+        }
+
+        if (blockStart !== null && blockEnd !== null) {
+          const overlap = Math.max(startMinutes, blockStart) < Math.min(endMinutes, blockEnd);
+          if (overlap) {
+            return {
+              valid: false,
+              reason: `Horário coincide com bloqueio administrativo (${apt.time} - ${apt.blockReason || 'Indisponível'}).`
+            };
+          }
         }
       }
     }
@@ -301,7 +420,7 @@ export function validateOccurrenceSlot(params: SlotValidationParams): SlotValida
     // Ignora instâncias da mesma série se estiver editando a série
     if (seriesId && apt.recurrence?.seriesId === seriesId) continue;
 
-    if (apt.status === 'cancelado' || apt.status === 'teste_sistema') continue;
+    if (!isRealScheduledClientAppointment(apt)) continue;
 
     if (areDatesEqual(apt.date, normalizedDate)) {
       const aptStart = timeToMinutes(apt.time);
@@ -335,6 +454,7 @@ export interface RecurrenceValidationParams {
   appointments?: Appointment[];
   excludeAppointmentId?: string;
   seriesId?: string;
+  ignoreScheduleAndBlocks?: boolean;
   options?: {
     clientName?: string;
     serviceTitle?: string;
@@ -372,6 +492,7 @@ export function validateRecurringOccurrences(params: RecurrenceValidationParams)
     appointments = [],
     excludeAppointmentId,
     seriesId,
+    ignoreScheduleAndBlocks = false,
     options
   } = params;
 
@@ -392,7 +513,8 @@ export function validateRecurringOccurrences(params: RecurrenceValidationParams)
       blockedDates,
       appointments,
       excludeAppointmentId,
-      seriesId
+      seriesId,
+      ignoreScheduleAndBlocks
     });
 
     if (!validation.valid && validation.reason) {

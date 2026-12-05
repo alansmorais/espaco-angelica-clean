@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Appointment } from '../../types';
+import { Appointment, FinishingAddon, Service } from '../../types';
 import {
   isAllDayCalendarBlock,
   isPartialCalendarBlock,
@@ -7,9 +7,12 @@ import {
   formatCalendarBlockBadge,
   formatCalendarBlockExplanation
 } from '../../services/calendarBlockFormatting';
+import { resolveAppointmentFinancialSummary } from '../../services/appointmentPriceService';
 
 interface OverviewCalendarProps {
   appointments: Appointment[];
+  services?: Service[];
+  addons?: FinishingAddon[];
   onOpenAgenda: () => void;
 }
 
@@ -35,7 +38,12 @@ function parseAppointmentDate(value: string, fallbackYear: number): Date | null 
   return null;
 }
 
-export const OverviewCalendar: React.FC<OverviewCalendarProps> = ({ appointments, onOpenAgenda }) => {
+export const OverviewCalendar: React.FC<OverviewCalendarProps> = ({
+  appointments,
+  services = [],
+  addons = [],
+  onOpenAgenda
+}) => {
   const [monthOffset, setMonthOffset] = useState(0);
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const base = new Date();
@@ -108,10 +116,26 @@ export const OverviewCalendar: React.FC<OverviewCalendarProps> = ({ appointments
             <span className={`text-xs font-bold shrink-0 ${unclassified ? 'text-amber-900' : 'text-red-800'}`}>Ver →</span>
           </button>;
         })}
-        {selectedBookings.map(apt => <button key={apt.id} type="button" onClick={onOpenAgenda} className="w-full flex items-center justify-between gap-3 text-left rounded-xl p-3 mb-2 bg-[#FBF7F2] border border-[#E8D9B5] hover:bg-[#FBF2D5]">
-          <span className="min-w-0"><span className="block font-jakarta text-xs font-bold text-[#49382E] truncate">{apt.clientName} · {apt.serviceTitle}</span><span className="block font-jakarta text-[11px] text-[#786C63]">{apt.time} · {apt.status}</span></span>
-          <span className="text-xs font-bold text-[#9A7410]">Ver agenda →</span>
-        </button>)}
+        {selectedBookings.map(apt => {
+          const financial = resolveAppointmentFinancialSummary(apt, services, addons);
+          return (
+            <button key={apt.id} type="button" onClick={onOpenAgenda} className="w-full flex items-center justify-between gap-3 text-left rounded-xl p-3 mb-2 bg-[#FBF7F2] border border-[#E8D9B5] hover:bg-[#FBF2D5]">
+              <span className="min-w-0">
+                <span className="block font-jakarta text-xs font-bold text-[#49382E] truncate">{apt.clientName} · {apt.serviceTitle}</span>
+                <span className="block font-jakarta text-[11px] text-[#786C63]">
+                  {apt.time} · {apt.status}
+                  {financial.totalFormatted && (
+                    <strong className="text-[#49382E]"> · Total: {financial.totalFormatted}</strong>
+                  )}
+                  {financial.depositAmount > 0 && (
+                    <span className="text-[#9A7410]"> (Sinal: {financial.depositFormatted})</span>
+                  )}
+                </span>
+              </span>
+              <span className="text-xs font-bold text-[#9A7410] shrink-0">Ver agenda →</span>
+            </button>
+          );
+        })}
       </div>
     </section>
   );

@@ -243,8 +243,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
   }, [bookingStep, supportsAddons]);
 
   // Official finishing add-ons come exclusively from the server catalogue (`getServices.addons`).
-  // Prices, canonical IDs, and active status are never duplicated in the frontend.
-  // Finishing add-ons are price-only options and never alter the main service's official duration.
+  // Prices, canonical IDs, +30 min duration, and active status come from the server catalogue.
   const eligibleAdditionalServices = getEligibleFinishingAddons(selectedService, addons);
   useEffect(() => {
     const eligibleIds = new Set(eligibleAdditionalServices.map(addon => addon.id));
@@ -259,7 +258,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
   }, [selectedService.id, addons]);
   const additionalServices = eligibleAdditionalServices.filter(service => additionalServiceIds.includes(service.id));
   const canonicalAdditionalServiceIds = additionalServices.map(service => service.id);
-  const procedureDuration = calculateProcedureDuration(selectedService);
+  const procedureDuration = calculateProcedureDuration(selectedService, [], additionalServices);
   const combinedDurationMinutes = procedureDuration.totalMinutes || 0;
   const isDurationValid = procedureDuration.isValid && combinedDurationMinutes > 0;
 
@@ -1004,7 +1003,10 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                           ) : eligibleAdditionalServices.map(service => (
                             <label key={service.id} className="flex cursor-pointer items-start gap-3 border-b border-[#E8D9B5] py-3 text-xs last:border-0">
                               <input type="checkbox" checked={additionalServiceIds.includes(service.id)} onChange={event => setAdditionalServiceIds(current => event.target.checked ? normalizeAdditionalServiceIds([...current, service.id], selectedService.id, addons) : current.filter(id => id !== service.id))} className="mt-0.5 h-4 w-4 accent-[#D4AF37]" />
-                              <span className="min-w-0 flex-1 font-semibold text-[#49382E]">{service.title}</span>
+                              <span className="min-w-0 flex-1">
+                                <span className="block font-semibold text-[#49382E]">{service.title}</span>
+                                <span className="block text-[11px] text-[#786C63]">+{service.durationMinutes || 30} min no atendimento</span>
+                              </span>
                               <strong className="whitespace-nowrap text-[#49382E]">{service.priceFormatted}</strong>
                             </label>
                           ))}

@@ -350,11 +350,11 @@ test('updateAppointment normalizes 01/12/2026 and 13.30, updates Calendar first 
   assert.equal(calendarCalls.patch.length, 1);
   assert.equal(calendarCalls.patch[0].eventId, 'evt-giulia-calendar-123');
 
-  // Calendar event updated to 2026-12-01 13:30 BRT (16:30 UTC) preserving 180 min official duration (19:30 UTC)
+  // Calendar event updated to 2026-12-01 13:30 BRT (16:30 UTC) preserving 210 min official duration (180 min + 30 min finishing add-on)
   const patchedStart = new Date(calendarCalls.patch[0].resource.start.dateTime);
   const patchedEnd = new Date(calendarCalls.patch[0].resource.end.dateTime);
   assert.equal(patchedStart.toISOString(), '2026-12-01T16:30:00.000Z');
-  assert.equal((patchedEnd.getTime() - patchedStart.getTime()) / 60000, 180, 'Existing 180 min official service duration must be preserved');
+  assert.equal((patchedEnd.getTime() - patchedStart.getTime()) / 60000, 210, 'Existing official duration (180 min + 30 min finishing add-on) must be preserved');
 
   // Calendar patch MUST occur strictly before any Sheet mutation
   const calendarPatchIdx = eventLog.findIndex(e => e.type === 'calendar:patch');

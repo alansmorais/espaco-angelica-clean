@@ -15,7 +15,7 @@
  * Se a duração estiver ausente ou inválida, bloquear o agendamento com mensagem clara.
  */
 
-import type { Service } from '../types.ts';
+import type { FinishingAddon, Service } from '../types.ts';
 
 export const OFFICIAL_DURATION_MISSING_ERROR =
   'A duração oficial do procedimento não está configurada na planilha oficial. Entre em contato com o atelier.';
@@ -103,13 +103,14 @@ export interface ProcedureDurationResult {
 }
 
 /**
- * Calcula a duração total de um procedimento principal somado a quaisquer procedimentos adicionais.
- * Cada serviço deve ter sua duração extraída da Coluna F da planilha oficial.
- * Se qualquer um deles tiver duração inválida ou ausente, a operação é rejeitada.
+ * Calcula a duração total de um procedimento principal somado a quaisquer procedimentos
+ * adicionais do catálogo (Coluna F) e adicionais de acabamento (+30 min cada).
+ * Se qualquer procedimento do catálogo tiver duração inválida ou ausente, a operação é rejeitada.
  */
 export function calculateProcedureDuration(
   mainService: Pick<Service, 'id' | 'title' | 'duration'> | null | undefined,
-  additionalServices: Array<Pick<Service, 'id' | 'title' | 'duration'>> = []
+  additionalServices: Array<Pick<Service, 'id' | 'title' | 'duration'>> = [],
+  finishingAddons: Array<Pick<FinishingAddon, 'id' | 'title' | 'durationMinutes'>> = []
 ): ProcedureDurationResult {
   if (!mainService) {
     return {
@@ -145,6 +146,13 @@ export function calculateProcedureDuration(
     }
     additionalMinutes.push(addMin);
     total += addMin;
+  }
+
+  for (const finishingAddon of finishingAddons) {
+    const rawAddonMin = Number(finishingAddon?.durationMinutes);
+    const addonMin = Number.isFinite(rawAddonMin) && rawAddonMin > 0 ? rawAddonMin : 30;
+    additionalMinutes.push(addonMin);
+    total += addonMin;
   }
 
   return {

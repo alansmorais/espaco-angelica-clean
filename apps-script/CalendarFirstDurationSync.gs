@@ -221,18 +221,30 @@ var CFS_FINISHING_ADDON_ID_ALIASES_ = {
   "addon-reversa-3d": "adicional-reversa-3d"
 };
 
+var CFS_FINISHING_ADDON_DURATION_MINUTES_ = 30;
+
 function cfsResolveFinishingAddonDuration_(rawId) {
   var key = String(rawId || "").trim().toLowerCase();
   if (!key) return null;
   if (typeof resolveOfficialFinishingAddon_ === "function") {
     var official = resolveOfficialFinishingAddon_(key, true);
     if (official) {
-      return { id: official.id, title: official.title, durationMinutes: 0, isFinishingAddon: true };
+      return {
+        id: official.id,
+        title: official.title,
+        durationMinutes: Number(official.durationMinutes || CFS_FINISHING_ADDON_DURATION_MINUTES_),
+        isFinishingAddon: true
+      };
     }
   }
   var canonicalId = CFS_FINISHING_ADDON_ID_ALIASES_[key];
   if (canonicalId) {
-    return { id: canonicalId, title: canonicalId, durationMinutes: 0, isFinishingAddon: true };
+    return {
+      id: canonicalId,
+      title: canonicalId,
+      durationMinutes: CFS_FINISHING_ADDON_DURATION_MINUTES_,
+      isFinishingAddon: true
+    };
   }
   return null;
 }
@@ -267,7 +279,7 @@ function cfsResolveServiceDuration_(catalog, mainServiceId, mainServiceTitle, ad
   }
 
   if (main.durationMinutes === null) return { ok: false, errorCode: "INVALID_MAIN_DURATION", message: "Duração inválida em " + main.sheetName + "!F" + main.row + "." };
-  var total = main.durationMinutes, resolvedAdditional = [], seenAdditional = {};
+  var total = main.durationMinutes, resolvedAdditional = [], seenFinishing = {};
   for (var a = 0; a < addIds.length; a++) {
     var addId = String(addIds[a] || "").trim();
     if (!addId) {
@@ -276,10 +288,11 @@ function cfsResolveServiceDuration_(catalog, mainServiceId, mainServiceTitle, ad
     var finishingAddon = cfsResolveFinishingAddonDuration_(addId);
     if (finishingAddon) {
       var finishingKey = String(finishingAddon.id).toLowerCase();
-      if (finishingKey === String(main.id).toLowerCase() || seenAdditional[finishingKey]) {
+      if (finishingKey === String(main.id).toLowerCase() || seenFinishing[finishingKey]) {
         return { ok: false, errorCode: "INVALID_ADDITIONAL_DURATION", message: "Serviço adicional duplicado: " + addId };
       }
-      seenAdditional[finishingKey] = true;
+      seenFinishing[finishingKey] = true;
+      total += Number(finishingAddon.durationMinutes || CFS_FINISHING_ADDON_DURATION_MINUTES_);
       resolvedAdditional.push(finishingAddon);
       continue;
     }
@@ -287,11 +300,7 @@ function cfsResolveServiceDuration_(catalog, mainServiceId, mainServiceTitle, ad
     if (addMatches.length !== 1 || addMatches[0].durationMinutes === null) {
       return { ok: false, errorCode: "INVALID_ADDITIONAL_DURATION", message: "Serviço adicional ausente, duplicado ou sem duração válida: " + addId };
     }
-    var addKey = String(addMatches[0].id).toLowerCase();
-    if (addKey === String(main.id).toLowerCase() || seenAdditional[addKey]) {
-      return { ok: false, errorCode: "INVALID_ADDITIONAL_DURATION", message: "Serviço adicional duplicado: " + addId };
-    }
-    seenAdditional[addKey] = true;
+    // Standalone catalog procedures may repeat (e.g., 2x Manicure e Pedicure Tradicional).
     total += addMatches[0].durationMinutes;
     resolvedAdditional.push(addMatches[0]);
   }

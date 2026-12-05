@@ -251,7 +251,7 @@ test('1. getServices retorna catálogo oficial com adicional canônico Esmaltaç
   assert.equal(esmaltacaoGel.title, 'Esmaltação em Gel');
   assert.equal(esmaltacaoGel.price, 25);
   assert.equal(esmaltacaoGel.priceFormatted, 'R$ 25,00');
-  assert.equal(esmaltacaoGel.durationMinutes, 0);
+  assert.equal(esmaltacaoGel.durationMinutes, 30);
   assert.equal(esmaltacaoGel.active, true);
   assert.ok(esmaltacaoGel.eligibleGroups.includes('gel'));
   assert.ok(esmaltacaoGel.eligibleGroups.includes('alongamento'));
@@ -283,7 +283,7 @@ test('2. Manutenção de Crescimento sem adicional é aceita com preço R$ 120,0
   assert.equal(agendamentosSheet._rows.length, 2);
 });
 
-test('3. Manutenção de Crescimento + Esmaltação em Gel (ID canônico) é aceita com total R$ 145,00 e duração inalterada de 120 min', () => {
+test('3. Manutenção de Crescimento + Esmaltação em Gel (ID canônico) é aceita com total R$ 145,00 e duração de 150 min (120 + 30)', () => {
   const { post, agendamentosSheet } = createAppsScriptHarness();
   const res = post(buildBookingPayload({
     appointmentId: 'apt-manutencao-gel-canonico',
@@ -299,7 +299,7 @@ test('3. Manutenção de Crescimento + Esmaltação em Gel (ID canônico) é ace
   assert.equal(res.totalPrice, 145);
   assert.equal(res.servicePrice, 'R$ 145,00');
   assert.equal(res.depositAmount, 58);
-  assert.equal(res.durationMinutes, 120, 'Adicional Esmaltação em Gel não pode alterar a duração oficial de 2h 00min');
+  assert.equal(res.durationMinutes, 150, 'Adicional Esmaltação em Gel soma +30 min aos 120 min da Manutenção');
   assert.deepEqual(res.additionalServiceIds, ['adicional-esmaltacao-em-gel']);
 
   const savedRow = agendamentosSheet._rows[1];
@@ -323,7 +323,7 @@ test('4. Compatibilidade legada: envio de addon-gel converte com segurança para
   assert.equal(res.status, 'success', res.message);
   assert.equal(res.persisted, true);
   assert.equal(res.totalPrice, 145);
-  assert.equal(res.durationMinutes, 120);
+  assert.equal(res.durationMinutes, 150);
   assert.deepEqual(res.additionalServiceIds, ['adicional-esmaltacao-em-gel']);
   assert.equal(agendamentosSheet._rows[1][13], '["adicional-esmaltacao-em-gel"]');
 });
@@ -341,7 +341,7 @@ test('5. Manutenção de Crescimento + outros adicionais válidos (acabamentos e
 
   assert.equal(resFinishing.status, 'success', resFinishing.message);
   assert.equal(resFinishing.totalPrice, 175);
-  assert.equal(resFinishing.durationMinutes, 120);
+  assert.equal(resFinishing.durationMinutes, 180, '120 min (Manutenção) + 30 min (Esmaltação em Gel) + 30 min (Encapsulada)');
   assert.deepEqual(resFinishing.additionalServiceIds, ['adicional-esmaltacao-em-gel', 'adicional-encapsulada']);
 
   const harnessB = createAppsScriptHarness();
@@ -356,7 +356,7 @@ test('5. Manutenção de Crescimento + outros adicionais válidos (acabamentos e
 
   assert.equal(resMixed.status, 'success', resMixed.message);
   assert.equal(resMixed.totalPrice, 185);
-  assert.equal(resMixed.durationMinutes, 165, '120 min (Manutenção) + 0 min (Esmaltação em Gel) + 45 min (Pedicure)');
+  assert.equal(resMixed.durationMinutes, 195, '120 min (Manutenção) + 30 min (Esmaltação em Gel) + 45 min (Pedicure)');
 });
 
 test('6. Rejeita adicional desconhecido, adicional inativo e adicional incompatível com o procedimento', () => {
@@ -483,7 +483,9 @@ test('10. Compatibilidade com agendamentos existentes: updateAppointment, fetchA
   assert.equal(fetched.status, 'success');
   assert.equal(fetched.appointments.length, 1);
   assert.deepEqual(fetched.appointments[0].additionalServiceIds, ['adicional-esmaltacao-em-gel']);
-  assert.equal(fetched.appointments[0].serviceDuration, '120 min');
+  assert.equal(fetched.appointments[0].serviceDuration, '150 min');
+  assert.equal(fetched.appointments[0].servicePrice, 'R$ 145,00');
+  assert.equal(fetched.appointments[0].totalPrice, 145);
 
   const updated = post({
     action: 'updateAppointment',
@@ -515,7 +517,7 @@ test('10. Compatibilidade com agendamentos existentes: updateAppointment, fetchA
     ['adicional-esmaltacao-em-gel']
   );
   assert.equal(syncCanonical.ok, true);
-  assert.equal(syncCanonical.durationMinutes, 120);
+  assert.equal(syncCanonical.durationMinutes, 150);
 
   const syncLegacy = context.cfsResolveServiceDuration_(
     catalog,
@@ -524,7 +526,7 @@ test('10. Compatibilidade com agendamentos existentes: updateAppointment, fetchA
     ['addon-gel']
   );
   assert.equal(syncLegacy.ok, true);
-  assert.equal(syncLegacy.durationMinutes, 120);
+  assert.equal(syncLegacy.durationMinutes, 150);
 
   const syncDup = context.cfsResolveServiceDuration_(
     catalog,

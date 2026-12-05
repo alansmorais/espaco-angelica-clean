@@ -577,8 +577,16 @@ export function expandRecurringAppointments(appointments: Appointment[]): Appoin
 
   const result: Appointment[] = [...uniqueAppointments];
   const existingKeys = new Set<string>(seenInputIds);
+  const existingSeriesSessions = new Set<string>();
   for (const k of seenInputSlots) {
     existingKeys.add(k);
+  }
+  for (const item of uniqueAppointments) {
+    if (item.recurrence?.seriesId && item.recurrence?.currentSession) {
+      existingSeriesSessions.add(
+        `${String(item.recurrence.seriesId).toLowerCase()}|${Number(item.recurrence.currentSession)}`
+      );
+    }
   }
 
   // Para cada agendamento com recorrência, gera as sessões subsequentes
@@ -606,13 +614,19 @@ export function expandRecurringAppointments(appointments: Appointment[]): Appoin
       const subId = `${apt.id}-rec-${sessionNumber}`;
       const clientKey = String(apt.clientName || '').toLowerCase().trim();
       const duplicateKey = `${clientKey}|${futureDate}|${String(apt.time || '').trim()}`;
+      const seriesSessionKey = seriesId ? `${String(seriesId).toLowerCase()}|${sessionNumber}` : '';
 
-      if (existingKeys.has(subId) || existingKeys.has(duplicateKey)) {
-        return; // Já existe, não duplicar
+      if (
+        existingKeys.has(subId) ||
+        existingKeys.has(duplicateKey) ||
+        (seriesSessionKey && existingSeriesSessions.has(seriesSessionKey))
+      ) {
+        return; // Já existe (inclusive se foi remarcada para outra data), não duplicar
       }
 
       existingKeys.add(subId);
       existingKeys.add(duplicateKey);
+      if (seriesSessionKey) existingSeriesSessions.add(seriesSessionKey);
 
       const recurringInstance: Appointment = {
         ...apt,
@@ -653,6 +667,66 @@ export function expandRecurringAppointments(appointments: Appointment[]): Appoin
   }
 
   return result;
+}
+
+/**
+ * Atualiza somente UMA ocorrência de uma série recorrente (ex.: antecipar a Sessão 2 do dia 25 para o dia 23 às 19:00),
+ * sincronizando `upcomingDates` na Sessão 1 para que a data antiga nunca reapareça.
+ */
+export function updateSingleRecurringOccurrence(
+  appointments: Appointment[],
+  updated: Appointment,
+  originalDate?: string
+): Appointment[] {
+  if (!Array.isArray(appointments) || !updated?.id) return appointments;
+
+  const seriesId = updated.recurrence?.seriesId;
+  const sessionNum = Number(updated.recurrence?.currentSession || 1);
+  const newIsoDate = normalizeToISODate(updated.date);
+  const oldIsoDate = originalDate ? normalizeToISODate(originalDate) : '';
+
+  const exists = appointments.some(a => a.id === updated.id);
+  const replaced = exists
+    ? appointments.map(a => (a.id === updated.id ? { ...a, ...updated } : a))
+    : [updated, ...appointments];
+
+  if (!seriesId || !newIsoDate) {
+    return expandRecurringAppointments(replaced);
+  }
+
+  const synced = replaced.map(apt => {
+    if (apt.recurrence?.seriesId !== seriesId) return apt;
+    const aptSession = Number(apt.recurrence.currentSession || 1);
+    if (aptSession !== 1 || apt.id === updated.id) return apt;
+
+    const currentUpcoming = calculateRecurrenceDates(
+      apt.date,
+      apt.recurrence.recurrenceType || apt.recurrence.frequencyDays || 7,
+      apt.recurrence.totalSessions || 2,
+      {
+        clientName: apt.clientName,
+        serviceTitle: apt.serviceTitle,
+        upcomingDates: apt.recurrence.upcomingDates
+      }
+    );
+    const nextUpcoming = [...currentUpcoming];
+    const targetIdx = sessionNum - 2;
+    if (targetIdx >= 0 && targetIdx < nextUpcoming.length) {
+      nextUpcoming[targetIdx] = newIsoDate;
+    } else if (oldIsoDate) {
+      const origIdx = nextUpcoming.indexOf(oldIsoDate);
+      if (origIdx !== -1) nextUpcoming[origIdx] = newIsoDate;
+    }
+    return {
+      ...apt,
+      recurrence: {
+        ...apt.recurrence,
+        upcomingDates: nextUpcoming
+      }
+    };
+  });
+
+  return expandRecurringAppointments(synced);
 }
 
 /**

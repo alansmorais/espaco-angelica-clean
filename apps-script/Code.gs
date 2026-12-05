@@ -499,17 +499,17 @@ function getServicesSheet() {
 // Keep this action unauthenticated; admin/write actions remain protected.
 var SERVICE_CATALOG_API_VERSION = "2026-11-29-canonical-addons-1";
 
-// Authoritative server-side catalog for price-only finishing add-ons.
-// Single source of truth: prices, titles, active state, group eligibility, and legacy aliases
-// are defined and validated strictly on the server and exposed via getServices (`addons`).
-// Finishing add-ons never add extra minutes to the main procedure's official Column F duration.
+// Authoritative server-side catalog for finishing add-ons.
+// Single source of truth: prices, titles, duration (+30 min), active state, group eligibility,
+// and legacy aliases are defined and validated strictly on the server and exposed via getServices (`addons`).
+var FINISHING_ADDON_DURATION_MINUTES = 30;
 var OFFICIAL_FINISHING_ADDONS = [
   {
     id: "adicional-esmaltacao-em-gel",
     title: "Esmaltação em Gel",
     price: 25,
     priceFormatted: "R$ 25,00",
-    durationMinutes: 0,
+    durationMinutes: FINISHING_ADDON_DURATION_MINUTES,
     active: true,
     eligibleGroups: ["alongamento", "gel"],
     legacyIds: ["addon-gel"]
@@ -519,7 +519,7 @@ var OFFICIAL_FINISHING_ADDONS = [
     title: "Esmaltação em Gel + decoração simples (ex.: francesinha)",
     price: 30,
     priceFormatted: "R$ 30,00",
-    durationMinutes: 0,
+    durationMinutes: FINISHING_ADDON_DURATION_MINUTES,
     active: true,
     eligibleGroups: ["alongamento", "gel"],
     legacyIds: ["addon-gel-decoracao"]
@@ -529,7 +529,7 @@ var OFFICIAL_FINISHING_ADDONS = [
     title: "Esmaltação tradicional (esmalte comum)",
     price: 15,
     priceFormatted: "R$ 15,00",
-    durationMinutes: 0,
+    durationMinutes: FINISHING_ADDON_DURATION_MINUTES,
     active: true,
     eligibleGroups: ["alongamento", "gel"],
     legacyIds: ["addon-tradicional"]
@@ -539,7 +539,7 @@ var OFFICIAL_FINISHING_ADDONS = [
     title: "Baby boomer",
     price: 30,
     priceFormatted: "R$ 30,00",
-    durationMinutes: 0,
+    durationMinutes: FINISHING_ADDON_DURATION_MINUTES,
     active: true,
     eligibleGroups: ["alongamento"],
     legacyIds: ["addon-baby-boomer"]
@@ -549,7 +549,7 @@ var OFFICIAL_FINISHING_ADDONS = [
     title: "Encapsulada",
     price: 30,
     priceFormatted: "R$ 30,00",
-    durationMinutes: 0,
+    durationMinutes: FINISHING_ADDON_DURATION_MINUTES,
     active: true,
     eligibleGroups: ["alongamento", "gel"],
     legacyIds: ["addon-encapsulada"]
@@ -559,7 +559,7 @@ var OFFICIAL_FINISHING_ADDONS = [
     title: "Cromado",
     price: 30,
     priceFormatted: "R$ 30,00",
-    durationMinutes: 0,
+    durationMinutes: FINISHING_ADDON_DURATION_MINUTES,
     active: true,
     eligibleGroups: ["alongamento", "gel"],
     legacyIds: ["addon-cromado"]
@@ -569,7 +569,7 @@ var OFFICIAL_FINISHING_ADDONS = [
     title: "Espelhado",
     price: 30,
     priceFormatted: "R$ 30,00",
-    durationMinutes: 0,
+    durationMinutes: FINISHING_ADDON_DURATION_MINUTES,
     active: true,
     eligibleGroups: ["alongamento", "gel"],
     legacyIds: ["addon-espelhado"]
@@ -579,7 +579,7 @@ var OFFICIAL_FINISHING_ADDONS = [
     title: "Olho de gato",
     price: 30,
     priceFormatted: "R$ 30,00",
-    durationMinutes: 0,
+    durationMinutes: FINISHING_ADDON_DURATION_MINUTES,
     active: true,
     eligibleGroups: ["alongamento", "gel"],
     legacyIds: ["addon-olho-gato"]
@@ -589,7 +589,7 @@ var OFFICIAL_FINISHING_ADDONS = [
     title: "Degradê",
     price: 30,
     priceFormatted: "R$ 30,00",
-    durationMinutes: 0,
+    durationMinutes: FINISHING_ADDON_DURATION_MINUTES,
     active: true,
     eligibleGroups: ["alongamento", "gel"],
     legacyIds: ["addon-degrade"]
@@ -599,7 +599,7 @@ var OFFICIAL_FINISHING_ADDONS = [
     title: "Marmorizado",
     price: 30,
     priceFormatted: "R$ 30,00",
-    durationMinutes: 0,
+    durationMinutes: FINISHING_ADDON_DURATION_MINUTES,
     active: true,
     eligibleGroups: ["alongamento", "gel"],
     legacyIds: ["addon-marmorizado"]
@@ -609,7 +609,7 @@ var OFFICIAL_FINISHING_ADDONS = [
     title: "Holográfico",
     price: 30,
     priceFormatted: "R$ 30,00",
-    durationMinutes: 0,
+    durationMinutes: FINISHING_ADDON_DURATION_MINUTES,
     active: true,
     eligibleGroups: ["alongamento", "gel"],
     legacyIds: ["addon-holografico"]
@@ -619,7 +619,7 @@ var OFFICIAL_FINISHING_ADDONS = [
     title: "Reversa 3D (R$ 40 por unidade)",
     price: 40,
     priceFormatted: "R$ 40,00",
-    durationMinutes: 0,
+    durationMinutes: FINISHING_ADDON_DURATION_MINUTES,
     active: true,
     eligibleGroups: ["alongamento"],
     legacyIds: ["addon-reversa-3d"]
@@ -644,7 +644,7 @@ function resolveOfficialFinishingAddon_(rawId, allowInactive) {
       title: item.title,
       price: Number(item.price),
       priceFormatted: item.priceFormatted || ("R$ " + Number(item.price).toFixed(2).replace(".", ",")),
-      durationMinutes: 0,
+      durationMinutes: Number(item.durationMinutes || FINISHING_ADDON_DURATION_MINUTES),
       active: isActive,
       eligibleGroups: Array.isArray(item.eligibleGroups) ? item.eligibleGroups.slice() : [],
       legacyIds: Array.isArray(item.legacyIds) ? item.legacyIds.slice() : [],
@@ -672,12 +672,15 @@ function getOfficialFinishingAddons_(sheetServicesById) {
       title: title,
       price: price,
       priceFormatted: priceFormatted,
-      durationMinutes: 0,
+      durationMinutes: Number(base.durationMinutes || FINISHING_ADDON_DURATION_MINUTES),
       active: true,
       eligibleGroups: Array.isArray(base.eligibleGroups) ? base.eligibleGroups.slice() : [],
       legacyIds: Array.isArray(base.legacyIds) ? base.legacyIds.slice() : []
     });
   }
+  list.sort(function(a, b) {
+    return String(a.title || "").localeCompare(String(b.title || ""), "pt-BR", { sensitivity: "base" });
+  });
   return list;
 }
 
@@ -702,16 +705,20 @@ function getServiceAddonGroup_(service) {
 function normalizeAdditionalServiceIdsForStorage_(rawList) {
   if (!Array.isArray(rawList)) return [];
   var result = [];
-  var seen = {};
+  var seenFinishing = {};
   for (var i = 0; i < rawList.length; i++) {
     var raw = String(rawList[i] || "").trim();
     if (!raw) continue;
     var addon = resolveOfficialFinishingAddon_(raw, true);
-    var canonicalId = addon ? addon.id : raw;
-    var key = canonicalId.toLowerCase();
-    if (seen[key]) continue;
-    seen[key] = true;
-    result.push(canonicalId);
+    if (addon) {
+      var finishingKey = String(addon.id).toLowerCase();
+      if (seenFinishing[finishingKey]) continue;
+      seenFinishing[finishingKey] = true;
+      result.push(addon.id);
+      continue;
+    }
+    // Standalone catalog procedures may repeat (e.g., 2x Manicure e Pedicure Tradicional for mother + daughter).
+    result.push(raw);
   }
   return result;
 }
@@ -1373,7 +1380,11 @@ function getPublicAvailabilityData() {
       if (Array.isArray(additionalIds)) {
         for (var aIdx = 0; aIdx < additionalIds.length; aIdx++) {
           var pubAddId = String(additionalIds[aIdx] || "").trim();
-          if (resolveOfficialFinishingAddon_(pubAddId, true)) continue;
+          var pubFinishingAddon = resolveOfficialFinishingAddon_(pubAddId, true);
+          if (pubFinishingAddon) {
+            totalDuration += Number(pubFinishingAddon.durationMinutes || FINISHING_ADDON_DURATION_MINUTES);
+            continue;
+          }
           var addDur = durationLookup.resolve(pubAddId, "");
           if (addDur) totalDuration += addDur;
         }
@@ -2729,6 +2740,13 @@ function doPost(e) {
 
         ensureOptionalBookingHeaders(updateSheet);
         var updateRows = updateSheet.getDataRange().getValues();
+        var editScope = String(data.editScope || "single").trim().toLowerCase() === "series" ? "series" : "single";
+        var allowUpdateClientOverlap = data.allowClientOverlap === true || data.allowClientOverlap === "true";
+        var incomingRecurrence = data.recurrence && typeof data.recurrence === "object" ? data.recurrence : null;
+        var incomingSeriesId = incomingRecurrence && incomingRecurrence.seriesId ? String(incomingRecurrence.seriesId).trim() : "";
+        var recIdMatch = /^(.+)-rec-(\d+)$/i.exec(rawUpdateId);
+        var parsedSessionNum = recIdMatch ? Number(recIdMatch[2]) : (incomingRecurrence && Number(incomingRecurrence.currentSession) ? Number(incomingRecurrence.currentSession) : 1);
+
         var foundRowIndex = -1;
         for (var u = 1; u < updateRows.length; u++) {
           var rowId = updateRows[u][9] ? String(updateRows[u][9]).trim() : "";
@@ -2738,20 +2756,46 @@ function doPost(e) {
           }
         }
 
+        var parentRowIndex = findRecurringParentRowIndex_(updateRows, rawUpdateId, incomingSeriesId);
+        var isMaterializingVirtualOccurrence = false;
+        var existingRowData = null;
+
         if (foundRowIndex === -1) {
-          return responseJSON({
-            status: "error",
-            notFound: true,
-            appointmentId: rawUpdateId,
-            message: "Agendamento " + rawUpdateId + " não encontrado na planilha oficial."
-          });
+          // If this is a recurring occurrence expanded in memory from Session 1 (not yet stored as its own row),
+          // materialize it into the Sheet using the parent row as defaults so single-session rescheduling works cleanly.
+          if (parentRowIndex !== -1 && (recIdMatch || (incomingRecurrence && parsedSessionNum > 1))) {
+            isMaterializingVirtualOccurrence = true;
+            existingRowData = updateRows[parentRowIndex - 1].slice();
+            existingRowData[9] = rawUpdateId;
+            existingRowData[19] = ""; // Materialized child does not share Session 1's Calendar event ID.
+            var parentRecBase = parseRowRecurrenceJson_(updateRows[parentRowIndex - 1][18]) || {};
+            var materializedRec = incomingRecurrence ? JSON.parse(JSON.stringify(incomingRecurrence)) : JSON.parse(JSON.stringify(parentRecBase));
+            if (!materializedRec.seriesId && parentRecBase.seriesId) materializedRec.seriesId = parentRecBase.seriesId;
+            materializedRec.currentSession = parsedSessionNum > 1 ? parsedSessionNum : 2;
+            existingRowData[18] = JSON.stringify(materializedRec);
+          } else {
+            return responseJSON({
+              status: "error",
+              notFound: true,
+              appointmentId: rawUpdateId,
+              message: "Agendamento " + rawUpdateId + " não encontrado na planilha oficial."
+            });
+          }
+        } else {
+          existingRowData = updateRows[foundRowIndex - 1];
         }
 
-        var existingRowData = updateRows[foundRowIndex - 1];
+        var existingRowRecurrence = parseRowRecurrenceJson_(existingRowData[18]);
+        var effectiveSeriesId = incomingSeriesId || (existingRowRecurrence && existingRowRecurrence.seriesId ? String(existingRowRecurrence.seriesId).trim() : "");
+        if (parentRowIndex === -1 && effectiveSeriesId) {
+          parentRowIndex = findRecurringParentRowIndex_(updateRows, rawUpdateId, effectiveSeriesId);
+        }
+
         var finalStatus = data.status !== undefined ? String(data.status).trim().toLowerCase() : String(existingRowData[8] || "").trim().toLowerCase();
         var finalDate = data.date !== undefined ? normalizeBookingDate(data.date) : normalizeBookingDate(existingRowData[5]);
         var finalTimeSource = data.time !== undefined ? data.time : existingRowData[6];
         var finalTimeKey = normalizeBookingTime(finalTimeSource);
+        var originalDateKey = data.originalDate ? normalizeBookingDate(data.originalDate) : normalizeBookingDate(existingRowData[5]);
         // Validate canonical date (yyyy-MM-dd) and time (HH:mm) before conflict checks,
         // Google Calendar parsing (Utilities.parseDate), or Sheet writes.
         if (data.date !== undefined && !isValidBookingDateKey(finalDate)) {
@@ -2769,7 +2813,7 @@ function doPost(e) {
           }
         }
         var targetDuration = null;
-        var linkedCalendarEventId = String(existingRowData[19] || "").trim();
+        var linkedCalendarEventId = isMaterializingVirtualOccurrence ? "" : String(existingRowData[19] || "").trim();
         var currentDateKey = normalizeBookingDate(existingRowData[5]);
         var currentTimeKey = normalizeBookingTime(existingRowData[6]);
 
@@ -2795,8 +2839,9 @@ function doPost(e) {
             for (var td = 0; td < targetAdditionalIds.length; td++) {
               var rawTargetAddId = String(targetAdditionalIds[td] || "").trim();
               if (!rawTargetAddId) continue;
-              if (resolveOfficialFinishingAddon_(rawTargetAddId, true)) {
-                // Finishing add-on does not alter the main procedure's official duration.
+              var targetFinishingAddon = resolveOfficialFinishingAddon_(rawTargetAddId, true);
+              if (targetFinishingAddon) {
+                targetDuration += Number(targetFinishingAddon.durationMinutes || FINISHING_ADDON_DURATION_MINUTES);
                 continue;
               }
               var addDur = getServiceDurationMinutes(rawTargetAddId, "");
@@ -2815,29 +2860,20 @@ function doPost(e) {
           var targetStart = timeToMinutes(finalTimeKey);
           var targetEnd = targetStart !== null ? targetStart + targetDuration : null;
 
-          if (targetStart !== null && targetEnd !== null) {
+          // updateAppointment is admin-authenticated: blocks do not prevent admin rescheduling,
+          // and real-client overlaps return CLIENT_OVERLAP unless allowClientOverlap=true.
+          if (!allowUpdateClientOverlap && targetStart !== null && targetEnd !== null) {
             for (var chk = 1; chk < updateRows.length; chk++) {
-              if (chk === foundRowIndex - 1) continue;
+              if (!isMaterializingVirtualOccurrence && chk === foundRowIndex - 1) continue;
               var otherRow = updateRows[chk];
               var otherId = String(otherRow[9] || "").trim();
               if (otherId.toLowerCase() === rawUpdateId.toLowerCase()) continue;
               var otherStatus = String(otherRow[8] || "").trim().toLowerCase();
-              if (otherStatus === "cancelado" || otherStatus === "teste_sistema") continue;
+              if (otherStatus === "cancelado" || otherStatus === "teste_sistema" || otherStatus === "bloqueado") continue;
               var otherDate = normalizeBookingDate(otherRow[5]);
               if (otherDate !== finalDate) continue;
 
               var otherTimeRaw = String(otherRow[6] || "").trim();
-              if (otherStatus === "bloqueado") {
-                if (['dia inteiro', 'dia todo', 'all day'].indexOf(otherTimeRaw.toLowerCase()) !== -1) {
-                  return responseJSON({ status: "error", success: false, persisted: false, conflict: true, code: "SLOT_UNAVAILABLE", message: "Esta data está bloqueada para atendimentos. Escolha outro dia." });
-                }
-                var blkInt = parseBlockInterval(otherTimeRaw);
-                if (blkInt && intervalsOverlap(targetStart, targetEnd, blkInt.start, blkInt.end)) {
-                  return responseJSON({ status: "error", success: false, persisted: false, conflict: true, code: "SLOT_UNAVAILABLE", message: "Este intervalo está bloqueado. Escolha outro horário." });
-                }
-                continue;
-              }
-
               var otherTimeKey = normalizeBookingTime(otherTimeRaw);
               var otherStart = timeToMinutes(otherTimeKey);
               if (otherStart === null) continue;
@@ -2849,7 +2885,11 @@ function doPost(e) {
                 if (Array.isArray(otherAdds)) {
                   for (var oai = 0; oai < otherAdds.length; oai++) {
                     var oAddId = String(otherAdds[oai] || "").trim();
-                    if (resolveOfficialFinishingAddon_(oAddId, true)) continue;
+                    var oFinishing = resolveOfficialFinishingAddon_(oAddId, true);
+                    if (oFinishing) {
+                      otherDuration = (otherDuration || 0) + Number(oFinishing.durationMinutes || FINISHING_ADDON_DURATION_MINUTES);
+                      continue;
+                    }
                     var oAddDur = getServiceDurationMinutes(oAddId, "");
                     if (oAddDur) otherDuration = (otherDuration || 0) + oAddDur;
                   }
@@ -2857,13 +2897,21 @@ function doPost(e) {
               } catch (e) {}
 
               if (otherDuration && otherDuration > 0 && intervalsOverlap(targetStart, targetEnd, otherStart, otherStart + otherDuration)) {
+                var overlapClient = String(otherRow[1] || "").trim();
+                var overlapTime = otherTimeKey || otherTimeRaw;
                 return responseJSON({
                   status: "error",
                   success: false,
                   persisted: false,
                   conflict: true,
-                  code: "SLOT_UNAVAILABLE",
-                  message: "Este horário acabou de ser reservado ou se sobrepõe a outro agendamento. Escolha outro horário."
+                  clientOverlap: true,
+                  code: "CLIENT_OVERLAP",
+                  conflictingClientName: overlapClient,
+                  conflictingTime: overlapTime,
+                  conflictingService: otherServiceTitle,
+                  message: "Já existe um atendimento agendado neste horário" +
+                    (overlapClient ? " (" + overlapClient + " às " + overlapTime + ")" : " (às " + overlapTime + ")") +
+                    ". Confirme se deseja remarcar mesmo assim."
                 });
               }
             }
@@ -2872,7 +2920,7 @@ function doPost(e) {
 
         // Calendar-first consistency: update a linked Calendar event before committing the Sheet row.
         // If Calendar cannot be updated, abort without changing the Sheet so a later sync cannot revert it.
-        var appointmentDateTimeChanged = finalDate !== currentDateKey || finalTimeKey !== currentTimeKey;
+        var appointmentDateTimeChanged = !isMaterializingVirtualOccurrence && (finalDate !== currentDateKey || finalTimeKey !== currentTimeKey);
         if (appointmentDateTimeChanged && linkedCalendarEventId) {
           if (typeof Calendar === "undefined" || !Calendar.Events ||
               typeof Calendar.Events.get !== "function" || typeof Calendar.Events.patch !== "function") {
@@ -2913,23 +2961,123 @@ function doPost(e) {
           }
         }
 
-        if (data.clientName !== undefined) updateSheet.getRange(foundRowIndex, 2).setValue(String(data.clientName).trim());
-        if (data.clientPhone !== undefined) updateSheet.getRange(foundRowIndex, 3).setValue(String(data.clientPhone).trim());
-        if (data.clientEmail !== undefined) updateSheet.getRange(foundRowIndex, 4).setValue(String(data.clientEmail).trim());
-        if (data.serviceTitle !== undefined) updateSheet.getRange(foundRowIndex, 5).setValue(String(data.serviceTitle).trim());
-        if (data.date !== undefined) updateSheet.getRange(foundRowIndex, 6).setValue(finalDate);
-        if (data.time !== undefined) updateSheet.getRange(foundRowIndex, 7).setValue(finalStatus === "bloqueado" ? String(data.time).trim() : finalTimeKey);
-        if (data.depositAmount !== undefined) updateSheet.getRange(foundRowIndex, 8).setValue(Number(data.depositAmount));
-        if (data.status !== undefined) updateSheet.getRange(foundRowIndex, 9).setValue(String(data.status).trim());
-        if (data.notes !== undefined) updateSheet.getRange(foundRowIndex, 11).setValue(String(data.notes).trim());
-        if (data.appointmentLocation !== undefined) updateSheet.getRange(foundRowIndex, 12).setValue(String(data.appointmentLocation).trim());
-        if (data.homeAddress !== undefined) updateSheet.getRange(foundRowIndex, 13).setValue(String(data.homeAddress).trim());
-        if (data.additionalServiceIds !== undefined) updateSheet.getRange(foundRowIndex, 14).setValue(JSON.stringify(normalizeAdditionalServiceIdsForStorage_(data.additionalServiceIds)));
-        if (data.customRequest !== undefined) updateSheet.getRange(foundRowIndex, 15).setValue(String(data.customRequest).trim());
-        if (data.serviceId !== undefined) updateSheet.getRange(foundRowIndex, 16).setValue(String(data.serviceId).trim());
-        if (data.clientBirthDate !== undefined) updateSheet.getRange(foundRowIndex, 17).setValue(String(data.clientBirthDate || "").trim());
-        if (data.paymentMethod !== undefined) updateSheet.getRange(foundRowIndex, 18).setValue(String(data.paymentMethod || "").trim());
-        if (data.recurrence !== undefined) updateSheet.getRange(foundRowIndex, 19).setValue(data.recurrence ? JSON.stringify(data.recurrence) : "");
+        // Preserve recurring session linkage when editing a single session and freeze/sync upcomingDates on Session 1
+        // so moving one occurrence (e.g., 25/12 -> 23/12) never resurrects the old date on sync.
+        var finalRecurrenceObj = incomingRecurrence !== null
+          ? JSON.parse(JSON.stringify(incomingRecurrence))
+          : (existingRowRecurrence ? JSON.parse(JSON.stringify(existingRowRecurrence)) : null);
+        if (finalRecurrenceObj && editScope === "single" && !isMaterializingVirtualOccurrence && foundRowIndex === parentRowIndex && finalDate !== currentDateKey) {
+          finalRecurrenceObj.upcomingDates = computeRecurringUpcomingDatesServer_(currentDateKey, finalRecurrenceObj);
+        }
+
+        if (isMaterializingVirtualOccurrence) {
+          var newRowClientName = data.clientName !== undefined ? String(data.clientName).trim() : String(existingRowData[1] || "").trim();
+          var newRowPhone = data.clientPhone !== undefined ? String(data.clientPhone).trim() : String(existingRowData[2] || "").trim();
+          var newRowEmail = data.clientEmail !== undefined ? String(data.clientEmail).trim() : String(existingRowData[3] || "").trim();
+          var newRowServiceTitle = data.serviceTitle !== undefined ? String(data.serviceTitle).trim() : String(existingRowData[4] || "").trim();
+          var newRowDeposit = data.depositAmount !== undefined ? Number(data.depositAmount) : Number(existingRowData[7] || 0);
+          var newRowStatus = data.status !== undefined ? String(data.status).trim() : (String(existingRowData[8] || "confirmado").trim() || "confirmado");
+          var newRowNotes = data.notes !== undefined ? String(data.notes).trim() : String(existingRowData[10] || "").trim();
+          var newRowLocation = data.appointmentLocation !== undefined ? String(data.appointmentLocation).trim() : String(existingRowData[11] || "salon").trim();
+          var newRowAddress = data.homeAddress !== undefined ? String(data.homeAddress).trim() : String(existingRowData[12] || "").trim();
+          var newRowAddIds = data.additionalServiceIds !== undefined
+            ? JSON.stringify(normalizeAdditionalServiceIdsForStorage_(data.additionalServiceIds))
+            : String(existingRowData[13] || "[]");
+          var newRowCustomReq = data.customRequest !== undefined ? String(data.customRequest).trim() : String(existingRowData[14] || "").trim();
+          var newRowServiceId = data.serviceId !== undefined ? String(data.serviceId).trim() : String(existingRowData[15] || "").trim();
+          var newRowBirth = data.clientBirthDate !== undefined ? String(data.clientBirthDate || "").trim() : String(existingRowData[16] || "").trim();
+          var newRowPayment = data.paymentMethod !== undefined ? String(data.paymentMethod || "").trim() : String(existingRowData[17] || "").trim();
+          if (finalRecurrenceObj) {
+            finalRecurrenceObj.currentSession = parsedSessionNum > 1 ? parsedSessionNum : 2;
+            if (originalDateKey && finalDate && originalDateKey !== finalDate) {
+              finalRecurrenceObj.rescheduledFrom = originalDateKey;
+            }
+          }
+          updateSheet.appendRow([
+            new Date(),
+            newRowClientName,
+            newRowPhone,
+            newRowEmail,
+            newRowServiceTitle,
+            finalDate,
+            finalStatus === "bloqueado" ? String(finalTimeSource || "").trim() : finalTimeKey,
+            newRowDeposit,
+            newRowStatus,
+            rawUpdateId,
+            newRowNotes,
+            newRowLocation,
+            newRowLocation === "home" ? newRowAddress : "",
+            newRowAddIds,
+            newRowCustomReq,
+            newRowServiceId,
+            newRowBirth,
+            newRowPayment,
+            finalRecurrenceObj ? JSON.stringify(finalRecurrenceObj) : ""
+          ]);
+          foundRowIndex = updateSheet.getLastRow();
+        } else {
+          if (data.clientName !== undefined) updateSheet.getRange(foundRowIndex, 2).setValue(String(data.clientName).trim());
+          if (data.clientPhone !== undefined) updateSheet.getRange(foundRowIndex, 3).setValue(String(data.clientPhone).trim());
+          if (data.clientEmail !== undefined) updateSheet.getRange(foundRowIndex, 4).setValue(String(data.clientEmail).trim());
+          if (data.serviceTitle !== undefined) updateSheet.getRange(foundRowIndex, 5).setValue(String(data.serviceTitle).trim());
+          if (data.date !== undefined) updateSheet.getRange(foundRowIndex, 6).setValue(finalDate);
+          if (data.time !== undefined) updateSheet.getRange(foundRowIndex, 7).setValue(finalStatus === "bloqueado" ? String(data.time).trim() : finalTimeKey);
+          if (data.depositAmount !== undefined) updateSheet.getRange(foundRowIndex, 8).setValue(Number(data.depositAmount));
+          if (data.status !== undefined) updateSheet.getRange(foundRowIndex, 9).setValue(String(data.status).trim());
+          if (data.notes !== undefined) updateSheet.getRange(foundRowIndex, 11).setValue(String(data.notes).trim());
+          if (data.appointmentLocation !== undefined) updateSheet.getRange(foundRowIndex, 12).setValue(String(data.appointmentLocation).trim());
+          if (data.homeAddress !== undefined) updateSheet.getRange(foundRowIndex, 13).setValue(String(data.homeAddress).trim());
+          if (data.additionalServiceIds !== undefined) updateSheet.getRange(foundRowIndex, 14).setValue(JSON.stringify(normalizeAdditionalServiceIdsForStorage_(data.additionalServiceIds)));
+          if (data.customRequest !== undefined) updateSheet.getRange(foundRowIndex, 15).setValue(String(data.customRequest).trim());
+          if (data.serviceId !== undefined) updateSheet.getRange(foundRowIndex, 16).setValue(String(data.serviceId).trim());
+          if (data.clientBirthDate !== undefined) updateSheet.getRange(foundRowIndex, 17).setValue(String(data.clientBirthDate || "").trim());
+          if (data.paymentMethod !== undefined) updateSheet.getRange(foundRowIndex, 18).setValue(String(data.paymentMethod || "").trim());
+          if (data.recurrence !== undefined || (finalRecurrenceObj && editScope === "single" && foundRowIndex === parentRowIndex && finalDate !== currentDateKey)) {
+            updateSheet.getRange(foundRowIndex, 19).setValue(finalRecurrenceObj ? JSON.stringify(finalRecurrenceObj) : "");
+          }
+        }
+
+        // Sync Session 1's upcomingDates whenever a child recurring occurrence (session >= 2) changes date.
+        if (editScope === "single" && parentRowIndex !== -1 && parentRowIndex !== foundRowIndex && finalDate && parsedSessionNum >= 2) {
+          var parentRec = parseRowRecurrenceJson_(updateRows[parentRowIndex - 1][18]);
+          if (parentRec) {
+            var parentBaseDate = normalizeBookingDate(updateRows[parentRowIndex - 1][5]);
+            var nextUpcoming = computeRecurringUpcomingDatesServer_(parentBaseDate, parentRec);
+            var targetIdx = parsedSessionNum - 2;
+            if (targetIdx >= 0 && targetIdx < nextUpcoming.length) {
+              nextUpcoming[targetIdx] = finalDate;
+            } else if (originalDateKey) {
+              var origIdx = nextUpcoming.indexOf(originalDateKey);
+              if (origIdx !== -1) nextUpcoming[origIdx] = finalDate;
+            }
+            parentRec.upcomingDates = nextUpcoming;
+            updateSheet.getRange(parentRowIndex, 19).setValue(JSON.stringify(parentRec));
+          }
+        }
+
+        // When user explicitly selects editScope === "series", propagate time/service updates to future sibling rows.
+        if (editScope === "series" && effectiveSeriesId) {
+          var seriesIdLower = effectiveSeriesId.toLowerCase();
+          var cutoffDate = currentDateKey || finalDate;
+          for (var sib = 1; sib < updateRows.length; sib++) {
+            var sibRowNum = sib + 1;
+            if (sibRowNum === foundRowIndex) continue;
+            var sibRec = parseRowRecurrenceJson_(updateRows[sib][18]);
+            if (!sibRec || String(sibRec.seriesId || "").trim().toLowerCase() !== seriesIdLower) continue;
+            var sibDate = normalizeBookingDate(updateRows[sib][5]);
+            if (cutoffDate && sibDate && sibDate < cutoffDate) continue;
+            if (data.status !== undefined && finalStatus === "cancelado") {
+              updateSheet.getRange(sibRowNum, 9).setValue("cancelado");
+              sibRec.isCancelled = true;
+              updateSheet.getRange(sibRowNum, 19).setValue(JSON.stringify(sibRec));
+            } else {
+              if (data.serviceTitle !== undefined) updateSheet.getRange(sibRowNum, 5).setValue(String(data.serviceTitle).trim());
+              if (data.time !== undefined && finalTimeKey) updateSheet.getRange(sibRowNum, 7).setValue(finalTimeKey);
+              if (data.additionalServiceIds !== undefined) updateSheet.getRange(sibRowNum, 14).setValue(JSON.stringify(normalizeAdditionalServiceIdsForStorage_(data.additionalServiceIds)));
+              if (data.serviceId !== undefined) updateSheet.getRange(sibRowNum, 16).setValue(String(data.serviceId).trim());
+            }
+          }
+        }
 
         SpreadsheetApp.flush();
 
@@ -2937,9 +3085,12 @@ function doPost(e) {
           status: "success",
           updated: true,
           persisted: true,
+          materialized: isMaterializingVirtualOccurrence,
+          editScope: editScope,
           appointmentId: rawUpdateId,
           date: finalDate,
           time: finalStatus === "bloqueado" ? String(finalTimeSource || "").trim() : finalTimeKey,
+          recurrence: finalRecurrenceObj || undefined,
           message: "Agendamento atualizado com sucesso na planilha oficial."
         });
       } finally {
@@ -3469,6 +3620,19 @@ function doPost(e) {
         return responseJSON({ status: "error", message: "Procedimento não encontrado, inativo ou com preço inválido no catálogo oficial. Nenhum agendamento foi gravado." });
       }
 
+      var adminBookingOverride = resolveAdminBookingOverride_(data, e);
+      if (adminBookingOverride.requested && !adminBookingOverride.authorized) {
+        return responseJSON({
+          status: "error",
+          success: false,
+          persisted: false,
+          code: "ADMIN_AUTH_REQUIRED",
+          message: adminBookingOverride.error
+        });
+      }
+      var isAuthorizedAdminBooking = adminBookingOverride.authorized;
+      var allowAdminClientOverlap = adminBookingOverride.allowClientOverlap;
+
       var rawAdditionalIds = Array.isArray(data.additionalServiceIds) ? data.additionalServiceIds : [];
       var canonicalAdditionalIds = [];
       var additionalItems = [];
@@ -3498,7 +3662,7 @@ function doPost(e) {
               price: sheetOverride.price,
               active: true,
               isFinishingAddon: true,
-              durationMinutes: 0
+              durationMinutes: Number(finishingAddon.durationMinutes || FINISHING_ADDON_DURATION_MINUTES)
             };
           } else {
             if (!finishingAddon.active || !isFinite(finishingAddon.price) || finishingAddon.price < 0) {
@@ -3517,10 +3681,12 @@ function doPost(e) {
           return responseJSON({ status: "error", message: "Serviço adicional não encontrado, inativo ou com preço inválido no catálogo oficial: " + rawAdditionalId });
         }
 
-        // Deduplicate strictly by canonical ID so legacy aliases (e.g. addon-gel + adicional-esmaltacao-em-gel)
-        // can never create duplicate add-ons.
+        // Finishing add-ons are always deduplicated strictly by canonical ID (prevents legacy alias duplicates).
+        // Authenticated admin bookings may repeat standalone catalog procedures (including the main procedure,
+        // e.g. 2x Manicure e Pedicure Tradicional for mother + daughter).
         var canonicalAdditionalKey = String(additionalCanonical.id).toLowerCase();
-        if (canonicalAdditionalKey === String(canonical.id).toLowerCase() || seenAdditionalIds[canonicalAdditionalKey]) {
+        var allowRepeatForThisItem = Boolean(isAuthorizedAdminBooking && !additionalCanonical.isFinishingAddon);
+        if (!allowRepeatForThisItem && (canonicalAdditionalKey === String(canonical.id).toLowerCase() || seenAdditionalIds[canonicalAdditionalKey])) {
           return responseJSON({ status: "error", message: "Serviço adicional inválido ou duplicado." });
         }
         seenAdditionalIds[canonicalAdditionalKey] = true;
@@ -3593,8 +3759,8 @@ function doPost(e) {
 
       var requestedDateKey = normalizeBookingDate(bookingDate);
       var requestedTimeKey = normalizeBookingTime(bookingTime);
-      // The occupied interval includes the main service and any standalone additional procedures.
-      // Price-only finishing add-ons (durationMinutes === 0) must not alter the main service duration.
+      // The occupied interval includes the main service, any standalone additional procedures,
+      // and +30 min per official finishing add-on.
       var requestedServiceDuration = getConfiguredServiceDurationMinutes(canonical.id, canonical.title);
       if (!requestedServiceDuration || requestedServiceDuration <= 0) {
         return responseJSON({ status: "error", success: false, persisted: false, message: "A duração oficial do procedimento não está configurada na planilha oficial. Entre em contato com o atelier." });
@@ -3602,6 +3768,7 @@ function doPost(e) {
       for (var durationIndex = 0; durationIndex < additionalItems.length; durationIndex++) {
         var additionalItem = additionalItems[durationIndex];
         if (additionalItem.isFinishingAddon) {
+          requestedServiceDuration += Number(additionalItem.durationMinutes || FINISHING_ADDON_DURATION_MINUTES);
           continue;
         }
         var additionalDuration = getConfiguredServiceDurationMinutes(additionalItem.id, additionalItem.title);
@@ -3619,19 +3786,6 @@ function doPost(e) {
       if (!isValidBookingTime(requestedTimeKey)) {
         return responseJSON({ status: "error", message: "Horário inválido. Use o formato HH:mm." });
       }
-
-      var adminBookingOverride = resolveAdminBookingOverride_(data, e);
-      if (adminBookingOverride.requested && !adminBookingOverride.authorized) {
-        return responseJSON({
-          status: "error",
-          success: false,
-          persisted: false,
-          code: "ADMIN_AUTH_REQUIRED",
-          message: adminBookingOverride.error
-        });
-      }
-      var isAuthorizedAdminBooking = adminBookingOverride.authorized;
-      var allowAdminClientOverlap = adminBookingOverride.allowClientOverlap;
 
       // Enforce persisted weekly hours, date/time blocks and Google Calendar busy events
       // on public bookings. Authenticated administrators creating manual bookings from
@@ -3739,9 +3893,13 @@ function doPost(e) {
             }
             if (!Array.isArray(existingAdditionalIds)) existingAdditionalIds = [];
             for (var existingAdditionalIndex = 0; existingAdditionalIndex < existingAdditionalIds.length; existingAdditionalIndex++) {
-              var existingAddId = String(existingAdditionalIds[existingAdditionalIndex] || '').trim();
-              if (resolveOfficialFinishingAddon_(existingAddId, true)) continue;
-              var existingAdditionalDuration = getServiceDurationMinutes(existingAddId, '');
+              var existingAddId = String(existingAdditionalIds[existingAdditionalIndex] || "").trim();
+              var existingFinishingAddon = resolveOfficialFinishingAddon_(existingAddId, true);
+              if (existingFinishingAddon) {
+                existingDuration = (existingDuration || 0) + Number(existingFinishingAddon.durationMinutes || FINISHING_ADDON_DURATION_MINUTES);
+                continue;
+              }
+              var existingAdditionalDuration = getServiceDurationMinutes(existingAddId, "");
               if (existingAdditionalDuration) existingDuration = (existingDuration || 0) + existingAdditionalDuration;
             }
             if (existingDuration && existingDuration > 0) {
@@ -4047,6 +4205,164 @@ function normalizeBookingTime(value) {
   return ("0" + hours).slice(-2) + ":" + ("0" + minutes).slice(-2);
 }
 
+function parseRowRecurrenceJson_(rawValue) {
+  try {
+    var text = String(rawValue || "").trim();
+    if (!text) return null;
+    var parsed = JSON.parse(text);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function computeRecurringUpcomingDatesServer_(baseDateKey, rec) {
+  if (!rec || !isValidBookingDateKey(baseDateKey)) return [];
+  if (Array.isArray(rec.upcomingDates) && rec.upcomingDates.length > 0) {
+    return rec.upcomingDates.map(function(d) { return normalizeBookingDate(d) || String(d || "").trim(); }).filter(Boolean);
+  }
+  var totalSessions = Number(rec.totalSessions || 2);
+  if (!isFinite(totalSessions) || totalSessions < 2) totalSessions = 2;
+  var parts = baseDateKey.split("-");
+  var baseYear = Number(parts[0]);
+  var baseMonth = Number(parts[1]);
+  var baseDay = Number(parts[2]);
+  var baseUtc = Date.UTC(baseYear, baseMonth - 1, baseDay, 12, 0, 0);
+  var freqType = rec.recurrenceType || rec.frequencyDays || 7;
+  var isMonthly = freqType === "monthly" || Number(freqType) === 30;
+  var isBiweekly = freqType === "biweekly" || Number(freqType) === 14 || Number(freqType) === 15;
+  var intervalDays = isBiweekly ? (typeof freqType === "number" ? freqType : 14) : (freqType === "weekly" ? 7 : (Number(freqType) > 0 ? Number(freqType) : 7));
+  var out = [];
+  for (var i = 1; i < totalSessions; i++) {
+    if (isMonthly) {
+      var targetMonthIndex = (baseMonth - 1) + i;
+      var targetYear = baseYear + Math.floor(targetMonthIndex / 12);
+      var targetMonth = (targetMonthIndex % 12) + 1;
+      var maxDays = new Date(Date.UTC(targetYear, targetMonth, 0)).getUTCDate();
+      var clampedDay = Math.min(baseDay, maxDays);
+      out.push(targetYear + "-" + ("0" + targetMonth).slice(-2) + "-" + ("0" + clampedDay).slice(-2));
+    } else {
+      var nextDate = new Date(baseUtc + i * intervalDays * 86400000);
+      out.push(nextDate.toISOString().slice(0, 10));
+    }
+  }
+  return out;
+}
+
+function findRecurringParentRowIndex_(rows, rawId, targetSeriesId) {
+  var recIdMatch = /^(.+)-rec-(\d+)$/i.exec(String(rawId || "").trim());
+  var baseIdLower = recIdMatch ? recIdMatch[1].toLowerCase() : "";
+  var seriesLower = String(targetSeriesId || "").trim().toLowerCase();
+  for (var r = 1; r < rows.length; r++) {
+    var candidateId = String(rows[r][9] || "").trim().toLowerCase();
+    if (baseIdLower && candidateId === baseIdLower) {
+      return r + 1;
+    }
+    if (seriesLower) {
+      var candidateRec = parseRowRecurrenceJson_(rows[r][18]);
+      if (candidateRec && String(candidateRec.seriesId || "").trim().toLowerCase() === seriesLower) {
+        var sess = Number(candidateRec.currentSession || 1);
+        if (sess === 1) return r + 1;
+      }
+    }
+  }
+  return -1;
+}
+
+function buildServicePriceLookup_() {
+  var byId = {};
+  var byTitle = {};
+  try {
+    var cat = getOfficialServicesCatalogueResponse();
+    var svcs = cat && Array.isArray(cat.services) ? cat.services : [];
+    for (var s = 0; s < svcs.length; s++) {
+      var svc = svcs[s];
+      if (!svc) continue;
+      var p = parseOfficialCurrencyNumber_(svc.price);
+      if (p === null || !isFinite(p) || p < 0) continue;
+      if (svc.id) byId[String(svc.id).trim().toLowerCase()] = p;
+      if (svc.title) byTitle[String(svc.title).trim().toLowerCase()] = p;
+    }
+    var addons = cat && Array.isArray(cat.addons) ? cat.addons : [];
+    for (var a = 0; a < addons.length; a++) {
+      var ad = addons[a];
+      if (!ad) continue;
+      var ap = parseOfficialCurrencyNumber_(ad.price);
+      if (ap === null || !isFinite(ap) || ap < 0) continue;
+      if (ad.id) byId[String(ad.id).trim().toLowerCase()] = ap;
+      if (ad.title) byTitle[String(ad.title).trim().toLowerCase()] = ap;
+      if (Array.isArray(ad.legacyIds)) {
+        for (var l = 0; l < ad.legacyIds.length; l++) {
+          var alias = String(ad.legacyIds[l] || "").trim().toLowerCase();
+          if (alias) byId[alias] = ap;
+        }
+      }
+    }
+  } catch (e) {}
+  for (var f = 0; f < OFFICIAL_FINISHING_ADDONS.length; f++) {
+    var fa = OFFICIAL_FINISHING_ADDONS[f];
+    if (!fa || !fa.id) continue;
+    var fk = String(fa.id).trim().toLowerCase();
+    if (byId[fk] === undefined) byId[fk] = Number(fa.price || 0);
+    if (fa.title && byTitle[String(fa.title).trim().toLowerCase()] === undefined) {
+      byTitle[String(fa.title).trim().toLowerCase()] = Number(fa.price || 0);
+    }
+    if (Array.isArray(fa.legacyIds)) {
+      for (var fl = 0; fl < fa.legacyIds.length; fl++) {
+        var faAlias = String(fa.legacyIds[fl] || "").trim().toLowerCase();
+        if (faAlias && byId[faAlias] === undefined) byId[faAlias] = Number(fa.price || 0);
+      }
+    }
+  }
+  return {
+    resolveItem: function(id, title) {
+      var idKey = String(id || "").trim().toLowerCase();
+      if (idKey && byId[idKey] !== undefined) return byId[idKey];
+      var titleKey = String(title || "").trim().toLowerCase();
+      if (titleKey && byTitle[titleKey] !== undefined) return byTitle[titleKey];
+      return null;
+    },
+    resolveTotal: function(mainId, fullTitle, additionalIds) {
+      var rawTitle = String(fullTitle || "").trim();
+      var segments = rawTitle ? rawTitle.split(/\s*\+\s*/).map(function(seg) { return seg.trim(); }).filter(Boolean) : [];
+      var firstSegment = segments.length > 0 ? segments[0] : rawTitle;
+      var mainPrice = this.resolveItem(mainId, rawTitle);
+      if (mainPrice === null && firstSegment) {
+        mainPrice = this.resolveItem("", firstSegment);
+      }
+      var addList = Array.isArray(additionalIds) ? additionalIds : [];
+      if (mainPrice !== null) {
+        var total = mainPrice;
+        if (addList.length > 0) {
+          for (var idx = 0; idx < addList.length; idx++) {
+            var addPrice = this.resolveItem(addList[idx], "");
+            if (addPrice !== null) total += addPrice;
+          }
+        } else if (segments.length > 1) {
+          for (var segIdx = 1; segIdx < segments.length; segIdx++) {
+            var segPrice = this.resolveItem("", segments[segIdx]);
+            if (segPrice !== null) total += segPrice;
+          }
+        }
+        return Math.round(total * 100) / 100;
+      }
+      if (segments.length > 1) {
+        var segmentSum = 0;
+        var matchedAny = false;
+        for (var j = 0; j < segments.length; j++) {
+          var sp = this.resolveItem("", segments[j]);
+          if (sp !== null) {
+            segmentSum += sp;
+            matchedAny = true;
+          }
+        }
+        if (matchedAny && segmentSum > 0) return Math.round(segmentSum * 100) / 100;
+      }
+      return null;
+    }
+  };
+}
+
 function fetchAppointmentsFromSheet(calendarSyncMeta) {
   var sheet = getOfficialSheet();
   if (!sheet) {
@@ -4055,6 +4371,7 @@ function fetchAppointmentsFromSheet(calendarSyncMeta) {
 
   var values = sheet.getDataRange().getValues();
   var durationLookup = buildServiceDurationLookup_();
+  var priceLookup = buildServicePriceLookup_();
   var appointments = [];
   var tz = Session.getScriptTimeZone() || "America/Sao_Paulo";
 
@@ -4070,11 +4387,19 @@ function fetchAppointmentsFromSheet(calendarSyncMeta) {
     var addServiceIds = (function() { try { var parsed = JSON.parse(String(row[13] || '[]')); return Array.isArray(parsed) ? normalizeAdditionalServiceIdsForStorage_(parsed) : []; } catch (e) { return []; } })();
     if (Array.isArray(addServiceIds)) {
       for (var a = 0; a < addServiceIds.length; a++) {
-        if (resolveOfficialFinishingAddon_(String(addServiceIds[a] || ''), true)) continue;
+        var rowFinishingAddon = resolveOfficialFinishingAddon_(String(addServiceIds[a] || ''), true);
+        if (rowFinishingAddon) {
+          totalDur += Number(rowFinishingAddon.durationMinutes || FINISHING_ADDON_DURATION_MINUTES);
+          continue;
+        }
         var aDur = durationLookup.resolve(String(addServiceIds[a] || ''), '');
         if (aDur) totalDur += aDur;
       }
     }
+    var resolvedTotalPrice = priceLookup.resolveTotal(String(row[15] || ''), String(row[4] || ''), addServiceIds);
+    var resolvedPriceFormatted = resolvedTotalPrice !== null && resolvedTotalPrice > 0
+      ? ("R$ " + resolvedTotalPrice.toFixed(2).replace(".", ","))
+      : undefined;
     var rawClientName = String(row[1] || '').trim();
     var resolvedClientName = rawClientName;
     if (rawClientName.toLowerCase() === 'kristine') resolvedClientName = 'Kristine Sorensen';
@@ -4088,6 +4413,8 @@ function fetchAppointmentsFromSheet(calendarSyncMeta) {
       clientPhone: String(row[2] || ''),
       clientEmail: String(row[3] || ''),
       serviceTitle: String(row[4] || ''),
+      servicePrice: resolvedPriceFormatted,
+      totalPrice: resolvedTotalPrice !== null && resolvedTotalPrice > 0 ? resolvedTotalPrice : undefined,
       serviceDuration: durationFormatted,
       date: dateStr,
       time: timeStr,

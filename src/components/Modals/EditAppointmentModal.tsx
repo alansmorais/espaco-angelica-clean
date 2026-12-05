@@ -5,19 +5,29 @@ import {
   OFFICIAL_DURATION_MISSING_ERROR
 } from '../../services/durationService';
 import {
+  countAdditionalServiceOccurrences,
+  decrementAdditionalServiceId,
   getEligibleFinishingAddons,
-  normalizeAdditionalServiceIds
+  incrementAdditionalServiceId,
+  normalizeAdditionalServiceIds,
+  sortByTitlePtBr
 } from '../../services/addonService';
 import {
   normalizeCanonicalAppointmentDate,
   normalizeCanonicalAppointmentTime
 } from '../../services/notificationTemplates';
 
+export interface EditAppointmentSaveOptions {
+  editScope?: 'single' | 'series';
+  originalDate?: string;
+  allowClientOverlap?: boolean;
+}
+
 interface EditAppointmentModalProps {
   isOpen: boolean;
   appointment: Appointment | null;
   onClose: () => void;
-  onSave: (updated: Appointment) => Promise<void>;
+  onSave: (updated: Appointment, options?: EditAppointmentSaveOptions) => Promise<void>;
   services?: Service[];
   addons?: FinishingAddon[];
 }
@@ -43,8 +53,9 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
   const [time, setTime] = useState('');
   const [status, setStatus] = useState<SlotStatus>('pendente_pix');
   const [notes, setNotes] = useState('');
-  const [applyToSeries, setApplyToSeries] = useState(true);
-  const [cancelWholeSeries, setCancelWholeSeries] = useState(true);
+  const [editScope, setEditScope] = useState<'single' | 'series'>('single');
+  const [cancelWholeSeries, setCancelWholeSeries] = useState(false);
+  const [pendingOverlapMessage, setPendingOverlapMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
@@ -55,8 +66,11 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
       setClientEmail(appointment.clientEmail || '');
 
       const initialTitle = (appointment.serviceTitle || '').trim();
-      const matchedInitial = (appointment.serviceId ? services.find(s => s.id === appointment.serviceId) : undefined) ||
-        services.find(s => s.title.trim().toLowerCase() === initialTitle.toLowerCase());
+      const firstSegment = initialTitle.split(/\s*\+\s*/)[0]?.trim() || initialTitle;
+      const matchedInitial =
+        (appointment.serviceId ? services.find(s => s.id === appointment.serviceId) : undefined) ||
+        services.find(s => s.title.trim().toLowerCase() === initialTitle.toLowerCase()) ||
+        services.find(s => s.title.trim().toLowerCase() === firstSegment.toLowerCase());
 
       if (matchedInitial) {
         setSelectedServiceId(matchedInitial.id);
@@ -67,7 +81,12 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
       }
 
       setAdditionalServiceIds(
-        normalizeAdditionalServiceIds(appointment.additionalServiceIds || [], matchedInitial?.id || appointment.serviceId, addons)
+        normalizeAdditionalServiceIds(
+          appointment.additionalServiceIds || [],
+          matchedInitial?.id || appointment.serviceId,
+          addons,
+          { allowRepeatedCatalogServices: true }
+        )
       );
       setCustomRequest(appointment.customRequest || '');
       setAppointmentLocation(appointment.appointmentLocation || 'salon');
@@ -76,12 +95,13 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
       setTime(appointment.time || '');
       setStatus(appointment.status || 'pendente_pix');
       setNotes(appointment.notes || '');
-      setApplyToSeries(true);
-      setCancelWholeSeries(true);
+      setEditScope('single');
+      setCancelWholeSeries(false);
+      setPendingOverlapMessage(null);
       setSubmitError(null);
       setIsSubmitting(false);
     }
-  }, [appointment, isOpen, services]);
+  }, [appointment, isOpen, services, addons]);
 
   if (!isOpen || !appointment) return null;
 
@@ -94,8 +114,7 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitChanges = async (allowClientOverlap: boolean) => {
     if (!clientName.trim()) {
       setSubmitError('O nome da cliente é obrigatório.');
       return;
@@ -129,23 +148,38 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
 
     setIsSubmitting(true);
     setSubmitError(null);
+    setPendingOverlapMessage(null);
 
     // Encontra o procedimento escolhido atualmente (sem retroceder para o ID antigo)
     const matchedService = (selectedServiceId !== '__custom__' ? services.find(s => s.id === selectedServiceId) : undefined) ||
       services.find(s => s.title.trim().toLowerCase() === serviceTitle.trim().toLowerCase());
 
     const chosenTitle = matchedService ? matchedService.title : serviceTitle.trim();
-    const normalizedAdditionalIds = normalizeAdditionalServiceIds(additionalServiceIds, matchedService?.id, addons);
+    const normalizedAdditionalIds = normalizeAdditionalServiceIds(
+      additionalServiceIds,
+      matchedService?.id,
+      addons,
+      { allowRepeatedCatalogServices: true }
+    );
     const eligibleFinishingAddons = getEligibleFinishingAddons(matchedService, addons);
     const selectedFinishingAddons = eligibleFinishingAddons.filter(addon => normalizedAdditionalIds.includes(addon.id));
-    const additionalCatalogServices = services.filter(service => normalizedAdditionalIds.includes(service.id) && service.id !== matchedService?.id);
+    const catalogServiceById = new Map(services.map(service => [service.id.toLowerCase(), service]));
+    const additionalCatalogServices = normalizedAdditionalIds
+      .map(id => catalogServiceById.get(id.toLowerCase()))
+      .filter((service): service is Service => Boolean(service));
+    const canonicalOrderedAdditionalIds = [
+      ...selectedFinishingAddons.map(addon => addon.id),
+      ...additionalCatalogServices.map(service => service.id)
+    ];
     const combinedPrice = matchedService
       ? matchedService.price +
         selectedFinishingAddons.reduce((sum, addon) => sum + addon.price, 0) +
         additionalCatalogServices.reduce((sum, service) => sum + service.price, 0)
       : undefined;
-    // Price-only finishing add-ons never alter the main procedure's official duration.
-    const procedureDuration = matchedService ? calculateProcedureDuration(matchedService, additionalCatalogServices) : null;
+    // Official duration sums main procedure + catalog additional services (including repeats) + 30 min per finishing add-on.
+    const procedureDuration = matchedService
+      ? calculateProcedureDuration(matchedService, additionalCatalogServices, selectedFinishingAddons)
+      : null;
     if (matchedService && (!procedureDuration || !procedureDuration.isValid)) {
       setSubmitError(procedureDuration?.error || OFFICIAL_DURATION_MISSING_ERROR);
       setIsSubmitting(false);
@@ -158,6 +192,11 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
       ...additionalCatalogServices.map(service => service.title)
     ].filter(Boolean).join(' + ');
 
+    const effectiveScope: 'single' | 'series' =
+      status === 'cancelado'
+        ? (cancelWholeSeries ? 'series' : 'single')
+        : editScope;
+
     const updatedApt: Appointment = {
       ...appointment,
       clientName: clientName.trim(),
@@ -167,9 +206,10 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
       serviceId: matchedService ? matchedService.id : (selectedServiceId !== '__custom__' ? selectedServiceId : undefined),
       ...(matchedService && {
         servicePrice: combinedPrice === undefined ? matchedService.priceFormatted : `R$ ${combinedPrice.toFixed(2).replace('.', ',')}`,
+        totalPrice: combinedPrice,
         serviceDuration: procedureDuration?.formatted || matchedService.duration
       }),
-      additionalServiceIds: normalizedAdditionalIds,
+      additionalServiceIds: canonicalOrderedAdditionalIds,
       customRequest: customRequest.trim() || undefined,
       appointmentLocation,
       homeAddress: appointmentLocation === 'home' ? homeAddress.trim() : undefined,
@@ -185,18 +225,29 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
         : undefined
     };
 
-    if (!applyToSeries && appointment.recurrence) {
-      delete (updatedApt as any).recurrence;
-    }
-
     try {
-      await onSave(updatedApt);
+      await onSave(updatedApt, {
+        editScope: effectiveScope,
+        originalDate: appointment.date,
+        allowClientOverlap
+      });
       onClose();
     } catch (err: any) {
-      setSubmitError(err?.message || 'Erro ao persistir alterações na planilha oficial.');
+      if (err?.clientOverlap || err?.code === 'CLIENT_OVERLAP') {
+        setPendingOverlapMessage(
+          err?.message || 'Já existe outra cliente agendada nesse horário. Deseja confirmar a remarcação mesmo assim?'
+        );
+      } else {
+        setSubmitError(err?.message || 'Erro ao persistir alterações na planilha oficial.');
+      }
     } finally {
       setIsSubmitting(false);
     }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitChanges(false);
   };
 
   return (
@@ -356,41 +407,125 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
                   <span>Cancelar toda a série recorrente futura sem afetar agendamentos passados</span>
                 </label>
               ) : (
-                <label className="flex items-center gap-2 pt-1 text-[#49382E] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={applyToSeries}
-                    onChange={e => setApplyToSeries(e.target.checked)}
-                    className="w-4 h-4 rounded text-[#D4AF37] focus:ring-[#D4AF37]"
-                  />
-                  <span>Aplicar novo horário e procedimento a todas as ocorrências da série</span>
-                </label>
+                <div className="space-y-2 pt-1">
+                  <label className="flex items-start gap-2 text-[#49382E] cursor-pointer">
+                    <input
+                      type="radio"
+                      name="recurringEditScope"
+                      checked={editScope === 'single'}
+                      onChange={() => setEditScope('single')}
+                      className="mt-0.5 accent-[#D4AF37]"
+                    />
+                    <span>
+                      <strong className="block">Alterar somente esta sessão</strong>
+                      <span className="text-[11px] text-[#786C63]">
+                        Permite mudar a data e o horário só desta ocorrência (ex.: antecipar do dia 25 para o dia 23) sem alterar as demais sessões.
+                      </span>
+                    </span>
+                  </label>
+                  <label className="flex items-start gap-2 text-[#49382E] cursor-pointer">
+                    <input
+                      type="radio"
+                      name="recurringEditScope"
+                      checked={editScope === 'series'}
+                      onChange={() => setEditScope('series')}
+                      className="mt-0.5 accent-[#D4AF37]"
+                    />
+                    <span>
+                      <strong className="block">Alterar horário e procedimento de toda a série futura</strong>
+                      <span className="text-[11px] text-[#786C63]">
+                        Aplica o novo horário e procedimento a todas as próximas ocorrências mantendo a data de cada uma.
+                      </span>
+                    </span>
+                  </label>
+                </div>
               )}
             </div>
           )}
 
           <div className="rounded-xl border border-[#E8D9B5] p-3 space-y-3">
-            <label className="block text-[#49382E] font-bold mb-1">Serviços adicionais</label>
+            <label className="block text-[#49382E] font-bold mb-1">Serviços adicionais (ordem alfabética A–Z)</label>
             {(() => {
               const currentMain = services.find(s => s.id === selectedServiceId);
               const currentFinishingAddons = getEligibleFinishingAddons(currentMain, addons);
+              const sortedCatalog = sortByTitlePtBr(services.filter(service => service.active !== false));
               return (
-                <>
-                  {currentFinishingAddons.map(addon => (
-                    <label key={addon.id} className="flex items-center gap-2">
-                      <input type="checkbox" checked={additionalServiceIds.includes(addon.id)}
-                        onChange={e => setAdditionalServiceIds(current => e.target.checked ? normalizeAdditionalServiceIds([...current, addon.id], selectedServiceId, addons) : current.filter(id => id !== addon.id))} />
-                      <span className="flex-1">{addon.title}</span><span>{addon.priceFormatted}</span>
-                    </label>
-                  ))}
-                  {services.filter(service => service.active !== false && service.id !== selectedServiceId).map(service => (
-                    <label key={service.id} className="flex items-center gap-2">
-                      <input type="checkbox" checked={additionalServiceIds.includes(service.id)}
-                        onChange={e => setAdditionalServiceIds(current => e.target.checked ? normalizeAdditionalServiceIds([...current, service.id], selectedServiceId, addons) : current.filter(id => id !== service.id))} />
-                      <span className="flex-1">{service.title}</span><span>{service.priceFormatted}</span>
-                    </label>
-                  ))}
-                </>
+                <div className="space-y-3 max-h-64 overflow-y-auto pr-1">
+                  {currentFinishingAddons.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-[#9A7410]">
+                        Acabamentos e Decorações (+30 min cada)
+                      </div>
+                      {currentFinishingAddons.map(addon => (
+                        <label key={addon.id} className="flex items-center gap-2 py-1 border-b border-[#E8D9B5]/60 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={additionalServiceIds.includes(addon.id)}
+                            onChange={e =>
+                              setAdditionalServiceIds(current =>
+                                e.target.checked
+                                  ? normalizeAdditionalServiceIds([...current, addon.id], selectedServiceId, addons, { allowRepeatedCatalogServices: true })
+                                  : current.filter(id => id !== addon.id)
+                              )
+                            }
+                          />
+                          <span className="flex-1">
+                            {addon.title}{' '}
+                            <span className="text-[10px] text-[#786C63]">(+{addon.durationMinutes || 30} min)</span>
+                          </span>
+                          <span className="font-semibold">{addon.priceFormatted}</span>
+                        </label>
+                      ))}
+                    </div>
+                  )}
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-[#9A7410]">
+                      Todos os Procedimentos (pode repetir o principal)
+                    </div>
+                    {sortedCatalog.map(service => {
+                      const qty = countAdditionalServiceOccurrences(additionalServiceIds, service.id);
+                      return (
+                        <div key={service.id} className="flex items-center gap-2 py-1 border-b border-[#E8D9B5]/60">
+                          <span className="flex-1 min-w-0">
+                            <span className="block truncate font-medium text-[#49382E]">{service.title}</span>
+                            <span className="block text-[10px] text-[#786C63]">
+                              {service.duration ? `${service.duration} • ` : ''}{service.priceFormatted}
+                            </span>
+                          </span>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              aria-label={`Remover ${service.title}`}
+                              disabled={qty === 0}
+                              onClick={() => setAdditionalServiceIds(current => decrementAdditionalServiceId(current, service.id))}
+                              className="w-6 h-6 rounded-full border border-[#E8D9B5] bg-white text-[#49382E] font-bold flex items-center justify-center disabled:opacity-35 cursor-pointer"
+                            >
+                              −
+                            </button>
+                            <span className="w-5 text-center font-bold text-[#49382E]">{qty}</span>
+                            <button
+                              type="button"
+                              aria-label={`Adicionar ${service.title}`}
+                              onClick={() =>
+                                setAdditionalServiceIds(current =>
+                                  normalizeAdditionalServiceIds(
+                                    incrementAdditionalServiceId(current, service.id),
+                                    selectedServiceId,
+                                    addons,
+                                    { allowRepeatedCatalogServices: true }
+                                  )
+                                )
+                              }
+                              className="w-6 h-6 rounded-full border border-[#D4AF37] bg-[#FBF2D5] text-[#3C2F00] font-bold flex items-center justify-center cursor-pointer"
+                            >
+                              +
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
               );
             })()}
             <label className="block text-[#49382E] font-bold">Pedido personalizado (preço sujeito à confirmação)
@@ -418,6 +553,36 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
               placeholder="Anotações para a Angélica sobre este atendimento..."
             />
           </div>
+
+          {pendingOverlapMessage && (
+            <div role="alert" className="p-3.5 rounded-xl bg-amber-50 border-2 border-amber-400 text-amber-950 text-xs space-y-2.5">
+              <div className="flex items-start gap-2">
+                <span className="material-symbols-outlined text-[20px] text-amber-600 shrink-0">warning</span>
+                <div>
+                  <strong className="block font-bold">Conflito com outra cliente agendada</strong>
+                  <p className="mt-0.5 text-amber-900">{pendingOverlapMessage}</p>
+                </div>
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPendingOverlapMessage(null)}
+                  disabled={isSubmitting}
+                  className="px-3.5 py-1.5 rounded-full bg-white border border-amber-300 text-amber-950 font-semibold cursor-pointer"
+                >
+                  Alterar Horário
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void submitChanges(true)}
+                  disabled={isSubmitting}
+                  className="px-4 py-1.5 rounded-full bg-amber-500 hover:bg-amber-600 text-white font-bold cursor-pointer"
+                >
+                  Confirmar Remarcação Mesmo Assim
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className="pt-2 flex items-center justify-end gap-3">
             <button

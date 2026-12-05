@@ -31,7 +31,7 @@ test('Google Apps Script live read: getServices returns official catalogue', asy
   assert.strictEqual(gelAddon.title, 'Esmaltação em Gel');
   assert.strictEqual(gelAddon.price, 25);
   assert.strictEqual(gelAddon.priceFormatted, 'R$ 25,00');
-  assert.strictEqual(gelAddon.durationMinutes, 0);
+  assert.strictEqual(gelAddon.durationMinutes, 30);
   assert.strictEqual(gelAddon.active, true);
   assert.ok(Array.isArray(gelAddon.legacyIds) && gelAddon.legacyIds.includes('addon-gel'));
 

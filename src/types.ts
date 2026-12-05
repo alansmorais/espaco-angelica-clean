@@ -71,6 +71,7 @@ export interface Appointment {
   homeAddress?: string;
   serviceTitle: string;
   servicePrice: string;
+  totalPrice?: number;
   serviceDuration: string;
   date: string; // e.g. "Quinta, 14 Nov" or ISO
   time: string; // e.g. "11:30"

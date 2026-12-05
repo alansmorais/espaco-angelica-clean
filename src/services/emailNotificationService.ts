@@ -763,17 +763,30 @@ export async function fetchRemoteBlockedDates(): Promise<string[]> {
   return result.success ? result.blockedDates : [];
 }
 
+export interface UpdateAppointmentOptions {
+  editScope?: 'single' | 'series';
+  originalDate?: string;
+  allowClientOverlap?: boolean;
+}
+
 export interface UpdateAppointmentResult {
   success: boolean;
   persisted?: boolean;
   appointment?: Appointment;
+  conflict?: boolean;
+  clientOverlap?: boolean;
+  conflictingClientName?: string;
+  conflictingTime?: string;
+  conflictingService?: string;
+  code?: string;
   error?: string;
   statusCode?: number;
 }
 
 export async function updateRemoteAppointment(
   appointment: Partial<Appointment> & { id: string },
-  authToken?: string
+  authToken?: string,
+  options?: UpdateAppointmentOptions
 ): Promise<UpdateAppointmentResult> {
   try {
     const endpoint = getNotificationWebhookUrl();
@@ -789,6 +802,15 @@ export async function updateRemoteAppointment(
       const canonicalTime = normalizeCanonicalAppointmentTime(rawFields.time);
       fields.time = canonicalTime || rawFields.time.trim();
     }
+    if (options?.editScope) {
+      fields.editScope = options.editScope;
+    }
+    if (options?.originalDate) {
+      fields.originalDate = normalizeCanonicalAppointmentDate(options.originalDate) || options.originalDate;
+    }
+    if (options?.allowClientOverlap === true) {
+      fields.allowClientOverlap = true;
+    }
     const response = await fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8', Accept: 'application/json' },
@@ -801,11 +823,23 @@ export async function updateRemoteAppointment(
         ...(typeof fields.date === 'string' ? { date: fields.date } : {}),
         ...(typeof fields.time === 'string' ? { time: fields.time } : {}),
         ...(typeof data.date === 'string' && data.date ? { date: data.date } : {}),
-        ...(typeof data.time === 'string' && data.time ? { time: data.time } : {})
+        ...(typeof data.time === 'string' && data.time ? { time: data.time } : {}),
+        ...(data.recurrence ? { recurrence: data.recurrence } : {})
       } as Appointment;
       return { success: true, persisted: true, appointment: persistedAppointment, statusCode: response.status };
     }
-    return { success: false, persisted: false, error: data?.message || `Falha ao atualizar agendamento (HTTP ${response.status}).`, statusCode: response.status };
+    return {
+      success: false,
+      persisted: false,
+      conflict: Boolean(data?.conflict),
+      clientOverlap: Boolean(data?.clientOverlap || data?.code === 'CLIENT_OVERLAP'),
+      conflictingClientName: typeof data?.conflictingClientName === 'string' ? data.conflictingClientName : undefined,
+      conflictingTime: typeof data?.conflictingTime === 'string' ? data.conflictingTime : undefined,
+      conflictingService: typeof data?.conflictingService === 'string' ? data.conflictingService : undefined,
+      code: typeof data?.code === 'string' ? data.code : undefined,
+      error: data?.message || `Falha ao atualizar agendamento (HTTP ${response.status}).`,
+      statusCode: response.status
+    };
   } catch (err: any) {
     return { success: false, persisted: false, error: err?.message || 'Falha de conexão ao atualizar agendamento.' };
   }

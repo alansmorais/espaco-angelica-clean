@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
-import { Appointment } from '../../types';
+import { Appointment, FinishingAddon, Service } from '../../types';
 import {
   formatBRL,
   normalizeCanonicalAppointmentDate,
   normalizeCanonicalAppointmentTime
 } from '../../services/notificationTemplates';
+import { resolveAppointmentFinancialSummary } from '../../services/appointmentPriceService';
 import { OverviewCalendar } from './OverviewCalendar';
 
 interface OverviewTabProps {
@@ -13,7 +14,9 @@ interface OverviewTabProps {
   onSelectAppointmentForReview: (clientName: string) => void;
   todayAppointments: Appointment[];
   allAppointments: Appointment[];
-  onSaveAppointment: (appointment: Appointment) => Promise<void> | void;
+  services?: Service[];
+  addons?: FinishingAddon[];
+  onSaveAppointment: (appointment: Appointment, options?: { editScope?: 'single' | 'series'; originalDate?: string }) => Promise<void> | void;
   onDeleteAppointment: (appointment: Appointment) => Promise<void> | void;
 }
 
@@ -23,6 +26,8 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
   onSelectAppointmentForReview,
   todayAppointments,
   allAppointments,
+  services = [],
+  addons = [],
   onSaveAppointment,
   onDeleteAppointment
 }) => {
@@ -50,7 +55,10 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
     const canonicalTime = normalizeCanonicalAppointmentTime(editTime) || editTime;
     setEditBusy(true);
     try {
-      await onSaveAppointment({ ...editingAppointment, date: canonicalDate, time: canonicalTime, clientName: editName.trim(), clientPhone: editPhone.trim(), notes: editNotes.trim() });
+      await onSaveAppointment(
+        { ...editingAppointment, date: canonicalDate, time: canonicalTime, clientName: editName.trim(), clientPhone: editPhone.trim(), notes: editNotes.trim() },
+        { editScope: 'single', originalDate: editingAppointment.date }
+      );
       setEditingAppointment(null);
     } finally { setEditBusy(false); }
   };
@@ -136,7 +144,12 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
         </div>
       </div>
 
-      <OverviewCalendar appointments={allAppointments} onOpenAgenda={() => onNavigateToTab('agenda-bloqueios')} />
+      <OverviewCalendar
+        appointments={allAppointments}
+        services={services}
+        addons={addons}
+        onOpenAgenda={() => onNavigateToTab('agenda-bloqueios')}
+      />
 
       {/* 4 KPIs Cards (Calculated from Real Data) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
@@ -306,13 +319,30 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                           <span className="material-symbols-outlined text-[13px]">call</span>
                           WhatsApp: {apt.clientPhone || 'Telefone não cadastrado na coluna C'}
                         </span>
-                        <div className="flex items-center gap-2 mt-1 font-jakarta text-xs">
-                          <span className="text-[#D4AF37] font-semibold">
-                            {apt.paymentMode === 'pre_pagamento_100'
-                              ? 'Pré-pagamento (100%)'
-                              : 'Sinal (40%)'}
-                            : R$ {formatBRL(apt.depositAmount)} ({apt.depositStatus === 'liquidado' ? 'Liquidado' : 'Pendente de conferência'})
-                          </span>
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-1 font-jakarta text-xs">
+                          {(() => {
+                            const financial = resolveAppointmentFinancialSummary(apt, services, addons);
+                            return (
+                              <>
+                                {financial.totalFormatted && (
+                                  <span className="text-[#49382E] font-bold">
+                                    Total: {financial.totalFormatted}
+                                  </span>
+                                )}
+                                <span className="text-[#D4AF37] font-semibold">
+                                  {apt.paymentMode === 'pre_pagamento_100'
+                                    ? 'Pré-pagamento (100%)'
+                                    : 'Sinal (40%)'}
+                                  : R$ {formatBRL(apt.depositAmount)} ({apt.depositStatus === 'liquidado' ? 'Liquidado' : 'Pendente de conferência'})
+                                </span>
+                                {financial.remainingFormatted && financial.remainingAmount !== null && financial.remainingAmount > 0 && (
+                                  <span className="text-[#786C63] font-medium">
+                                    • Restante: {financial.remainingFormatted}
+                                  </span>
+                                )}
+                              </>
+                            );
+                          })()}
                           {apt.recurrence && (
                             <span className="text-[#786C63] text-[10px]">
                               • Recorrente ({apt.recurrence.frequencyLabel})

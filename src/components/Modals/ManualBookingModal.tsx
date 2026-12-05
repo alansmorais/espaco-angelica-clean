@@ -17,8 +17,12 @@ import {
   OFFICIAL_DURATION_MISSING_ERROR
 } from '../../services/durationService';
 import {
+  countAdditionalServiceOccurrences,
+  decrementAdditionalServiceId,
   getEligibleFinishingAddons,
-  normalizeAdditionalServiceIds
+  incrementAdditionalServiceId,
+  normalizeAdditionalServiceIds,
+  sortByTitlePtBr
 } from '../../services/addonService';
 import {
   buildCleanManualBookingState,
@@ -177,21 +181,27 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
     ? services.find(s => s.id === selectedServiceId) || null
     : null;
   const eligibleFinishingAddons = selectedService ? getEligibleFinishingAddons(selectedService, addons) : [];
+  const sortedActiveCatalogServices = sortByTitlePtBr(services.filter(service => service.active !== false));
+  const catalogServiceById = new Map(services.map(service => [service.id.toLowerCase(), service]));
   const normalizedAdditionalIds = selectedService
-    ? normalizeAdditionalServiceIds(additionalServiceIds, selectedService.id, addons)
+    ? normalizeAdditionalServiceIds(additionalServiceIds, selectedService.id, addons, {
+        allowRepeatedCatalogServices: true
+      })
     : [];
   const selectedFinishingAddons = eligibleFinishingAddons.filter(addon => normalizedAdditionalIds.includes(addon.id));
   const additionalCatalogServices = selectedService
-    ? services.filter(service => normalizedAdditionalIds.includes(service.id) && service.id !== selectedService.id)
+    ? normalizedAdditionalIds
+        .map(id => catalogServiceById.get(id.toLowerCase()))
+        .filter((service): service is Service => Boolean(service))
     : [];
   const additionalServices = [
     ...selectedFinishingAddons.map(addon => ({ id: addon.id, title: addon.title, price: addon.price, priceFormatted: addon.priceFormatted })),
     ...additionalCatalogServices.map(service => ({ id: service.id, title: service.title, price: service.price, priceFormatted: service.priceFormatted }))
   ];
   const canonicalAdditionalServiceIds = additionalServices.map(item => item.id);
-  // Price-only finishing add-ons never alter the main procedure's official duration.
+  // Official duration sums main procedure + all selected catalog procedures (including repeats) + 30 min per finishing add-on.
   const procedureDuration = selectedService
-    ? calculateProcedureDuration(selectedService, additionalCatalogServices)
+    ? calculateProcedureDuration(selectedService, additionalCatalogServices, selectedFinishingAddons)
     : null;
   const totalPrice = (selectedService?.price || 0) + additionalServices.reduce((sum, service) => sum + service.price, 0);
   const standardDeposit = selectedService ? calculateDeposit40(totalPrice, paymentConfig.depositAmount) : 0;
@@ -430,10 +440,14 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
               currentSession: sessionNum
             }
           };
-          void submitManualBooking(subApt, token, {
-            adminOverride: true,
-            allowClientOverlap
-          }).catch(e => console.warn('Falha ao persistir sessão futura:', e));
+          try {
+            await submitManualBooking(subApt, token, {
+              adminOverride: true,
+              allowClientOverlap
+            });
+          } catch (e) {
+            console.warn('Falha ao persistir sessão futura:', e);
+          }
         }
       }
 
@@ -627,26 +641,103 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
                 ? 'Selecione outros procedimentos para realizar no mesmo atendimento. Os preços cadastrados permanecem inalterados.'
                 : 'Selecione primeiro o procedimento principal para liberar os serviços adicionais.'}
             </p>
-            {additionalServiceIds.length > 0 && <div className="space-y-1">{additionalServices.map(service => <div key={service.id} className="flex justify-between gap-2"><span>{service.title}</span><span>{service.priceFormatted}</span></div>)}</div>}
+            {additionalServices.length > 0 && (
+              <div className="space-y-1">
+                {additionalServices.map((service, idx) => (
+                  <div key={`${service.id}-${idx}`} className="flex justify-between gap-2">
+                    <span>{service.title}</span>
+                    <span>{service.priceFormatted}</span>
+                  </div>
+                ))}
+              </div>
+            )}
             {showAdditionalServices && selectedService && <div className="fixed inset-0 z-[70] bg-[#49382E]/50 backdrop-blur-sm flex items-center justify-center p-4">
               <div role="dialog" aria-modal="true" aria-label="Serviços adicionais" className="w-full max-w-md max-h-[80vh] overflow-y-auto rounded-2xl bg-white border border-[#E8D9B5] p-5 shadow-2xl">
                 <div className="flex items-center justify-between gap-3 mb-3"><h4 className="font-bold text-sm text-[#49382E]">Adicionar serviços ao agendamento</h4><button type="button" onClick={() => setShowAdditionalServices(false)} className="rounded-full px-3 py-2 border border-[#E8D9B5]">Fechar</button></div>
-                <p className="text-xs text-[#786C63] mb-3">Os valores exibidos são os já cadastrados. Complementos sem preço cadastrado podem ser descritos no pedido personalizado, sem alterar o total automaticamente.</p>
-                {eligibleFinishingAddons.map(addon => (
-                  <label key={addon.id} className="flex items-start gap-2 py-3 border-b border-[#E8D9B5] text-xs">
-                    <input type="checkbox" checked={canonicalAdditionalServiceIds.includes(addon.id)}
-                      onChange={event => setAdditionalServiceIds(current => event.target.checked ? normalizeAdditionalServiceIds([...current, addon.id], selectedService.id, addons) : current.filter(id => id !== addon.id))} />
-                    <span className="flex-1"><span className="block font-semibold">{addon.title}</span><span className="block text-[#786C63]">Adicional de acabamento (não altera a duração do procedimento)</span></span><span className="font-semibold whitespace-nowrap">{addon.priceFormatted}</span>
-                  </label>
-                ))}
-                {services.filter(service => service.active !== false && service.id !== selectedService.id).map(service => (
-                  <label key={service.id} className="flex items-start gap-2 py-3 border-b border-[#E8D9B5] text-xs">
-                    <input type="checkbox" checked={canonicalAdditionalServiceIds.includes(service.id)}
-                      onChange={event => setAdditionalServiceIds(current => event.target.checked ? normalizeAdditionalServiceIds([...current, service.id], selectedService.id, addons) : current.filter(id => id !== service.id))} />
-                    <span className="flex-1"><span className="block font-semibold">{service.title}</span><span className="block text-[#786C63]">{service.description}</span></span><span className="font-semibold whitespace-nowrap">{service.priceFormatted}</span>
-                  </label>
-                ))}
-                {eligibleFinishingAddons.length === 0 && services.filter(service => service.active !== false && service.id !== selectedService.id).length === 0 && <p className="text-xs text-[#786C63] py-3">Não há outros serviços ativos cadastrados.</p>}
+                <p className="text-xs text-[#786C63] mb-3">Em ordem alfabética (A–Z). Todos os procedimentos ativos podem ser somados — inclusive repetir o mesmo procedimento (ex.: mãe + filha). Cada acabamento/decoração soma +30 min.</p>
+                {eligibleFinishingAddons.length > 0 && (
+                  <div className="mb-3">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-[#9A7410] pb-1 border-b border-[#E8D9B5]">
+                      Acabamentos e Decorações (+30 min cada)
+                    </div>
+                    {eligibleFinishingAddons.map(addon => (
+                      <label key={addon.id} className="flex items-start gap-2 py-2.5 border-b border-[#E8D9B5] text-xs cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={canonicalAdditionalServiceIds.includes(addon.id)}
+                          onChange={event =>
+                            setAdditionalServiceIds(current =>
+                              event.target.checked
+                                ? normalizeAdditionalServiceIds([...current, addon.id], selectedService.id, addons, { allowRepeatedCatalogServices: true })
+                                : current.filter(id => id !== addon.id)
+                            )
+                          }
+                        />
+                        <span className="flex-1">
+                          <span className="block font-semibold text-[#49382E]">{addon.title}</span>
+                          <span className="block text-[#786C63]">+{addon.durationMinutes || 30} min no atendimento</span>
+                        </span>
+                        <span className="font-semibold whitespace-nowrap">{addon.priceFormatted}</span>
+                      </label>
+                    ))}
+                  </div>
+                )}
+                <div>
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-[#9A7410] pb-1 border-b border-[#E8D9B5]">
+                    Todos os Procedimentos (A–Z)
+                  </div>
+                  {sortedActiveCatalogServices.map(service => {
+                    const qty = countAdditionalServiceOccurrences(normalizedAdditionalIds, service.id);
+                    const isSameAsMain = service.id === selectedService.id;
+                    return (
+                      <div key={service.id} className="flex items-center gap-2 py-2.5 border-b border-[#E8D9B5] text-xs">
+                        <div className="flex-1 min-w-0">
+                          <span className="block font-semibold text-[#49382E]">
+                            {service.title}
+                            {isSameAsMain && (
+                              <span className="ml-1.5 text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-[#FBF2D5] text-[#9A7410] border border-[#E8D9B5]">
+                                +1 igual ao principal
+                              </span>
+                            )}
+                          </span>
+                          <span className="block text-[#786C63]">
+                            {service.duration ? `${service.duration} • ` : ''}{service.priceFormatted}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            aria-label={`Remover ${service.title}`}
+                            disabled={qty === 0}
+                            onClick={() => setAdditionalServiceIds(current => decrementAdditionalServiceId(current, service.id))}
+                            className="w-7 h-7 rounded-full border border-[#E8D9B5] bg-[#FDFBF9] text-[#49382E] font-bold flex items-center justify-center disabled:opacity-35 cursor-pointer"
+                          >
+                            −
+                          </button>
+                          <span className="w-5 text-center font-bold text-[#49382E]">{qty}</span>
+                          <button
+                            type="button"
+                            aria-label={`Adicionar ${service.title}`}
+                            onClick={() =>
+                              setAdditionalServiceIds(current =>
+                                normalizeAdditionalServiceIds(
+                                  incrementAdditionalServiceId(current, service.id),
+                                  selectedService.id,
+                                  addons,
+                                  { allowRepeatedCatalogServices: true }
+                                )
+                              )
+                            }
+                            className="w-7 h-7 rounded-full border border-[#D4AF37] bg-[#FBF2D5] text-[#3C2F00] font-bold flex items-center justify-center cursor-pointer"
+                          >
+                            +
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                  {sortedActiveCatalogServices.length === 0 && <p className="text-xs text-[#786C63] py-3">Não há outros serviços ativos cadastrados.</p>}
+                </div>
                 <button type="button" onClick={() => setShowAdditionalServices(false)} className="mt-4 w-full rounded-full bg-[#D4AF37] px-4 py-3 font-bold text-[#49382E]">Confirmar seleção</button>
               </div>
             </div>}

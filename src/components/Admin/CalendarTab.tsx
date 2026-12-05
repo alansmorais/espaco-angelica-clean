@@ -9,8 +9,9 @@ import {
   formatCalendarBlockBadge,
   formatCalendarBlockExplanation
 } from '../../services/calendarBlockFormatting';
-import { EditAppointmentModal } from '../Modals/EditAppointmentModal';
+import { EditAppointmentModal, EditAppointmentSaveOptions } from '../Modals/EditAppointmentModal';
 import { getTodaySaoPauloIso, resolveInitialManualBookingDate } from '../../services/manualBookingFormService';
+import { resolveAppointmentFinancialSummary } from '../../services/appointmentPriceService';
 
 interface CalendarTabProps {
   onOpenBlockModal: (date?: string) => void;
@@ -24,7 +25,7 @@ interface CalendarTabProps {
   timeSlots?: TimeSlotConfig[];
   services?: Service[];
   addons?: FinishingAddon[];
-  onUpdateAppointment?: (apt: Appointment) => Promise<void> | void;
+  onUpdateAppointment?: (apt: Appointment, options?: EditAppointmentSaveOptions) => Promise<void> | void;
   onDeleteAppointment?: (apt: Appointment) => Promise<void>;
   onSyncCalendar?: () => Promise<void> | void;
   isSyncingCalendar?: boolean;
@@ -85,9 +86,9 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
     }
   };
 
-  const handleSaveEditedAppointment = async (updated: Appointment) => {
+  const handleSaveEditedAppointment = async (updated: Appointment, options?: EditAppointmentSaveOptions) => {
     if (onUpdateAppointment) {
-      await onUpdateAppointment(updated);
+      await onUpdateAppointment(updated, options);
       showNotice(`Agendamento de ${updated.clientName} atualizado com sucesso.`);
     }
   };
@@ -367,6 +368,12 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span>
                           <strong>{a.time || 'Dia inteiro'} · {a.clientName}</strong> — {a.serviceTitle}
+                          {!isBlock && (() => {
+                            const financial = resolveAppointmentFinancialSummary(a, services, addons);
+                            return financial.totalFormatted ? (
+                              <strong className="ml-1.5 text-[#9A7410]">• Total: {financial.totalFormatted}</strong>
+                            ) : null;
+                          })()}
                         </span>
                         <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
                           isBlock
@@ -582,7 +589,11 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                               </span>
                             </div>
                             <span className="font-jakarta text-xs text-[#786C63]">
-                              {matchingApt.serviceTitle} • {matchingApt.servicePrice}
+                              {matchingApt.serviceTitle}
+                              {(() => {
+                                const financial = resolveAppointmentFinancialSummary(matchingApt, services, addons);
+                                return financial.totalFormatted ? ` • Total: ${financial.totalFormatted}` : '';
+                              })()}
                             </span>
                           </>
                         )
@@ -754,20 +765,37 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                       {selectedAppointment.date} às {selectedAppointment.time}
                     </span>
                   </div>
-                  <div className="flex justify-between text-[#786C63]">
-                    <span>Valor do Serviço:</span>
-                    <span className="text-[#49382E] font-semibold">{selectedAppointment.servicePrice}</span>
-                  </div>
-                  <div className="flex justify-between text-[#786C63]">
-                    <span>
-                      {selectedAppointment.paymentMode === 'pre_pagamento_100'
-                        ? 'Pré-pagamento Pix (100%):'
-                        : 'Sinal Pix (40%):'}
-                    </span>
-                    <span className="text-[#D4AF37] font-bold">
-                      R$ {formatBRL(selectedAppointment.depositAmount)} ({selectedAppointment.depositStatus})
-                    </span>
-                  </div>
+                  {(() => {
+                    const selectedFinancial = resolveAppointmentFinancialSummary(selectedAppointment, services, addons);
+                    return (
+                      <>
+                        <div className="flex justify-between text-[#786C63]">
+                          <span>Valor Total do Procedimento:</span>
+                          <span className="text-[#49382E] font-bold">
+                            {selectedFinancial.totalFormatted || '—'}
+                          </span>
+                        </div>
+                        <div className="flex justify-between text-[#786C63]">
+                          <span>
+                            {selectedAppointment.paymentMode === 'pre_pagamento_100'
+                              ? 'Pré-pagamento Pix (100%):'
+                              : 'Sinal Pix (40%):'}
+                          </span>
+                          <span className="text-[#D4AF37] font-bold">
+                            R$ {formatBRL(selectedAppointment.depositAmount)} ({selectedAppointment.depositStatus})
+                          </span>
+                        </div>
+                        {selectedFinancial.remainingFormatted && selectedFinancial.remainingAmount !== null && selectedFinancial.remainingAmount > 0 && (
+                          <div className="flex justify-between text-[#786C63]">
+                            <span>Saldo Restante:</span>
+                            <span className="text-[#49382E] font-semibold">
+                              {selectedFinancial.remainingFormatted}
+                            </span>
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
                 </div>
 
                 {selectedAppointment.nailCondition && (

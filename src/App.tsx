@@ -100,7 +100,12 @@ import { ManualBookingModal } from './components/Modals/ManualBookingModal';
 import { BlockScheduleModal, BlockScheduleData } from './components/Modals/BlockScheduleModal';
 import { NewClientModal } from './components/Modals/NewClientModal';
 import { NewBookingBellModal } from './components/Modals/NewBookingBellModal';
-import { expandRecurringAppointments, updateRecurringSeries, cancelRecurringSeries } from './services/recurrenceService';
+import {
+  expandRecurringAppointments,
+  updateRecurringSeries,
+  updateSingleRecurringOccurrence,
+  cancelRecurringSeries
+} from './services/recurrenceService';
 import { getTodaySaoPauloIso, resolveInitialManualBookingDate } from './services/manualBookingFormService';
 
 import {
@@ -954,17 +959,30 @@ export default function App() {
     }).catch(() => {});
   };
 
-  const handleUpdateAppointment = async (updated: Appointment) => {
+  const handleUpdateAppointment = async (
+    updated: Appointment,
+    options?: { editScope?: 'single' | 'series'; originalDate?: string; allowClientOverlap?: boolean }
+  ) => {
     if (READ_ONLY_PREVIEW) throw new Error('Alterações de agendamentos desativadas na pré-visualização.');
+    const editScope = options?.editScope || 'single';
     // Persist to backend / Google Sheets official storage
-    const result = await updateRemoteAppointment(updated, adminSessionToken);
+    const result = await updateRemoteAppointment(updated, adminSessionToken, {
+      editScope,
+      originalDate: options?.originalDate,
+      allowClientOverlap: options?.allowClientOverlap
+    });
     if (!result.success || !result.persisted) {
-      throw new Error(result.error || 'Falha ao atualizar o agendamento no servidor.');
+      const err: any = new Error(result.error || 'Falha ao atualizar o agendamento no servidor.');
+      if (result.clientOverlap || result.code === 'CLIENT_OVERLAP') {
+        err.clientOverlap = true;
+        err.code = 'CLIENT_OVERLAP';
+      }
+      throw err;
     }
 
     const finalized = result.appointment ? { ...updated, ...result.appointment } : updated;
     setAppointments(prev => {
-      if (finalized.recurrence?.seriesId) {
+      if (finalized.recurrence?.seriesId && editScope === 'series') {
         if (finalized.status === 'cancelado') {
           return cancelRecurringSeries(prev, finalized.recurrence.seriesId, { fromDate: finalized.date });
         }
@@ -972,15 +990,19 @@ export default function App() {
           time: finalized.time,
           serviceTitle: finalized.serviceTitle,
           servicePrice: finalized.servicePrice,
+          totalPrice: finalized.totalPrice,
           serviceDuration: finalized.serviceDuration
         });
+      }
+      if (finalized.recurrence?.seriesId) {
+        return updateSingleRecurringOccurrence(prev, finalized, options?.originalDate);
       }
       return expandRecurringAppointments(prev.map(a => (a.id === updated.id ? finalized : a)));
     });
 
+    await refreshRemoteAppointments();
     // A confirmação por WhatsApp é exclusiva da criação manual no painel administrativo.
     // Alterar o estado de um agendamento existente nunca dispara esta mensagem.
-
   };
 
   const handleDeleteAppointment = async (appointment: Appointment) => {
@@ -1028,12 +1050,29 @@ export default function App() {
     setClients(prev => prev.map(c => (c.id === updated.id || c.phone.replace(/\D/g, '') === updated.phone.replace(/\D/g, '') ? updated : c)));
   };
 
-  const handleOverviewAppointmentSave = async (updated: Appointment) => {
+  const handleOverviewAppointmentSave = async (
+    updated: Appointment,
+    options?: { editScope?: 'single' | 'series'; originalDate?: string }
+  ) => {
     if (READ_ONLY_PREVIEW) {
       window.alert('Edição desativada na pré-visualização. Nenhuma alteração foi feita na planilha oficial.');
       return;
     }
-    const result = await updateRemoteAppointment(updated, adminSessionToken);
+    let result = await updateRemoteAppointment(updated, adminSessionToken, {
+      editScope: options?.editScope || 'single',
+      originalDate: options?.originalDate
+    });
+    if ((!result.success || !result.persisted) && (result.clientOverlap || result.code === 'CLIENT_OVERLAP')) {
+      const confirmed = window.confirm(
+        `${result.error || 'Já existe outra cliente agendada nesse horário.'}\n\nDeseja remarcar mesmo assim?`
+      );
+      if (!confirmed) return;
+      result = await updateRemoteAppointment(updated, adminSessionToken, {
+        editScope: options?.editScope || 'single',
+        originalDate: options?.originalDate,
+        allowClientOverlap: true
+      });
+    }
     if (!result.success || !result.persisted) {
       window.alert('Não foi possível atualizar o agendamento: ' + (result.error || 'o servidor não confirmou a gravação.'));
       return;
@@ -1484,6 +1523,8 @@ export default function App() {
                     return dateKey === todayKey;
                   })}
                   allAppointments={appointments}
+                  services={services}
+                  addons={finishingAddons}
                   onSaveAppointment={handleOverviewAppointmentSave}
                   onDeleteAppointment={handleOverviewAppointmentDelete}
                 />

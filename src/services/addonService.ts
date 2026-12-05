@@ -10,6 +10,8 @@
 import type { AddonEligibleGroup, FinishingAddon, Service } from '../types.ts';
 import { isServiceInCategory } from './catalogService.ts';
 
+export const FINISHING_ADDON_DURATION_MINUTES = 30;
+
 export const LEGACY_FINISHING_ADDON_ID_MAP: Readonly<Record<string, string>> = Object.freeze({
   'addon-gel': 'adicional-esmaltacao-em-gel',
   'addon-gel-decoracao': 'adicional-esmaltacao-em-gel-decoracao',
@@ -59,8 +61,27 @@ export function getServiceAddonGroup(service: Service | null | undefined): Addon
 }
 
 /**
+ * Ordena qualquer lista de procedimentos ou adicionais em ordem alfabética (pt-BR).
+ */
+export function sortByTitlePtBr<T extends { title: string }>(items: T[] = []): T[] {
+  return [...items].sort((a, b) =>
+    String(a?.title || '').localeCompare(String(b?.title || ''), 'pt-BR', { sensitivity: 'base' })
+  );
+}
+
+/**
+ * Retorna a duração oficial em minutos de um adicional de acabamento (+30 min padrão).
+ */
+export function getFinishingAddonDurationMinutes(
+  addon: Partial<Pick<FinishingAddon, 'durationMinutes'>> | null | undefined
+): number {
+  const raw = Number(addon?.durationMinutes);
+  return Number.isFinite(raw) && raw > 0 ? raw : FINISHING_ADDON_DURATION_MINUTES;
+}
+
+/**
  * Filtra os adicionais oficiais recebidos do servidor que estão ativos e são
- * compatíveis com o procedimento principal selecionado.
+ * compatíveis com o procedimento principal selecionado, em ordem alfabética.
  */
 export function getEligibleFinishingAddons(
   mainService: Service | null | undefined,
@@ -69,40 +90,85 @@ export function getEligibleFinishingAddons(
   const group = getServiceAddonGroup(mainService);
   if (!group) return [];
   const seen = new Set<string>();
-  return officialAddons.filter(addon => {
-    if (!addon || !addon.id || addon.active === false) return false;
-    if (!Number.isFinite(addon.price) || addon.price < 0) return false;
-    if (!Array.isArray(addon.eligibleGroups) || !addon.eligibleGroups.includes(group)) return false;
-    const key = addon.id.toLowerCase();
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
+  const filtered = officialAddons
+    .filter(addon => {
+      if (!addon || !addon.id || addon.active === false) return false;
+      if (!Number.isFinite(addon.price) || addon.price < 0) return false;
+      if (!Array.isArray(addon.eligibleGroups) || !addon.eligibleGroups.includes(group)) return false;
+      const key = addon.id.toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .map(addon => ({
+      ...addon,
+      durationMinutes: getFinishingAddonDurationMinutes(addon)
+    }));
+  return sortByTitlePtBr(filtered);
 }
 
 /**
- * Normaliza aliases legados para IDs canônicos e remove duplicatas ou
- * referências ao próprio procedimento principal.
+ * Normaliza aliases legados para IDs canônicos.
+ * - Por padrão (site público): remove duplicatas e o próprio procedimento principal.
+ * - Com `allowRepeatedCatalogServices: true` (painel administrativo): mantém deduplicação
+ *   para adicionais de acabamento, mas permite repetir qualquer procedimento do catálogo
+ *   (inclusive o próprio procedimento principal, ex.: mãe + filha fazendo Pé e Mão).
  */
 export function normalizeAdditionalServiceIds(
   rawIds: string[] = [],
   mainServiceId?: string,
-  officialAddons: FinishingAddon[] = []
+  officialAddons: FinishingAddon[] = [],
+  options?: { allowRepeatedCatalogServices?: boolean }
 ): string[] {
   const mainKey = String(mainServiceId || '').trim().toLowerCase();
+  const allowRepeatedCatalog = Boolean(options?.allowRepeatedCatalogServices);
   const seen = new Set<string>();
+  const seenFinishing = new Set<string>();
   const normalized: string[] = [];
 
   for (const rawId of rawIds) {
     const canonicalId = normalizeFinishingAddonId(rawId, officialAddons);
     if (!canonicalId) continue;
     const key = canonicalId.toLowerCase();
+    const isFinishing = isFinishingAddonId(canonicalId, officialAddons);
+
+    if (allowRepeatedCatalog && !isFinishing) {
+      normalized.push(canonicalId);
+      continue;
+    }
+
+    if (isFinishing) {
+      if (seenFinishing.has(key)) continue;
+      seenFinishing.add(key);
+      normalized.push(canonicalId);
+      continue;
+    }
+
     if ((mainKey && key === mainKey) || seen.has(key)) continue;
     seen.add(key);
     normalized.push(canonicalId);
   }
 
   return normalized;
+}
+
+export function countAdditionalServiceOccurrences(ids: string[] = [], targetId: string): number {
+  const targetKey = String(targetId || '').trim().toLowerCase();
+  if (!targetKey) return 0;
+  return ids.reduce((count, id) => (String(id || '').trim().toLowerCase() === targetKey ? count + 1 : count), 0);
+}
+
+export function incrementAdditionalServiceId(ids: string[] = [], targetId: string): string[] {
+  const clean = String(targetId || '').trim();
+  if (!clean) return ids;
+  return [...ids, clean];
+}
+
+export function decrementAdditionalServiceId(ids: string[] = [], targetId: string): string[] {
+  const targetKey = String(targetId || '').trim().toLowerCase();
+  const idx = ids.findIndex(id => String(id || '').trim().toLowerCase() === targetKey);
+  if (idx === -1) return ids;
+  return [...ids.slice(0, idx), ...ids.slice(idx + 1)];
 }
 
 /**

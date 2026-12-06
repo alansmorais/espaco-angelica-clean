@@ -533,7 +533,7 @@ export const FinancialTab: React.FC<FinancialTabProps> = ({
               </span>
             </div>
             <p className="font-jakarta text-[11px] text-[#786C63] mt-0.5">
-              Soma real dos procedimentos com descontos de pacotes aplicados. Meses anteriores permanecem salvos no histórico sem interferir neste fechamento.
+              Contabilização estrita a partir de 01/12/2026 com soma real dos procedimentos e descontos de pacotes. Nada anterior a 01/12/2026 entra nesta soma.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -560,11 +560,11 @@ export const FinancialTab: React.FC<FinancialTabProps> = ({
           </div>
         </div>
 
-        {selectedPeriod !== 'all-history' && financialSummary.excludedPreCutoffCount > 0 && (
+        {financialSummary.excludedPreCutoffCount > 0 && (
           <div className="px-3 py-2 rounded-xl bg-[#FDFBF9] border border-[#E8D9B5] font-jakarta text-[11px] text-[#786C63] flex items-center gap-2">
             <span className="material-symbols-outlined text-[16px] text-[#D4AF37]">info</span>
             <span>
-              <strong>{financialSummary.excludedPreCutoffCount}</strong> agendamento(s) anteriores a 01/12/2026 foram preservados no histórico da planilha e excluídos da contabilidade de <strong>{financialSummary.periodLabel}</strong>.
+              Contabilidade iniciada exclusivamente em <strong>01/12/2026</strong> ({financialSummary.excludedPreCutoffCount} registro(s) anteriores ignorados na soma financeira).
             </span>
           </div>
         )}

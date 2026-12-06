@@ -3,6 +3,7 @@ import { Appointment } from '../../types';
 import { sendAppointmentWhatsAppConfirmation } from '../../services/whatsappService';
 import { sendGmailConfirmation } from '../../services/gmailService';
 import { formatBRL } from '../../services/notificationTemplates';
+import { isOnOrAfterAccountingCutoff } from '../../services/financialSummaryService';
 
 interface PixReconciliationTabProps {
   appointments?: Appointment[];
@@ -28,12 +29,19 @@ export const PixReconciliationTab: React.FC<PixReconciliationTabProps> = ({
     setTimeout(() => setToastMessage(null), 4000);
   };
 
-  // Derive pending list directly from actual appointments
-  const pendingList = appointments.filter(
+  // Derive pending and liquidated lists strictly from 01/12/2026 onward (excluding blocks/cancelled/test rows)
+  const countableAppointments = appointments.filter(
+    a =>
+      a.status !== 'cancelado' &&
+      a.status !== 'bloqueado' &&
+      a.status !== 'teste_sistema' &&
+      isOnOrAfterAccountingCutoff(a.date)
+  );
+  const pendingList = countableAppointments.filter(
     a => a.status === 'pendente_pix' || a.depositStatus === 'pendente'
   );
-  const liquidatedList = appointments.filter(
-    a => a.depositStatus === 'liquidado' || a.status === 'confirmado'
+  const liquidatedList = countableAppointments.filter(
+    a => a.depositStatus === 'liquidado' || a.status === 'confirmado' || a.status === 'concluido'
   );
 
   const [selectedAppointmentId, setSelectedAppointmentId] = useState<string | null>(
@@ -237,7 +245,7 @@ export const PixReconciliationTab: React.FC<PixReconciliationTabProps> = ({
             Conciliação de Sinais Pix
           </h1>
           <p className="font-jakarta text-xs sm:text-sm text-[#786C63] mt-1">
-            Conferência manual de pagamentos de sinais Pix (Chave (12) 97406-2241) para confirmação de agendamentos na grade.
+            Conferência manual de pagamentos de sinais Pix (Chave (12) 97406-2241) contabilizados exclusivamente a partir de 01/12/2026.
           </p>
         </div>
 

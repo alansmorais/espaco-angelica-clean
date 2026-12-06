@@ -19,6 +19,7 @@ import {
 import {
   OFFICIAL_ACCOUNTING_START_DATE,
   DEFAULT_FINANCIAL_PERIOD,
+  isOnOrAfterAccountingCutoff,
   buildAvailableFinancialPeriods,
   computeFinancialSummary
 } from '../../src/services/financialSummaryService.ts';
@@ -631,13 +632,22 @@ test('Item 7: Contabilidade financeira começa em 01/12/2026 sem cancelar histó
   // Original November record was NEVER mutated or cancelled
   assert.strictEqual(appointments[0].status, 'concluido');
 
-  // Optional all-history consultation includes November too
-  const allHistory = computeFinancialSummary(appointments, services, [], 'all-history', OFFICIAL_ACCOUNTING_START_DATE);
-  assert.strictEqual(allHistory.confirmedCount, 2);
-  assert.strictEqual(allHistory.confirmedTotalRevenue, 400);
+  // Hard cutoff: NOTHING prior to 01/12/2026 is EVER counted even with 'from-cutoff' or unknown period keys
+  assert.strictEqual(isOnOrAfterAccountingCutoff('2026-11-30'), false);
+  assert.strictEqual(isOnOrAfterAccountingCutoff('30/11/2026'), false);
+  assert.strictEqual(isOnOrAfterAccountingCutoff('2026-12-01'), true);
+  assert.strictEqual(isOnOrAfterAccountingCutoff('01/12/2026'), true);
+
+  const fromCutoffSummary = computeFinancialSummary(appointments, services, [], 'from-cutoff', OFFICIAL_ACCOUNTING_START_DATE);
+  assert.strictEqual(fromCutoffSummary.confirmedCount, 1);
+  assert.strictEqual(fromCutoffSummary.confirmedTotalRevenue, 200);
+
+  const forcedAllAttempt = computeFinancialSummary(appointments, services, [], 'all-history', OFFICIAL_ACCOUNTING_START_DATE);
+  assert.strictEqual(forcedAllAttempt.confirmedCount, 1, 'Nothing prior to 01/12/2026 may ever be counted');
+  assert.strictEqual(forcedAllAttempt.confirmedTotalRevenue, 200);
 
   const periods = buildAvailableFinancialPeriods(appointments, OFFICIAL_ACCOUNTING_START_DATE);
   assert.ok(periods.some(p => p.key === '2026-12'));
   assert.ok(periods.some(p => p.key === 'from-cutoff'));
-  assert.ok(periods.some(p => p.key === 'all-history'));
+  assert.strictEqual(periods.some(p => p.key === 'all-history'), false, 'all-history option must not exist');
 });

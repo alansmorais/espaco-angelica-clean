@@ -68,6 +68,18 @@ export function extractAppointmentIsoDate(rawDate?: string): string {
   return normalizeCanonicalAppointmentDate(rawDate);
 }
 
+/**
+ * Retorna true apenas se a data do agendamento for igual ou posterior à data oficial
+ * de corte contábil (01/12/2026). Nada anterior a essa data entra na contabilidade.
+ */
+export function isOnOrAfterAccountingCutoff(
+  rawDate?: string,
+  cutoffDate: string = OFFICIAL_ACCOUNTING_START_DATE
+): boolean {
+  const iso = extractAppointmentIsoDate(rawDate);
+  return Boolean(iso && iso >= cutoffDate);
+}
+
 export function buildAvailableFinancialPeriods(
   appointments: Appointment[],
   cutoffDate: string = OFFICIAL_ACCOUNTING_START_DATE
@@ -94,11 +106,6 @@ export function buildAvailableFinancialPeriods(
     label: `Acumulado desde ${cutoffDate.split('-').reverse().join('/')}`
   });
 
-  options.push({
-    key: 'all-history',
-    label: 'Histórico completo (consulta — inclui meses anteriores)'
-  });
-
   return options;
 }
 
@@ -118,20 +125,20 @@ export function computeFinancialSummary(
 
   for (const apt of activeBookings) {
     const dateIso = extractAppointmentIsoDate(apt.date);
-    const isBeforeCutoff = Boolean(dateIso && dateIso < cutoffDate);
+    const isBeforeCutoff = !dateIso || dateIso < cutoffDate;
     if (isBeforeCutoff) {
-      excludedPreCutoffCount++;
+      if (dateIso) excludedPreCutoffCount++;
+      // Regra estrita: nada anterior a 01/12/2026 entra na contabilidade.
+      continue;
     }
 
     let inPeriod = false;
-    if (periodKey === 'all-history') {
+    if (periodKey === 'from-cutoff') {
       inPeriod = true;
-    } else if (periodKey === 'from-cutoff') {
-      inPeriod = Boolean(dateIso && dateIso >= cutoffDate);
     } else if (/^\d{4}-\d{2}$/.test(periodKey)) {
-      inPeriod = Boolean(dateIso && dateIso >= cutoffDate && dateIso.startsWith(periodKey));
+      inPeriod = dateIso.startsWith(periodKey);
     } else {
-      inPeriod = Boolean(dateIso && dateIso >= cutoffDate);
+      inPeriod = true;
     }
 
     if (!inPeriod) continue;
@@ -196,11 +203,11 @@ export function computeFinancialSummary(
     : 0;
 
   const periodLabel =
-    periodKey === 'all-history'
-      ? 'Histórico completo'
-      : periodKey === 'from-cutoff'
+    periodKey === 'from-cutoff'
       ? `Desde ${cutoffDate.split('-').reverse().join('/')}`
-      : formatMonthKeyPtBr(periodKey);
+      : /^\d{4}-\d{2}$/.test(periodKey)
+      ? formatMonthKeyPtBr(periodKey)
+      : `Desde ${cutoffDate.split('-').reverse().join('/')}`;
 
   return {
     periodKey,

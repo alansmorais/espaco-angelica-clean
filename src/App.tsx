@@ -103,6 +103,7 @@ import { NewBookingBellModal } from './components/Modals/NewBookingBellModal';
 import { PublicAnamnesePage } from './components/Public/PublicAnamnesePage';
 import { AnamneseType } from './types';
 import { parseBlockTimeRange } from './services/calendarBlockFormatting';
+import { isOnOrAfterAccountingCutoff } from './services/financialSummaryService';
 import {
   expandRecurringAppointments,
   updateRecurringSeries,
@@ -1239,7 +1240,12 @@ export default function App() {
   };
 
   const pendingPixCount = appointments.filter(
-    a => a.status === 'pendente_pix' || a.depositStatus === 'pendente'
+    a =>
+      a.status !== 'cancelado' &&
+      a.status !== 'bloqueado' &&
+      a.status !== 'teste_sistema' &&
+      isOnOrAfterAccountingCutoff(a.date) &&
+      (a.status === 'pendente_pix' || a.depositStatus === 'pendente')
   ).length;
 
   if (publicAnamneseRoute) {

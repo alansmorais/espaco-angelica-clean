@@ -37,6 +37,10 @@ export interface EmailNotificationPayload {
   homeAddress?: string;
   serviceTitle: string;
   servicePrice?: string;
+  totalPrice?: number;
+  originalPrice?: number;
+  discountAmount?: number;
+  customTotalPrice?: number;
   date: string;
   time: string;
   depositAmount: number;
@@ -154,6 +158,10 @@ export function buildPreBookingEmailPayload(apt: Appointment): EmailNotification
     homeAddress: apt.homeAddress,
     serviceTitle: apt.serviceTitle,
     servicePrice: apt.servicePrice,
+    totalPrice: apt.totalPrice,
+    originalPrice: apt.originalPrice,
+    discountAmount: apt.discountAmount,
+    customTotalPrice: apt.customTotalPrice,
     date: apt.date,
     time: apt.time,
     depositAmount: apt.depositAmount,
@@ -1074,6 +1082,34 @@ export async function deleteRemoteClient(
     };
   } catch (error: any) {
     return { success: false, error: error?.message || 'Falha ao excluir cliente na planilha oficial.' };
+  }
+}
+
+export async function submitPublicAnamnese(payload: {
+  anamneseType: 'gel' | 'depilacao';
+  clientName: string;
+  clientPhone: string;
+  form: Record<string, unknown>;
+}): Promise<{ success: boolean; saved?: boolean; clientId?: string; updatedAt?: string; message?: string; error?: string }> {
+  const endpoint = getNotificationWebhookUrl();
+  if (!endpoint) {
+    return { success: false, error: 'URL do Google Apps Script não configurada neste ambiente.' };
+  }
+  try {
+    const data = await postAppsScriptAction(endpoint, 'submitPublicAnamnese', payload as Record<string, unknown>);
+    return {
+      success: data?.saved === true,
+      saved: data?.saved === true,
+      clientId: typeof data?.clientId === 'string' ? data.clientId : undefined,
+      updatedAt: typeof data?.updatedAt === 'string' ? data.updatedAt : undefined,
+      message: typeof data?.message === 'string' ? data.message : 'Ficha enviada com sucesso!'
+    };
+  } catch (error: any) {
+    return {
+      success: false,
+      saved: false,
+      error: error?.message || 'Não foi possível enviar a ficha de anamnese. Tente novamente.'
+    };
   }
 }
 

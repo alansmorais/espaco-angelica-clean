@@ -1,31 +1,42 @@
-import React, { useState } from 'react';
-import { Appointment, TimeSlotConfig, Service, FinishingAddon } from '../../types';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Appointment, TimeSlotConfig, Service, FinishingAddon, DayScheduleConfig, DateScheduleOverride } from '../../types';
 import { sendAppointmentWhatsAppConfirmation } from '../../services/whatsappService';
 import { formatBRL, areDatesEqual, buildAdminConfirmationWhatsAppMessage } from '../../services/notificationTemplates';
 import {
   isAllDayCalendarBlock,
   isPartialCalendarBlock,
   isUnclassifiedCalendarBlock,
+  isGoogleCalendarImportedBlock,
+  canEditBlockInPanel,
   formatCalendarBlockBadge,
   formatCalendarBlockExplanation
 } from '../../services/calendarBlockFormatting';
 import { EditAppointmentModal, EditAppointmentSaveOptions } from '../Modals/EditAppointmentModal';
-import { getTodaySaoPauloIso, resolveInitialManualBookingDate } from '../../services/manualBookingFormService';
+import { EditBlockModal } from '../Modals/EditBlockModal';
+import { getTodaySaoPauloIso } from '../../services/manualBookingFormService';
 import { resolveAppointmentFinancialSummary } from '../../services/appointmentPriceService';
+import {
+  computeDayAvailabilitySummary,
+  computeNextUpcomingAppointmentCountdown,
+  formatMinutesDurationPtBr
+} from '../../services/agendaAvailabilityService';
 
 interface CalendarTabProps {
-  onOpenBlockModal: (date?: string) => void;
+  onOpenBlockModal: (date?: string, startTime?: string, endTime?: string) => void;
   onOpenExtraEncaixeModal: (date?: string) => void;
-  onOpenManualBookingForDate?: (date: string) => void;
+  onOpenManualBookingForDate?: (date: string, time?: string) => void;
   onOpenScheduleSettings?: () => void;
   onSelectClientForDossier: (clientName: string) => void;
   selectedDateKey?: string;
   onSelectedDateChange?: (date: string) => void;
   appointments?: Appointment[];
   timeSlots?: TimeSlotConfig[];
+  daySchedules?: DayScheduleConfig[];
+  dateOverrides?: DateScheduleOverride[];
   services?: Service[];
   addons?: FinishingAddon[];
   onUpdateAppointment?: (apt: Appointment, options?: EditAppointmentSaveOptions) => Promise<void> | void;
+  onSaveEditedBlock?: (updatedBlock: Appointment) => Promise<void> | void;
   onDeleteAppointment?: (apt: Appointment) => Promise<void>;
   onSyncCalendar?: () => Promise<void> | void;
   isSyncingCalendar?: boolean;
@@ -41,25 +52,31 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
   onSelectedDateChange,
   appointments = [],
   timeSlots = [],
+  daySchedules = [],
+  dateOverrides = [],
   services = [],
   addons = [],
   onUpdateAppointment,
+  onSaveEditedBlock,
   onDeleteAppointment,
   onSyncCalendar,
   isSyncingCalendar = false
 }) => {
   const [editingAppointment, setEditingAppointment] = useState<Appointment | null>(null);
+  const [editingBlock, setEditingBlock] = useState<Appointment | null>(null);
   const [selectedSlotKey, setSelectedSlotKey] = useState<string | null>(null);
   const [activeView, setActiveView] = useState<'dia' | 'semana' | 'mes'>('mes');
   const [selectedDayLabel, setSelectedDayLabel] = useState<string>(() =>
-    resolveInitialManualBookingDate(selectedDateKey)
+    /^\d{4}-\d{2}-\d{2}$/.test(String(selectedDateKey || '').trim())
+      ? String(selectedDateKey).trim()
+      : getTodaySaoPauloIso()
   );
   const [actionNotice, setActionNotice] = useState<string | null>(null);
 
   const handleSelectDay = (nextDate: string) => {
     setSelectedDayLabel(nextDate);
     setSelectedSlotKey(null);
-    onSelectedDateChange?.(resolveInitialManualBookingDate(nextDate));
+    onSelectedDateChange?.(nextDate);
   };
 
   const showNotice = (msg: string) => {
@@ -90,6 +107,16 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
     if (onUpdateAppointment) {
       await onUpdateAppointment(updated, options);
       showNotice(`Agendamento de ${updated.clientName} atualizado com sucesso.`);
+    }
+  };
+
+  const handleSaveEditedBlock = async (updatedBlock: Appointment) => {
+    if (onSaveEditedBlock) {
+      await onSaveEditedBlock(updatedBlock);
+      showNotice(`Bloqueio de ${updatedBlock.date} atualizado com sucesso.`);
+    } else if (onUpdateAppointment) {
+      await onUpdateAppointment(updatedBlock);
+      showNotice(`Bloqueio de ${updatedBlock.date} atualizado com sucesso.`);
     }
   };
 
@@ -164,7 +191,24 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
     window.open(`https://wa.me/${cleanPhone}?text=${msg}`, '_blank');
   };
 
-  const [visibleMonth, setVisibleMonth] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1));
+  const [visibleMonth, setVisibleMonth] = useState(() => {
+    const initial = /^\d{4}-\d{2}-\d{2}$/.test(String(selectedDateKey || '').trim())
+      ? new Date(`${String(selectedDateKey).trim()}T12:00:00`)
+      : new Date();
+    return new Date(initial.getFullYear(), initial.getMonth(), 1);
+  });
+
+  useEffect(() => {
+    const incoming = String(selectedDateKey || '').trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(incoming) && incoming !== selectedDayLabel) {
+      setSelectedDayLabel(incoming);
+      const parsed = new Date(`${incoming}T12:00:00`);
+      if (!Number.isNaN(parsed.getTime())) {
+        setVisibleMonth(new Date(parsed.getFullYear(), parsed.getMonth(), 1));
+      }
+    }
+  }, [selectedDateKey]);
+
   const formatDate = (date: Date) => date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0') + '-' + String(date.getDate()).padStart(2, '0');
   const selectedDate = new Date(selectedDayLabel + 'T12:00:00');
   const daysHeader = Array.from({ length: 5 }, (_, i) => {
@@ -176,10 +220,34 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
   const daysInMonth = new Date(visibleMonth.getFullYear(), visibleMonth.getMonth() + 1, 0).getDate();
   const monthCells = [...Array(monthStart).fill(null), ...Array.from({ length: daysInMonth }, (_, i) => i + 1)] as (number | null)[];
   const todayKey = getTodaySaoPauloIso();
+  const isSelectedDayPast = Boolean(selectedDayLabel && selectedDayLabel < todayKey);
   const dayAppointments = appointments
     .filter(a => a.status !== 'cancelado' && areDatesEqual(a.date, selectedDayLabel))
     .sort((a, b) => String(a.time || '').localeCompare(String(b.time || '')));
   const selectedDayBlocks = dayAppointments.filter(a => a.status === 'bloqueado');
+
+  const dayAvailability = useMemo(
+    () =>
+      computeDayAvailabilitySummary({
+        dateIso: selectedDayLabel,
+        appointments,
+        daySchedules,
+        dateOverrides,
+        services,
+        addons
+      }),
+    [selectedDayLabel, appointments, daySchedules, dateOverrides, services, addons]
+  );
+
+  const nextUpcomingCountdown = useMemo(
+    () =>
+      computeNextUpcomingAppointmentCountdown({
+        appointments,
+        services,
+        addons
+      }),
+    [appointments, services, addons]
+  );
 
   return (
     <div className="flex flex-col gap-6 text-[#49382E]">
@@ -321,16 +389,23 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                   const items = day ? appointments.filter(a => a.status !== 'cancelado' && areDatesEqual(a.date, date)) : [];
                   const allDayBlocked = items.some(a => isAllDayCalendarBlock(a));
                   const partialBlocked = !allDayBlocked && items.some(a => isPartialCalendarBlock(a));
-                  return <button key={i} type="button" disabled={!day || isPastDay} onClick={() => { if (day && !isPastDay) { handleSelectDay(date); } }} className={`min-h-14 rounded-lg border flex flex-col items-center justify-center gap-1 ${!day ? 'border-transparent' : isPastDay ? 'bg-gray-100 text-gray-400 border-gray-200 opacity-60 cursor-not-allowed' : date === todayKey ? 'bg-emerald-50 border-emerald-400 font-bold' : date === selectedDayLabel ? 'bg-[#FBF2D5] border-[#D4AF37]' : 'border-[#E8D9B5] hover:bg-[#F7EFEA]'}`}>
+                  return <button key={i} type="button" disabled={!day} onClick={() => { if (day) { handleSelectDay(date); } }} title={isPastDay ? 'Dia anterior — clique para visualizar ou editar' : undefined} className={`min-h-14 rounded-lg border flex flex-col items-center justify-center gap-1 transition-colors ${!day ? 'border-transparent' : date === selectedDayLabel ? 'bg-[#FBF2D5] border-[#D4AF37] font-bold text-[#3C2F00] cursor-pointer' : date === todayKey ? 'bg-emerald-50 border-emerald-400 font-bold cursor-pointer' : isPastDay ? 'bg-[#F9F6F2] text-[#786C63] border-[#E8DFD3] hover:bg-[#F3EBE0] cursor-pointer' : 'border-[#E8D9B5] hover:bg-[#F7EFEA] cursor-pointer'}`}>
                     {day || ''}{items.length > 0 && <span className={`text-[10px] rounded-full px-1.5 ${allDayBlocked ? 'bg-red-100 text-red-800' : partialBlocked ? 'bg-amber-100 text-amber-900' : 'bg-[#D4AF37] text-[#3C2F00]'}`}>{items.length}{allDayBlocked ? ' 🔒' : ''}</span>}
                   </button>;
                 })}
               </div>
               <div className="mt-4 border-t pt-3">
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-                  <strong>Agendamentos de {selectedDate.toLocaleDateString('pt-BR')}</strong>
                   <div className="flex flex-wrap items-center gap-2">
-                    {onOpenManualBookingForDate && (
+                    <strong>Agendamentos de {selectedDate.toLocaleDateString('pt-BR')}</strong>
+                    {isSelectedDayPast && (
+                      <span className="rounded-full bg-[#F7EFEA] border border-[#E8D9B5] px-2.5 py-0.5 text-[10px] font-bold text-[#786C63]">
+                        Dia anterior • Consulta e edição liberadas
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {onOpenManualBookingForDate && !isSelectedDayPast && (
                       <button
                         type="button"
                         onClick={() => onOpenManualBookingForDate(selectedDayLabel)}
@@ -340,25 +415,33 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                         <span>Agendar nesta data</span>
                       </button>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => onOpenBlockModal(selectedDayLabel)}
-                      className="px-3 py-2 rounded-lg bg-[#F7EFEA] hover:bg-[#E8D3C7] text-[#49382E] border border-[#E8D9B5] text-xs font-bold cursor-pointer transition-colors"
-                    >
-                      Bloquear esta data / horário
-                    </button>
+                    {!isSelectedDayPast && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenBlockModal(selectedDayLabel)}
+                        className="px-3 py-2 rounded-lg bg-[#F7EFEA] hover:bg-[#E8D3C7] text-[#49382E] border border-[#E8D9B5] text-xs font-bold cursor-pointer transition-colors"
+                      >
+                        Bloquear esta data / horário
+                      </button>
+                    )}
                   </div>
                 </div>
                 {dayAppointments.length === 0 ? <p className="text-xs text-[#786C63]">Nenhum agendamento nesta data.</p> : dayAppointments.map(a => {
                   const isBlock = a.status === 'bloqueado';
                   const unclassified = isUnclassifiedCalendarBlock(a);
+                  const editableBlock = canEditBlockInPanel(a);
+                  const financial = !isBlock ? resolveAppointmentFinancialSummary(a, services, addons) : null;
                   return (
-                    <button
+                    <div
                       key={a.id}
-                      type="button"
+                      role="button"
+                      tabIndex={0}
                       onClick={() => setSelectedSlotKey(a.id)}
-                      className={`w-full text-left p-3 mb-1.5 rounded-lg border text-xs transition-colors ${
-                        isBlock
+                      onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSelectedSlotKey(a.id); } }}
+                      className={`w-full text-left p-3 mb-1.5 rounded-lg border text-xs transition-colors cursor-pointer ${
+                        selectedSlotKey === a.id
+                          ? 'border-[#D4AF37] bg-[#FBF2D5]'
+                          : isBlock
                           ? unclassified
                             ? 'border-amber-300 bg-amber-50/70 hover:bg-amber-50'
                             : 'border-red-200 bg-red-50/60 hover:bg-red-50'
@@ -368,29 +451,55 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span>
                           <strong>{a.time || 'Dia inteiro'} · {a.clientName}</strong> — {a.serviceTitle}
-                          {!isBlock && (() => {
-                            const financial = resolveAppointmentFinancialSummary(a, services, addons);
-                            return financial.totalFormatted ? (
-                              <strong className="ml-1.5 text-[#9A7410]">• Total: {financial.totalFormatted}</strong>
-                            ) : null;
-                          })()}
+                          {!isBlock && financial?.totalFormatted && (
+                            <strong className="ml-1.5 text-[#9A7410]">
+                              • Total: {financial.totalFormatted}
+                              {financial.hasDiscount && financial.discountFormatted ? ` (Desc. -${financial.discountFormatted})` : ''}
+                            </strong>
+                          )}
                         </span>
-                        <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                          isBlock
-                            ? unclassified
-                              ? 'bg-amber-100 text-amber-900'
-                              : 'bg-red-100 text-red-800'
-                            : 'bg-[#F7EFEA] text-[#49382E]'
-                        }`}>
-                          {isBlock ? formatCalendarBlockBadge(a) : a.status}
-                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                            isBlock
+                              ? unclassified
+                                ? 'bg-amber-100 text-amber-900'
+                                : 'bg-red-100 text-red-800'
+                              : 'bg-[#F7EFEA] text-[#49382E]'
+                          }`}>
+                            {isBlock ? formatCalendarBlockBadge(a) : a.status}
+                          </span>
+                          {isBlock && editableBlock && (
+                            <button
+                              type="button"
+                              onClick={e => {
+                                e.stopPropagation();
+                                setEditingBlock(a);
+                              }}
+                              className="rounded-full bg-white border border-[#D4AF37] px-2 py-0.5 text-[10px] font-bold text-[#49382E] hover:bg-[#FBF2D5] cursor-pointer"
+                            >
+                              Editar
+                            </button>
+                          )}
+                          {!isBlock && (
+                            <button
+                              type="button"
+                              onClick={e => {
+                                e.stopPropagation();
+                                setEditingAppointment(a);
+                              }}
+                              className="rounded-full bg-white border border-[#E8D9B5] px-2 py-0.5 text-[10px] font-bold text-[#49382E] hover:border-[#D4AF37] cursor-pointer"
+                            >
+                              Editar
+                            </button>
+                          )}
+                        </div>
                       </div>
                       {isBlock && (
                         <p className="mt-1 text-[11px] text-[#786C63]">
                           {formatCalendarBlockExplanation(a)}
                         </p>
                       )}
-                    </button>
+                    </div>
                   );
                 })}
               </div>
@@ -443,16 +552,18 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
             <section className="mb-4 rounded-xl border border-amber-200 bg-amber-50/70 p-3.5" aria-label="Bloqueios do dia selecionado">
               <div className="mb-2 flex items-center gap-2 text-amber-950">
                 <span className="material-symbols-outlined text-[18px]">event_busy</span>
-                <strong className="font-syne text-sm">Bloqueios e eventos do Google Agenda neste dia</strong>
+                <strong className="font-syne text-sm">Bloqueios registrados neste dia</strong>
                 <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900">{selectedDayBlocks.length}</span>
               </div>
               <div className="space-y-2">
                 {selectedDayBlocks.map(block => (
-                  <button
+                  <div
                     key={block.id}
-                    type="button"
+                    role="button"
+                    tabIndex={0}
                     onClick={() => setSelectedSlotKey(block.id)}
-                    className="flex w-full items-start justify-between gap-3 rounded-lg border border-amber-200 bg-white/90 p-2.5 text-left hover:bg-white"
+                    onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSelectedSlotKey(block.id); } }}
+                    className="flex w-full items-start justify-between gap-3 rounded-lg border border-amber-200 bg-white/90 p-2.5 text-left hover:bg-white cursor-pointer"
                   >
                     <span className="min-w-0">
                       <span className="block truncate font-jakarta text-xs font-bold text-[#49382E]">
@@ -462,12 +573,145 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                         {block.time || 'Dia inteiro'} · {formatCalendarBlockExplanation(block)}
                       </span>
                     </span>
-                    <span className="shrink-0 font-jakarta text-[10px] font-bold text-amber-900">Ver</span>
-                  </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {canEditBlockInPanel(block) && (
+                        <button
+                          type="button"
+                          onClick={e => {
+                            e.stopPropagation();
+                            setEditingBlock(block);
+                          }}
+                          className="rounded-full border border-[#D4AF37] bg-[#FBF2D5] px-2.5 py-0.5 font-jakarta text-[10px] font-bold text-[#3C2F00] cursor-pointer"
+                        >
+                          Editar
+                        </button>
+                      )}
+                      <span className="font-jakarta text-[10px] font-bold text-amber-900">Ver</span>
+                    </div>
+                  </div>
                 ))}
               </div>
             </section>
           )}
+
+          {/* Próximo Atendimento & Sequência de Horários Disponíveis */}
+          <section className="mb-4 rounded-2xl border border-[#E8D9B5] bg-[#FDFBF9] p-4 space-y-3" aria-label="Próximo atendimento e horários disponíveis">
+            {nextUpcomingCountdown && (
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl bg-[#FBF2D5] border border-[#D4AF37]/60 px-3.5 py-2.5">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <span className="material-symbols-outlined text-[#9A7410] text-[20px] shrink-0 mt-0.5">
+                    {nextUpcomingCountdown.isInProgress ? 'timelapse' : 'timer'}
+                  </span>
+                  <div className="min-w-0">
+                    <span className="block font-syne text-xs sm:text-sm font-bold text-[#3C2F00]">
+                      {nextUpcomingCountdown.headline}
+                    </span>
+                    <span className="block font-jakarta text-[11px] text-[#5C4B20] truncate">
+                      {nextUpcomingCountdown.detail}
+                    </span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleSelectDay(nextUpcomingCountdown.dateIso);
+                    setSelectedSlotKey(nextUpcomingCountdown.appointment.id);
+                  }}
+                  className="self-start sm:self-center shrink-0 rounded-full bg-white border border-[#D4AF37] px-3 py-1 text-[11px] font-bold text-[#3C2F00] hover:bg-[#FAF1D6] cursor-pointer"
+                >
+                  Ir para atendimento
+                </button>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 className="font-syne text-sm font-bold text-[#49382E] flex items-center gap-1.5">
+                  <span className="material-symbols-outlined text-[#D4AF37] text-[18px]">event_available</span>
+                  <span>
+                    Horários disponíveis em {selectedDate.toLocaleDateString('pt-BR', { weekday: 'short', day: '2-digit', month: '2-digit' })}
+                  </span>
+                </h4>
+                {dayAvailability.nextAppointmentOnDay && (
+                  <p className="font-jakarta text-[11px] text-[#786C63] mt-0.5">
+                    {dayAvailability.nextAppointmentOnDay.countdownLabel}
+                  </p>
+                )}
+              </div>
+              {!isSelectedDayPast && dayAvailability.totalFreeMinutes > 0 && (
+                <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 font-jakarta text-[11px] font-bold text-emerald-800">
+                  {formatMinutesDurationPtBr(dayAvailability.totalFreeMinutes)} livres • {dayAvailability.availableStartSlots.length} horários
+                </span>
+              )}
+            </div>
+
+            {isSelectedDayPast ? (
+              <p className="font-jakarta text-xs text-[#786C63]">
+                Esta é uma data anterior. Clique em qualquer atendimento acima para visualizar ou editar detalhes e valores.
+              </p>
+            ) : dayAvailability.isAllDayBlocked ? (
+              <p className="font-jakarta text-xs text-red-700">
+                Dia inteiro bloqueado. Você pode editar/desbloquear ou fazer um encaixe pelo botão &ldquo;Encaixe Extraordinário&rdquo;.
+              </p>
+            ) : dayAvailability.isClosedDay ? (
+              <p className="font-jakarta text-xs text-[#786C63]">
+                Dia marcado como fechado no Horário Geral. Para encaixar uma cliente mesmo assim, use &ldquo;Agendar nesta data&rdquo;.
+              </p>
+            ) : dayAvailability.freeWindows.length === 0 ? (
+              <p className="font-jakarta text-xs text-[#786C63]">
+                Todos os horários dentro do expediente estão preenchidos neste dia.
+              </p>
+            ) : (
+              <div className="space-y-2.5">
+                {dayAvailability.freeWindows.map(win => {
+                  const windowSlots = dayAvailability.availableStartSlots.filter(
+                    slot => slot.startMinutes >= win.startMinutes && slot.startMinutes < win.endMinutes
+                  );
+                  return (
+                    <div
+                      key={`${win.startTime}-${win.endTime}`}
+                      className="rounded-xl border border-[#E8D9B5] bg-white p-3 space-y-2"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+                          <span className="font-syne text-xs font-bold text-[#49382E]">
+                            {win.startTime} às {win.endTime}
+                          </span>
+                          <span className="font-jakarta text-[11px] text-emerald-700 font-semibold">
+                            ({formatMinutesDurationPtBr(win.durationMinutes)} livres)
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => onOpenBlockModal(selectedDayLabel, win.startTime, win.endTime)}
+                          className="inline-flex items-center gap-1 rounded-full bg-[#F7EFEA] hover:bg-[#E8D3C7] border border-[#E8D9B5] px-2.5 py-1 font-jakarta text-[10px] font-bold text-[#49382E] cursor-pointer"
+                        >
+                          <span className="material-symbols-outlined text-[13px] text-[#9A7410]">block</span>
+                          <span>Bloquear intervalo</span>
+                        </button>
+                      </div>
+                      {windowSlots.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {windowSlots.map(slot => (
+                            <button
+                              key={slot.time}
+                              type="button"
+                              onClick={() => onOpenManualBookingForDate?.(selectedDayLabel, slot.time)}
+                              title={`Clique para agendar às ${slot.time} (livre até ${slot.freeUntil})`}
+                              className="rounded-lg border border-emerald-200 bg-emerald-50/70 hover:bg-[#FBF2D5] hover:border-[#D4AF37] px-2.5 py-1 font-jakarta text-[11px] font-bold text-[#49382E] transition-colors cursor-pointer"
+                            >
+                              {slot.time}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
 
           {/* Active Full-Day Block Banner — ONLY for actual all-day blocks, never partial timed blocks */}
           {(() => {
@@ -723,6 +967,21 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                 </div>
 
                 <div className="pt-3 border-t border-[#E8D9B5] flex flex-col gap-2">
+                  {canEditBlockInPanel(selectedAppointment) && (
+                    <button
+                      type="button"
+                      onClick={() => setEditingBlock(selectedAppointment)}
+                      className="w-full py-2.5 rounded-xl bg-[#D4AF37] hover:bg-[#E5C158] text-[#3C2F00] font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+                    >
+                      <span className="material-symbols-outlined text-[16px]">edit</span>
+                      <span>Editar Horário / Motivo do Bloqueio</span>
+                    </button>
+                  )}
+                  {isGoogleCalendarImportedBlock(selectedAppointment) && (
+                    <p className="text-[11px] text-[#786C63] text-center px-2">
+                      Este bloqueio foi importado do Google Agenda. Você pode removê-lo abaixo ou editá-lo diretamente no Google Agenda.
+                    </p>
+                  )}
                   {onDeleteAppointment && (
                     <button
                       type="button"
@@ -775,6 +1034,15 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                             {selectedFinancial.totalFormatted || '—'}
                           </span>
                         </div>
+                        {selectedFinancial.hasDiscount && selectedFinancial.originalFormatted && (
+                          <div className="flex justify-between text-emerald-700">
+                            <span>Valor Tabela / Desconto Pacote:</span>
+                            <span className="font-semibold">
+                              <span className="line-through text-[#786C63] mr-1">{selectedFinancial.originalFormatted}</span>
+                              {selectedFinancial.discountFormatted ? `(-${selectedFinancial.discountFormatted})` : '(Pacote)'}
+                            </span>
+                          </div>
+                        )}
                         <div className="flex justify-between text-[#786C63]">
                           <span>
                             {selectedAppointment.paymentMode === 'pre_pagamento_100'
@@ -939,6 +1207,13 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
         onSave={handleSaveEditedAppointment}
         services={services}
         addons={addons}
+      />
+
+      <EditBlockModal
+        isOpen={Boolean(editingBlock)}
+        block={editingBlock}
+        onClose={() => setEditingBlock(null)}
+        onSaveBlock={handleSaveEditedBlock}
       />
     </div>
   );

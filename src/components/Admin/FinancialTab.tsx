@@ -1,10 +1,18 @@
-import React, { useState } from 'react';
-import { Service, ServiceCategory, Appointment } from '../../types';
+import React, { useMemo, useState } from 'react';
+import { Service, ServiceCategory, Appointment, FinishingAddon } from '../../types';
 import { uploadServicePhoto, listDrivePhotos, DrivePhoto } from '../../services/emailNotificationService';
+import { formatBRL } from '../../services/notificationTemplates';
+import {
+  buildAvailableFinancialPeriods,
+  computeFinancialSummary,
+  DEFAULT_FINANCIAL_PERIOD,
+  OFFICIAL_ACCOUNTING_START_DATE
+} from '../../services/financialSummaryService';
 
 interface FinancialTabProps {
   readOnlyPreview?: boolean;
   services?: Service[];
+  addons?: FinishingAddon[];
   onUpdateService?: (updated: Service) => Promise<void> | void;
   onAddService?: (newService: Service) => Promise<void> | void;
   onDeleteService?: (id: string) => Promise<void> | void;
@@ -101,6 +109,7 @@ const formatPriceInput = (price: number): string => {
 export const FinancialTab: React.FC<FinancialTabProps> = ({
   readOnlyPreview = false,
   services: propServices,
+  addons = [],
   onUpdateService,
   onAddService,
   onDeleteService,
@@ -110,12 +119,19 @@ export const FinancialTab: React.FC<FinancialTabProps> = ({
   const [internalServices, setInternalServices] = useState<Service[]>([]);
   const services = propServices || internalServices;
 
-  // Real KPI calculations from genuine appointments
-  const confirmedApts = appointments.filter(
-    a => a.status === 'confirmado' || a.depositStatus === 'liquidado'
+  const [selectedPeriod, setSelectedPeriod] = useState<string>(DEFAULT_FINANCIAL_PERIOD);
+  const [showLedger, setShowLedger] = useState<boolean>(false);
+
+  const periodOptions = useMemo(
+    () => buildAvailableFinancialPeriods(appointments, OFFICIAL_ACCOUNTING_START_DATE),
+    [appointments]
   );
-  const totalRealRevenue = confirmedApts.reduce((acc, a) => acc + (a.depositAmount || 0), 0);
-  const avgTicket = confirmedApts.length > 0 ? Math.round(totalRealRevenue / confirmedApts.length) : 0;
+
+  const financialSummary = useMemo(
+    () => computeFinancialSummary(appointments, services, addons, selectedPeriod, OFFICIAL_ACCOUNTING_START_DATE),
+    [appointments, services, addons, selectedPeriod]
+  );
+
   const activeServicesCount = services.filter(s => s.active !== false).length;
 
   // Search & Filter
@@ -506,67 +522,186 @@ export const FinancialTab: React.FC<FinancialTabProps> = ({
         </div>
       )}
 
+      {/* Accounting Period Selector (Starting 01/12/2026) */}
+      <div className="p-4 sm:p-5 rounded-2xl bg-[#FFFFFF] border border-[#E8D9B5] shadow-xs space-y-3">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-1.5 text-[#9A7410]">
+              <span className="material-symbols-outlined text-[18px]">account_balance_wallet</span>
+              <span className="font-syne text-sm sm:text-base font-bold text-[#49382E]">
+                Contabilidade Oficial (a partir de 01/12/2026)
+              </span>
+            </div>
+            <p className="font-jakarta text-[11px] text-[#786C63] mt-0.5">
+              Soma real dos procedimentos com descontos de pacotes aplicados. Meses anteriores permanecem salvos no histórico sem interferir neste fechamento.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Período contábil"
+              value={selectedPeriod}
+              onChange={e => setSelectedPeriod(e.target.value)}
+              className="px-3.5 py-2 rounded-xl bg-[#FDFBF9] border border-[#D4AF37] font-jakarta text-xs font-bold text-[#49382E] outline-none cursor-pointer"
+            >
+              {periodOptions.map(opt => (
+                <option key={opt.key} value={opt.key}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => setShowLedger(prev => !prev)}
+              className="px-3.5 py-2 rounded-xl bg-[#F7EFEA] hover:bg-[#E8D3C7] border border-[#E8D9B5] font-jakarta text-xs font-bold text-[#49382E] cursor-pointer inline-flex items-center gap-1"
+            >
+              <span className="material-symbols-outlined text-[16px] text-[#9A7410]">receipt_long</span>
+              <span>{showLedger ? 'Ocultar Extrato' : `Ver Extrato (${financialSummary.totalActiveCount})`}</span>
+            </button>
+          </div>
+        </div>
+
+        {selectedPeriod !== 'all-history' && financialSummary.excludedPreCutoffCount > 0 && (
+          <div className="px-3 py-2 rounded-xl bg-[#FDFBF9] border border-[#E8D9B5] font-jakarta text-[11px] text-[#786C63] flex items-center gap-2">
+            <span className="material-symbols-outlined text-[16px] text-[#D4AF37]">info</span>
+            <span>
+              <strong>{financialSummary.excludedPreCutoffCount}</strong> agendamento(s) anteriores a 01/12/2026 foram preservados no histórico da planilha e excluídos da contabilidade de <strong>{financialSummary.periodLabel}</strong>.
+            </span>
+          </div>
+        )}
+      </div>
+
       {/* Real Financial & Catalog KPIs */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="p-5 rounded-2xl bg-[#FFFFFF] border border-[#E8D9B5] shadow-xs flex flex-col justify-between">
           <span className="font-jakarta text-[10px] uppercase text-[#786C63] font-bold">
-            Receita Real em Caixa
+            Faturamento Confirmado ({financialSummary.periodLabel})
           </span>
           <div className="my-2">
             <span className="font-syne text-2xl sm:text-3xl text-[#49382E] font-bold">
-              R$ {totalRealRevenue.toFixed(2).replace('.', ',')}
+              R$ {formatBRL(financialSummary.confirmedTotalRevenue)}
             </span>
           </div>
           <span className="font-jakarta text-[11px] text-[#786C63]">
-            {confirmedApts.length} atendimento(s) com sinal quitado
+            {financialSummary.confirmedCount} atendimento(s) confirmado(s)
+            {financialSummary.totalDiscountsGiven > 0
+              ? ` • Desc. pacotes: -R$ ${formatBRL(financialSummary.totalDiscountsGiven)}`
+              : ''}
           </span>
         </div>
 
         <div className="p-5 rounded-2xl bg-[#FFFFFF] border border-[#E8D9B5] shadow-xs flex flex-col justify-between">
           <span className="font-jakarta text-[10px] uppercase text-[#786C63] font-bold">
-            Ticket Médio por Sessão
+            Sinais Recebidos &amp; Saldo
           </span>
           <div className="my-2">
             <span className="font-syne text-2xl sm:text-3xl text-[#D4AF37] font-bold">
-              R$ {avgTicket.toFixed(2).replace('.', ',')}
+              R$ {formatBRL(financialSummary.receivedDepositsRevenue)}
             </span>
           </div>
           <span className="font-jakarta text-[11px] text-[#786C63]">
-            Calculado sobre sessões confirmadas
+            Saldo a receber no atendimento: <strong className="text-[#49382E]">R$ {formatBRL(financialSummary.remainingConfirmedBalance)}</strong>
           </span>
         </div>
 
         <div className="p-5 rounded-2xl bg-[#FFFFFF] border border-[#E8D9B5] shadow-xs flex flex-col justify-between">
           <span className="font-jakarta text-[10px] uppercase text-[#786C63] font-bold">
-            Procedimentos Ativos
+            Aguardando Conferência Pix
           </span>
           <div className="my-2">
             <span className="font-syne text-2xl sm:text-3xl text-[#49382E] font-bold">
-              {activeServicesCount}
-            </span>
-            <span className="font-jakarta text-xs text-[#786C63] ml-1.5">
-              de {services.length} cadastrados
+              R$ {formatBRL(financialSummary.pendingTotalRevenue)}
             </span>
           </div>
           <span className="font-jakarta text-[11px] text-[#786C63]">
-            Disponíveis para autoagendamento
+            {financialSummary.pendingCount} pendente(s) • Sinais: R$ {formatBRL(financialSummary.pendingDepositsRevenue)}
           </span>
         </div>
 
         <div className="p-5 rounded-2xl bg-[#FFFFFF] border border-[#E8D9B5] shadow-xs flex flex-col justify-between">
           <span className="font-jakarta text-[10px] uppercase text-[#786C63] font-bold">
-            Sinais Pix Retidos
+            Ticket Médio Real
           </span>
           <div className="my-2">
             <span className="font-syne text-2xl sm:text-3xl text-[#D4AF37] font-bold">
-              R$ {totalRealRevenue.toFixed(2).replace('.', ',')}
+              R$ {formatBRL(financialSummary.averageTicket)}
             </span>
           </div>
           <span className="font-jakarta text-[11px] text-[#786C63]">
-            Segurança de comparecimento no Espaço
+            Catálogo: <strong>{activeServicesCount}</strong> ativos de {services.length} procedimentos
           </span>
         </div>
       </div>
+
+      {/* Period Financial Ledger */}
+      {showLedger && (
+        <div className="p-5 rounded-2xl bg-[#FFFFFF] border border-[#E8D9B5] shadow-xs space-y-3">
+          <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#E8D9B5]">
+            <h3 className="font-syne text-base font-bold text-[#49382E]">
+              Extrato de Entradas — {financialSummary.periodLabel}
+            </h3>
+            <span className="font-jakarta text-xs font-bold text-[#9A7410]">
+              {financialSummary.items.length} registro(s) contabilizado(s)
+            </span>
+          </div>
+          {financialSummary.items.length === 0 ? (
+            <p className="font-jakarta text-xs text-[#786C63] py-4 text-center">
+              Nenhum atendimento ativo encontrado para {financialSummary.periodLabel}.
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left font-jakarta text-xs border-collapse">
+                <thead>
+                  <tr className="border-b border-[#E8D9B5] text-[10px] uppercase text-[#786C63]">
+                    <th className="py-2 pr-3">Data</th>
+                    <th className="py-2 pr-3">Cliente</th>
+                    <th className="py-2 pr-3">Procedimento</th>
+                    <th className="py-2 pr-3 text-right">Total Real</th>
+                    <th className="py-2 pr-3 text-right">Sinal</th>
+                    <th className="py-2 pr-3 text-right">Saldo</th>
+                    <th className="py-2 text-right">Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {financialSummary.items.map(item => (
+                    <tr key={item.appointment.id} className="border-b border-[#F2E9D8] hover:bg-[#FDFBF9]">
+                      <td className="py-2 pr-3 whitespace-nowrap font-semibold">
+                        {item.dateIso ? item.dateIso.split('-').reverse().join('/') : item.appointment.date}
+                      </td>
+                      <td className="py-2 pr-3 font-bold text-[#49382E]">{item.appointment.clientName}</td>
+                      <td className="py-2 pr-3 text-[#786C63]">
+                        {item.appointment.serviceTitle}
+                        {item.discountAmount > 0 && (
+                          <span className="ml-1.5 inline-block rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                            Pacote -R$ {formatBRL(item.discountAmount)}
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2 pr-3 text-right font-bold text-[#49382E] whitespace-nowrap">
+                        R$ {formatBRL(item.totalPrice)}
+                      </td>
+                      <td className="py-2 pr-3 text-right text-[#9A7410] font-semibold whitespace-nowrap">
+                        R$ {formatBRL(item.depositAmount)}
+                      </td>
+                      <td className="py-2 pr-3 text-right text-[#786C63] whitespace-nowrap">
+                        R$ {formatBRL(item.remainingAmount)}
+                      </td>
+                      <td className="py-2 text-right whitespace-nowrap">
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                          item.isConfirmedRevenue
+                            ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                            : 'bg-amber-50 text-amber-800 border border-amber-200'
+                        }`}>
+                          {item.isConfirmedRevenue ? 'Confirmado' : 'Pendente Pix'}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Services Management Box */}
       <div className="p-6 rounded-2xl bg-[#FFFFFF] border border-[#E8D9B5] shadow-xs space-y-6">

@@ -5,6 +5,11 @@ import { normalizeFinishingAddonId } from './addonService.ts';
 export interface AppointmentFinancialSummary {
   totalPrice: number | null;
   totalFormatted: string | null;
+  originalPrice: number | null;
+  originalFormatted: string | null;
+  discountAmount: number;
+  discountFormatted: string | null;
+  hasDiscount: boolean;
   depositAmount: number;
   depositFormatted: string;
   remainingAmount: number | null;
@@ -35,7 +40,7 @@ export function parseCurrencyNumber(value: unknown): number | null {
 
 /**
  * Resolve o valor total somado (procedimento principal + todos os adicionais, inclusive repetidos),
- * o sinal Pix já registrado e o saldo restante a receber.
+ * eventuais descontos ou valores fechados de pacote, o sinal Pix registrado e o saldo restante a receber.
  */
 export function resolveAppointmentFinancialSummary(
   apt: Partial<Appointment> | null | undefined,
@@ -76,7 +81,7 @@ export function resolveAppointmentFinancialSummary(
     return null;
   };
 
-  let totalPrice: number | null = null;
+  let catalogTotalPrice: number | null = null;
 
   // 1. Prefer authoritative server/catalog calculation from main serviceId + additionalServiceIds (preserves repeats)
   const rawTitle = String(apt?.serviceTitle || '').trim();
@@ -101,7 +106,7 @@ export function resolveAppointmentFinancialSummary(
         if (segPrice !== null) sum += segPrice;
       }
     }
-    totalPrice = Math.round(sum * 100) / 100;
+    catalogTotalPrice = Math.round(sum * 100) / 100;
   } else if (segments.length > 1) {
     let segSum = 0;
     let matchedAny = false;
@@ -113,11 +118,35 @@ export function resolveAppointmentFinancialSummary(
       }
     }
     if (matchedAny && segSum > 0) {
-      totalPrice = Math.round(segSum * 100) / 100;
+      catalogTotalPrice = Math.round(segSum * 100) / 100;
     }
   }
 
-  // 2. Fall back to server-provided totalPrice or formatted servicePrice string
+  // 2. Apply explicit admin package / discount override if present
+  const explicitCustomTotal = parseCurrencyNumber(apt?.customTotalPrice);
+  const explicitDiscount = parseCurrencyNumber(apt?.discountAmount);
+  const explicitOriginal = parseCurrencyNumber(apt?.originalPrice);
+
+  let totalPrice: number | null = catalogTotalPrice;
+  let originalPrice: number | null = explicitOriginal ?? catalogTotalPrice;
+  let discountAmount = 0;
+
+  if (explicitCustomTotal !== null && explicitCustomTotal > 0) {
+    totalPrice = Math.round(explicitCustomTotal * 100) / 100;
+    const baseOriginal = explicitOriginal ?? catalogTotalPrice;
+    originalPrice = baseOriginal !== null && baseOriginal > 0 ? Math.round(baseOriginal * 100) / 100 : null;
+    if (explicitDiscount !== null && explicitDiscount > 0) {
+      discountAmount = Math.round(explicitDiscount * 100) / 100;
+    } else if (originalPrice !== null && originalPrice > totalPrice) {
+      discountAmount = Math.round((originalPrice - totalPrice) * 100) / 100;
+    }
+  } else if (explicitDiscount !== null && explicitDiscount > 0 && catalogTotalPrice !== null) {
+    discountAmount = Math.min(catalogTotalPrice, Math.round(explicitDiscount * 100) / 100);
+    originalPrice = catalogTotalPrice;
+    totalPrice = Math.max(0, Math.round((catalogTotalPrice - discountAmount) * 100) / 100);
+  }
+
+  // 3. Fall back to server-provided totalPrice or formatted servicePrice string
   if (totalPrice === null) {
     const explicitNumeric = parseCurrencyNumber((apt as any)?.totalPrice);
     if (explicitNumeric !== null && explicitNumeric > 0) {
@@ -130,12 +159,22 @@ export function resolveAppointmentFinancialSummary(
     }
   }
 
+  const hasDiscount = discountAmount > 0.009 || (
+    explicitCustomTotal !== null &&
+    originalPrice !== null &&
+    Math.abs(originalPrice - explicitCustomTotal) > 0.009
+  );
   const remainingAmount =
     totalPrice !== null ? Math.max(0, Math.round((totalPrice - safeDeposit) * 100) / 100) : null;
 
   return {
     totalPrice,
     totalFormatted: totalPrice !== null ? `R$ ${formatBRL(totalPrice)}` : null,
+    originalPrice: originalPrice !== null && originalPrice > 0 ? originalPrice : null,
+    originalFormatted: originalPrice !== null && originalPrice > 0 ? `R$ ${formatBRL(originalPrice)}` : null,
+    discountAmount,
+    discountFormatted: discountAmount > 0 ? `R$ ${formatBRL(discountAmount)}` : null,
+    hasDiscount,
     depositAmount: safeDeposit,
     depositFormatted: `R$ ${formatBRL(safeDeposit)}`,
     remainingAmount,

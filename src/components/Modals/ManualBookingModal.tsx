@@ -1,7 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Appointment, Service, FinishingAddon, BlacklistEntry, PaymentConfig, RecurrenceConfig, ClientProfile, DayScheduleConfig, DateScheduleOverride } from '../../types';
 import { sendAppointmentWhatsAppConfirmation } from '../../services/whatsappService';
-import { calculateDeposit40, calculateFullPrepayment, formatBRL, OFFICIAL_ADMIN_CONFIRMATION_WHATSAPP_TEMPLATE } from '../../services/notificationTemplates';
+import {
+  calculateDeposit40,
+  calculateFullPrepayment,
+  formatBRL,
+  OFFICIAL_ADMIN_CONFIRMATION_WHATSAPP_TEMPLATE,
+  hasFullNameWithSurname,
+  FULL_NAME_REQUIRED_ERROR
+} from '../../services/notificationTemplates';
+import { parseCurrencyNumber } from '../../services/appointmentPriceService';
 import { fetchPublicAvailability, submitManualBooking } from '../../services/emailNotificationService';
 import { getStoredAdminSessionToken } from '../../services/adminSessionStorage';
 import {
@@ -44,6 +52,7 @@ interface ManualBookingModalProps {
   daySchedules?: DayScheduleConfig[];
   dateOverrides?: DateScheduleOverride[];
   initialDate?: string;
+  initialTime?: string;
   isEncaixeMode?: boolean;
 }
 
@@ -62,9 +71,10 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
   daySchedules = [],
   dateOverrides = [],
   initialDate,
+  initialTime,
   isEncaixeMode = false
 }) => {
-  const initialForm = buildCleanManualBookingState({ initialDate });
+  const initialForm = buildCleanManualBookingState({ initialDate, initialTime });
   const [clientName, setClientName] = useState(initialForm.clientName);
   const [clientPhone, setClientPhone] = useState(initialForm.clientPhone);
   const [clientEmail, setClientEmail] = useState(initialForm.clientEmail);
@@ -84,6 +94,8 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
   const [recurrenceInterval, setRecurrenceInterval] = useState<'weekly' | 'biweekly' | 'monthly'>(initialForm.recurrenceInterval);
   const [totalSessions, setTotalSessions] = useState(initialForm.totalSessions);
   const [notes, setNotes] = useState(initialForm.notes);
+  const [discountInput, setDiscountInput] = useState('');
+  const [customTotalInput, setCustomTotalInput] = useState('');
   const [sendWhatsAppAuto, setSendWhatsAppAuto] = useState<boolean>(initialForm.sendWhatsAppAuto);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -93,8 +105,8 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
   const [isNameFocused, setIsNameFocused] = useState(false);
   const overlapAlertRef = useRef<HTMLDivElement | null>(null);
 
-  const resetFormState = (targetDate?: string) => {
-    const clean = buildCleanManualBookingState({ initialDate: targetDate });
+  const resetFormState = (targetDate?: string, targetTime?: string) => {
+    const clean = buildCleanManualBookingState({ initialDate: targetDate, initialTime: targetTime });
     setClientName(clean.clientName);
     setClientPhone(clean.clientPhone);
     setClientEmail(clean.clientEmail);
@@ -114,6 +126,8 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
     setRecurrenceInterval(clean.recurrenceInterval);
     setTotalSessions(clean.totalSessions);
     setNotes(clean.notes);
+    setDiscountInput('');
+    setCustomTotalInput('');
     setSendWhatsAppAuto(clean.sendWhatsAppAuto);
     setPersistedAppointmentId(null);
     setPendingOverlapConflicts(null);
@@ -124,8 +138,8 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
-    resetFormState(initialDate);
-  }, [isOpen, initialDate]);
+    resetFormState(initialDate, initialTime);
+  }, [isOpen, initialDate, initialTime]);
 
   useEffect(() => {
     setPendingOverlapConflicts(null);
@@ -160,7 +174,7 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
 
   const handleClose = () => {
     if (isSubmitting) return;
-    resetFormState(initialDate);
+    resetFormState(initialDate, initialTime);
     onClose();
   };
 
@@ -203,7 +217,24 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
   const procedureDuration = selectedService
     ? calculateProcedureDuration(selectedService, additionalCatalogServices, selectedFinishingAddons)
     : null;
-  const totalPrice = (selectedService?.price || 0) + additionalServices.reduce((sum, service) => sum + service.price, 0);
+  const catalogTotalPrice = Math.round(((selectedService?.price || 0) + additionalServices.reduce((sum, service) => sum + service.price, 0)) * 100) / 100;
+  const parsedCustomTotal = customTotalInput.trim() ? parseCurrencyNumber(customTotalInput) : null;
+  const parsedDiscount = discountInput.trim() ? parseCurrencyNumber(discountInput) : null;
+  const effectiveTotalPrice = selectedService
+    ? parsedCustomTotal !== null && parsedCustomTotal > 0
+      ? Math.round(parsedCustomTotal * 100) / 100
+      : parsedDiscount !== null && parsedDiscount > 0 && parsedDiscount < catalogTotalPrice
+      ? Math.max(0.01, Math.round((catalogTotalPrice - parsedDiscount) * 100) / 100)
+      : catalogTotalPrice
+    : 0;
+  const appliedDiscountAmount = selectedService && catalogTotalPrice > effectiveTotalPrice
+    ? Math.round((catalogTotalPrice - effectiveTotalPrice) * 100) / 100
+    : 0;
+  const hasPackageAdjustment = Boolean(
+    selectedService &&
+    (appliedDiscountAmount > 0.009 || (parsedCustomTotal !== null && Math.abs(parsedCustomTotal - catalogTotalPrice) > 0.009))
+  );
+  const totalPrice = effectiveTotalPrice;
   const standardDeposit = selectedService ? calculateDeposit40(totalPrice, paymentConfig.depositAmount) : 0;
   const fullPrepayment = selectedService ? calculateFullPrepayment(totalPrice) : 0;
 
@@ -237,8 +268,17 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
     setSubmitError(null);
 
     const trimmedName = clientName.trim();
-    if (!trimmedName || trimmedName.length < 2) {
-      setSubmitError('Por favor, informe o nome completo da cliente (mínimo de 2 caracteres).');
+    if (!hasFullNameWithSurname(trimmedName)) {
+      setSubmitError(FULL_NAME_REQUIRED_ERROR);
+      return;
+    }
+
+    if (customTotalInput.trim() && (parsedCustomTotal === null || parsedCustomTotal <= 0)) {
+      setSubmitError('Informe um valor final de pacote válido maior que zero.');
+      return;
+    }
+    if (discountInput.trim() && !customTotalInput.trim() && (parsedDiscount === null || parsedDiscount < 0 || parsedDiscount >= catalogTotalPrice)) {
+      setSubmitError('O desconto deve ser menor que o valor total de tabela dos procedimentos.');
       return;
     }
 
@@ -367,6 +407,10 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
       homeAddress: appointmentLocation === 'home' ? homeAddress.trim() : undefined,
       serviceTitle: finalServiceTitle,
       servicePrice: `R$ ${formatBRL(totalPrice)}`,
+      totalPrice,
+      originalPrice: hasPackageAdjustment ? catalogTotalPrice : undefined,
+      discountAmount: appliedDiscountAmount > 0 ? appliedDiscountAmount : undefined,
+      customTotalPrice: hasPackageAdjustment ? totalPrice : undefined,
       serviceDuration: procedureDuration.formatted,
       date: date.trim(),
       time: time.trim(),
@@ -754,9 +798,81 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
               <textarea required value={homeAddress} onChange={event => setHomeAddress(event.target.value)} rows={2}
                 className="mt-1 w-full rounded-lg border border-[#E8D9B5] bg-[#FDFBF9] p-2" />
             </label>}
-            <div className="font-bold text-sm">
-              Total dos serviços: {selectedService ? `R$ ${formatBRL(totalPrice)}` : 'Selecione um procedimento'}
+            <div className="font-bold text-sm flex flex-wrap items-center gap-2">
+              <span>
+                Total dos serviços: {selectedService ? `R$ ${formatBRL(totalPrice)}` : 'Selecione um procedimento'}
+              </span>
+              {hasPackageAdjustment && (
+                <span className="text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-full px-2.5 py-0.5">
+                  Tabela: R$ {formatBRL(catalogTotalPrice)}
+                  {appliedDiscountAmount > 0 ? ` • Desconto: -R$ ${formatBRL(appliedDiscountAmount)}` : ' • Valor de pacote'}
+                </span>
+              )}
             </div>
+            {selectedService && (
+              <div className="mt-2 p-3 rounded-xl bg-[#FDFBF9] border border-[#E8D9B5] space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold text-[#49382E] flex items-center gap-1">
+                    <span className="material-symbols-outlined text-[16px] text-[#D4AF37]">sell</span>
+                    Desconto / Valor do Pacote (opcional)
+                  </span>
+                  {(discountInput || customTotalInput) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDiscountInput('');
+                        setCustomTotalInput('');
+                      }}
+                      className="text-[11px] font-semibold text-[#9A7410] hover:underline cursor-pointer"
+                    >
+                      Limpar ajuste
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <label className="block text-[11px] text-[#786C63]">
+                    Desconto (R$)
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={discountInput}
+                      onChange={e => {
+                        const raw = e.target.value;
+                        setDiscountInput(raw);
+                        const num = parseCurrencyNumber(raw);
+                        if (num !== null && num > 0 && num < catalogTotalPrice) {
+                          setCustomTotalInput((catalogTotalPrice - num).toFixed(2).replace('.', ','));
+                        } else if (!raw.trim()) {
+                          setCustomTotalInput('');
+                        }
+                      }}
+                      placeholder="Ex.: 20,00"
+                      className="mt-1 w-full px-3 py-2 rounded-lg bg-white border border-[#E8D9B5] text-[#49382E] font-semibold focus:outline-none focus:border-[#D4AF37]"
+                    />
+                  </label>
+                  <label className="block text-[11px] text-[#786C63]">
+                    Valor Final / Pacote (R$)
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={customTotalInput}
+                      onChange={e => {
+                        const raw = e.target.value;
+                        setCustomTotalInput(raw);
+                        const num = parseCurrencyNumber(raw);
+                        if (num !== null && num > 0 && num < catalogTotalPrice) {
+                          setDiscountInput((catalogTotalPrice - num).toFixed(2).replace('.', ','));
+                        } else {
+                          setDiscountInput('');
+                        }
+                      }}
+                      placeholder={`Ex.: ${formatBRL(catalogTotalPrice)}`}
+                      className="mt-1 w-full px-3 py-2 rounded-lg bg-white border border-[#E8D9B5] text-[#49382E] font-semibold focus:outline-none focus:border-[#D4AF37]"
+                    />
+                  </label>
+                </div>
+              </div>
+            )}
             <div className="text-xs text-[#786C63] mt-0.5">
               Duração oficial total:{' '}
               <strong className="text-[#49382E]">

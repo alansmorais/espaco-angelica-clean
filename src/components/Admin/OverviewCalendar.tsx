@@ -4,6 +4,7 @@ import {
   isAllDayCalendarBlock,
   isPartialCalendarBlock,
   isUnclassifiedCalendarBlock,
+  canEditBlockInPanel,
   formatCalendarBlockBadge,
   formatCalendarBlockExplanation
 } from '../../services/calendarBlockFormatting';
@@ -13,7 +14,9 @@ interface OverviewCalendarProps {
   appointments: Appointment[];
   services?: Service[];
   addons?: FinishingAddon[];
-  onOpenAgenda: () => void;
+  onOpenAgenda: (dateIso?: string) => void;
+  onEditAppointment?: (apt: Appointment) => void;
+  onEditBlock?: (block: Appointment) => void;
 }
 
 const MONTHS = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
@@ -42,7 +45,9 @@ export const OverviewCalendar: React.FC<OverviewCalendarProps> = ({
   appointments,
   services = [],
   addons = [],
-  onOpenAgenda
+  onOpenAgenda,
+  onEditAppointment,
+  onEditBlock
 }) => {
   const [monthOffset, setMonthOffset] = useState(0);
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
@@ -79,7 +84,7 @@ export const OverviewCalendar: React.FC<OverviewCalendarProps> = ({
           <h2 className="font-syne text-xl font-bold text-[#49382E]">Calendário de agendamentos</h2>
           <p className="font-jakarta text-xs text-[#786C63]">Visão mensal dos agendamentos carregados no painel.</p>
         </div>
-        <button type="button" onClick={onOpenAgenda} className="rounded-full px-4 py-2 bg-[#D4AF37] text-[#3C2F00] text-xs font-bold hover:bg-[#E5C158]">
+        <button type="button" onClick={() => onOpenAgenda(selectedDate || undefined)} className="rounded-full px-4 py-2 bg-[#D4AF37] text-[#3C2F00] text-xs font-bold hover:bg-[#E5C158] cursor-pointer">
           Abrir agenda completa
         </button>
       </div>
@@ -108,32 +113,71 @@ export const OverviewCalendar: React.FC<OverviewCalendarProps> = ({
         {selectedDate && selectedAppointments.length === 0 && <p className="text-xs text-[#786C63]">Nenhum agendamento ou bloqueio registrado nesta data.</p>}
         {selectedBlocks.map(apt => {
           const unclassified = isUnclassifiedCalendarBlock(apt);
-          return <button key={apt.id} type="button" onClick={onOpenAgenda} className={`w-full flex items-center justify-between gap-3 text-left rounded-xl p-3 mb-2 border ${unclassified ? 'bg-amber-50 border-amber-200 hover:bg-amber-100' : 'bg-red-50 border-red-200 hover:bg-red-100'}`}>
-            <span className="min-w-0">
-              <span className={`block font-jakarta text-xs font-bold truncate ${unclassified ? 'text-amber-950' : 'text-red-900'}`}>{unclassified ? '⚠️' : '🔒'} {apt.clientName || 'Bloqueio do Google Agenda'} · {formatCalendarBlockBadge(apt)}</span>
+          const editableBlock = canEditBlockInPanel(apt);
+          return <div key={apt.id} className={`w-full flex flex-wrap items-center justify-between gap-3 text-left rounded-xl p-3 mb-2 border ${unclassified ? 'bg-amber-50 border-amber-200' : 'bg-red-50 border-red-200'}`}>
+            <span className="min-w-0 flex-1">
+              <span className={`block font-jakarta text-xs font-bold truncate ${unclassified ? 'text-amber-950' : 'text-red-900'}`}>{unclassified ? '⚠️' : '🔒'} {apt.clientName || 'Bloqueio de Agenda'} · {formatCalendarBlockBadge(apt)}</span>
               <span className={`block font-jakarta text-[11px] ${unclassified ? 'text-amber-900' : 'text-red-700'}`}>{apt.time || 'Dia inteiro'} · {formatCalendarBlockExplanation(apt)}</span>
             </span>
-            <span className={`text-xs font-bold shrink-0 ${unclassified ? 'text-amber-900' : 'text-red-800'}`}>Ver →</span>
-          </button>;
+            <div className="flex items-center gap-2 shrink-0">
+              {editableBlock && onEditBlock && (
+                <button
+                  type="button"
+                  onClick={() => onEditBlock(apt)}
+                  className="rounded-full bg-white border border-[#D4AF37] px-3 py-1 text-xs font-bold text-[#3C2F00] hover:bg-[#FBF2D5] cursor-pointer"
+                >
+                  Editar bloqueio
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onOpenAgenda(selectedDate || undefined)}
+                className={`text-xs font-bold cursor-pointer ${unclassified ? 'text-amber-900' : 'text-red-800'} hover:underline`}
+              >
+                Ver na agenda →
+              </button>
+            </div>
+          </div>;
         })}
         {selectedBookings.map(apt => {
           const financial = resolveAppointmentFinancialSummary(apt, services, addons);
           return (
-            <button key={apt.id} type="button" onClick={onOpenAgenda} className="w-full flex items-center justify-between gap-3 text-left rounded-xl p-3 mb-2 bg-[#FBF7F2] border border-[#E8D9B5] hover:bg-[#FBF2D5]">
-              <span className="min-w-0">
+            <div key={apt.id} className="w-full flex flex-wrap items-center justify-between gap-3 text-left rounded-xl p-3 mb-2 bg-[#FBF7F2] border border-[#E8D9B5]">
+              <span className="min-w-0 flex-1">
                 <span className="block font-jakarta text-xs font-bold text-[#49382E] truncate">{apt.clientName} · {apt.serviceTitle}</span>
                 <span className="block font-jakarta text-[11px] text-[#786C63]">
                   {apt.time} · {apt.status}
                   {financial.totalFormatted && (
-                    <strong className="text-[#49382E]"> · Total: {financial.totalFormatted}</strong>
+                    <strong className="text-[#49382E]">
+                      {' '}· Total: {financial.totalFormatted}
+                      {financial.hasDiscount && financial.discountFormatted ? ` (Desc. -${financial.discountFormatted})` : ''}
+                    </strong>
                   )}
                   {financial.depositAmount > 0 && (
                     <span className="text-[#9A7410]"> (Sinal: {financial.depositFormatted})</span>
                   )}
                 </span>
               </span>
-              <span className="text-xs font-bold text-[#9A7410] shrink-0">Ver agenda →</span>
-            </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {onEditAppointment && (
+                  <button
+                    type="button"
+                    onClick={() => onEditAppointment(apt)}
+                    className="inline-flex items-center gap-1 rounded-full bg-white border border-[#D4AF37] px-3 py-1 text-xs font-bold text-[#3C2F00] hover:bg-[#FBF2D5] cursor-pointer"
+                  >
+                    <span className="material-symbols-outlined text-[14px] text-[#9A7410]">edit</span>
+                    <span>Editar</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onOpenAgenda(selectedDate || undefined)}
+                  className="text-xs font-bold text-[#9A7410] hover:underline cursor-pointer"
+                >
+                  Ver agenda →
+                </button>
+              </div>
+            </div>
           );
         })}
       </div>

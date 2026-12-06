@@ -68,9 +68,12 @@ export function resolveInitialManualBookingDate(
  */
 export function buildCleanManualBookingState(params?: {
   initialDate?: string | null;
+  initialTime?: string | null;
   todayIso?: string;
 }): CleanManualBookingFormState {
   const todayIso = params?.todayIso || getTodaySaoPauloIso();
+  const rawTime = String(params?.initialTime || '').trim();
+  const validInitialTime = /^\d{2}:\d{2}$/.test(rawTime) ? rawTime : '';
   return {
     clientName: '',
     clientPhone: '',
@@ -84,7 +87,7 @@ export function buildCleanManualBookingState(params?: {
     appointmentLocation: 'salon',
     homeAddress: '',
     date: resolveInitialManualBookingDate(params?.initialDate, todayIso),
-    time: '',
+    time: validInitialTime,
     paymentMode: 'sinal_40',
     depositStatus: 'liquidado',
     isRecurring: false,

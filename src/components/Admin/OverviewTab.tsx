@@ -1,89 +1,69 @@
 import React, { useState } from 'react';
 import { Appointment, FinishingAddon, Service } from '../../types';
-import {
-  formatBRL,
-  normalizeCanonicalAppointmentDate,
-  normalizeCanonicalAppointmentTime
-} from '../../services/notificationTemplates';
+import { formatBRL } from '../../services/notificationTemplates';
 import { resolveAppointmentFinancialSummary } from '../../services/appointmentPriceService';
+import { computeFinancialSummary, DEFAULT_FINANCIAL_PERIOD } from '../../services/financialSummaryService';
 import { OverviewCalendar } from './OverviewCalendar';
+import { EditAppointmentModal, EditAppointmentSaveOptions } from '../Modals/EditAppointmentModal';
+import { EditBlockModal } from '../Modals/EditBlockModal';
 
 interface OverviewTabProps {
   onOpenManualBooking: () => void;
   onNavigateToTab: (tab: any) => void;
+  onOpenAgendaForDate?: (dateIso?: string) => void;
   onSelectAppointmentForReview: (clientName: string) => void;
   todayAppointments: Appointment[];
   allAppointments: Appointment[];
   services?: Service[];
   addons?: FinishingAddon[];
-  onSaveAppointment: (appointment: Appointment, options?: { editScope?: 'single' | 'series'; originalDate?: string }) => Promise<void> | void;
+  onSaveAppointment: (appointment: Appointment, options?: EditAppointmentSaveOptions) => Promise<void> | void;
+  onSaveEditedBlock?: (updatedBlock: Appointment) => Promise<void> | void;
   onDeleteAppointment: (appointment: Appointment) => Promise<void> | void;
 }
 
 export const OverviewTab: React.FC<OverviewTabProps> = ({
   onOpenManualBooking,
   onNavigateToTab,
+  onOpenAgendaForDate,
   onSelectAppointmentForReview,
   todayAppointments,
   allAppointments,
   services = [],
   addons = [],
   onSaveAppointment,
+  onSaveEditedBlock,
   onDeleteAppointment
 }) => {
   const [editingAppointment, setEditingAppointment] = useState<Appointment | null>(null);
-  const [editDate, setEditDate] = useState('');
-  const [editTime, setEditTime] = useState('');
-  const [editName, setEditName] = useState('');
-  const [editPhone, setEditPhone] = useState('');
-  const [editNotes, setEditNotes] = useState('');
-  const [editBusy, setEditBusy] = useState(false);
+  const [editingBlock, setEditingBlock] = useState<Appointment | null>(null);
 
   const startEditing = (apt: Appointment) => {
     setEditingAppointment(apt);
-    setEditDate(normalizeAppointmentDate(apt.date));
-    setEditTime(normalizeCanonicalAppointmentTime(apt.time) || apt.time || '');
-    setEditName(apt.clientName || '');
-    setEditPhone(apt.clientPhone || '');
-    setEditNotes(apt.notes || '');
   };
 
-  const saveEditing = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!editingAppointment || !editDate || !editTime || !editName.trim()) return;
-    const canonicalDate = normalizeCanonicalAppointmentDate(editDate) || editDate;
-    const canonicalTime = normalizeCanonicalAppointmentTime(editTime) || editTime;
-    setEditBusy(true);
-    try {
-      await onSaveAppointment(
-        { ...editingAppointment, date: canonicalDate, time: canonicalTime, clientName: editName.trim(), clientPhone: editPhone.trim(), notes: editNotes.trim() },
-        { editScope: 'single', originalDate: editingAppointment.date }
-      );
-      setEditingAppointment(null);
-    } finally { setEditBusy(false); }
-  };
-
-  function normalizeAppointmentDate(value: string): string {
-    const raw = String(value || '').trim();
-    const iso = raw.match(/^(\d{4}-\d{2}-\d{2})$/);
-    if (iso) return iso[1];
-    const br = raw.match(/^(\d{2})[/.](\d{2})[/.](\d{4})$/);
-    if (br) return `${br[3]}-${br[2]}-${br[1]}`;
-    const monthDayYear = raw.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
-    if (monthDayYear) return `${monthDayYear[3]}-${monthDayYear[1].padStart(2,'0')}-${monthDayYear[2].padStart(2,'0')}`;
-    return '';
-  }
   // Real dynamic metrics calculated from actual appointments
   const confirmedAppointments = todayAppointments.filter(
-    a => a.status === 'confirmado' || a.depositStatus === 'liquidado'
+    a => a.status === 'confirmado' || a.status === 'concluido' || a.depositStatus === 'liquidado'
   );
   const pendingPixAppointments = todayAppointments.filter(
     a => a.status === 'pendente_pix' || a.depositStatus === 'pendente'
   );
 
+  const totalDayRealRevenue = confirmedAppointments.reduce((acc, a) => {
+    const fin = resolveAppointmentFinancialSummary(a, services, addons);
+    return acc + (fin.totalPrice !== null && fin.totalPrice > 0 ? fin.totalPrice : (a.depositAmount || 0));
+  }, 0);
+
   const totalLiquidatedRevenue = confirmedAppointments.reduce((acc, a) => {
     return acc + (a.depositAmount || 0);
   }, 0);
+
+  const monthAccountingSummary = computeFinancialSummary(
+    allAppointments,
+    services,
+    addons,
+    DEFAULT_FINANCIAL_PERIOD
+  );
 
   const pendingPixSum = pendingPixAppointments.reduce((acc, a) => {
     return acc + (a.depositAmount || 0);
@@ -148,7 +128,15 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
         appointments={allAppointments}
         services={services}
         addons={addons}
-        onOpenAgenda={() => onNavigateToTab('agenda-bloqueios')}
+        onOpenAgenda={(dateIso) => {
+          if (onOpenAgendaForDate) {
+            onOpenAgendaForDate(dateIso);
+          } else {
+            onNavigateToTab('agenda-bloqueios');
+          }
+        }}
+        onEditAppointment={(apt) => setEditingAppointment(apt)}
+        onEditBlock={(block) => setEditingBlock(block)}
       />
 
       {/* 4 KPIs Cards (Calculated from Real Data) */}
@@ -157,7 +145,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
         <div className="p-5 rounded-2xl bg-[#FFFFFF] flex flex-col justify-between shadow-xs border border-[#E8D9B5] transition-all hover:shadow-md min-w-0 box-border">
           <div className="flex items-start justify-between gap-2">
             <span className="font-jakarta text-[11px] uppercase tracking-widest text-[#786C63] font-bold truncate">
-              Receita Confirmada
+              Faturamento Confirmado (Hoje)
             </span>
             <div className="w-9 h-9 rounded-full bg-[#F7EFEA] flex items-center justify-center text-[#D4AF37] border border-[#E8D9B5] shrink-0">
               <span className="material-symbols-outlined text-[20px]">diamond</span>
@@ -165,13 +153,15 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
           </div>
           <div className="mt-4 flex flex-col gap-1 min-w-0">
             <span className="font-syne text-2xl sm:text-3xl text-[#49382E] font-bold truncate">
-              R$ {totalLiquidatedRevenue.toFixed(2).replace('.', ',')}
+              R$ {formatBRL(totalDayRealRevenue)}
             </span>
-            <div className="flex items-center gap-1.5 font-jakarta text-xs min-w-0">
-              <span className="text-[#D4AF37] font-bold shrink-0">
-                {confirmedAppointments.length}
+            <div className="flex flex-col gap-0.5 font-jakarta text-xs min-w-0">
+              <span className="text-[#786C63] truncate">
+                Sinais hoje: <strong className="text-[#D4AF37]">R$ {formatBRL(totalLiquidatedRevenue)}</strong> ({confirmedAppointments.length} conf.)
               </span>
-              <span className="text-[#786C63] truncate">atendimento(s) confirmado(s)</span>
+              <span className="text-[11px] text-[#786C63] truncate">
+                Dez/2026 (desde 01/12): <strong className="text-[#49382E]">R$ {formatBRL(monthAccountingSummary.confirmedTotalRevenue)}</strong>
+              </span>
             </div>
           </div>
         </div>
@@ -495,39 +485,29 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
           </div>
         </div>
       </div>
-      {editingAppointment && (
-        <div className="fixed inset-0 z-[70] bg-[#49382E]/50 backdrop-blur-sm flex items-center justify-center p-4">
-          <form onSubmit={saveEditing} className="bg-white rounded-2xl border border-[#E8D9B5] shadow-2xl p-6 w-full max-w-lg flex flex-col gap-4">
-            <div className="flex items-center justify-between">
-              <h3 className="font-syne text-xl font-bold text-[#49382E]">Editar agendamento</h3>
-              <button type="button" onClick={() => setEditingAppointment(null)} className="w-9 h-9 rounded-full border border-[#E8D9B5]" aria-label="Fechar">×</button>
-            </div>
-            <p className="text-xs text-[#786C63]">ID do registo: {editingAppointment.id}. O serviço e os valores financeiros atuais serão preservados.</p>
-            <label className="flex flex-col gap-1 text-xs font-semibold text-[#49382E]">Nome da cliente
-              <input required value={editName} onChange={e => setEditName(e.target.value)} className="border border-[#E8D9B5] rounded-lg p-2.5" />
-            </label>
-            <label className="flex flex-col gap-1 text-xs font-semibold text-[#49382E]">Telefone
-              <input value={editPhone} onChange={e => setEditPhone(e.target.value)} className="border border-[#E8D9B5] rounded-lg p-2.5" />
-            </label>
-            <div className="grid grid-cols-2 gap-3">
-              <label className="flex flex-col gap-1 text-xs font-semibold text-[#49382E]">Data
-                <input type="date" required value={editDate} onChange={e => setEditDate(e.target.value)} className="border border-[#E8D9B5] rounded-lg p-2.5" />
-              </label>
-              <label className="flex flex-col gap-1 text-xs font-semibold text-[#49382E]">Hora
-                <input type="time" required value={editTime} onChange={e => setEditTime(e.target.value)} className="border border-[#E8D9B5] rounded-lg p-2.5" />
-              </label>
-            </div>
-            <label className="flex flex-col gap-1 text-xs font-semibold text-[#49382E]">Observações
-              <textarea value={editNotes} onChange={e => setEditNotes(e.target.value)} rows={3} className="border border-[#E8D9B5] rounded-lg p-2.5" />
-            </label>
-            <div className="rounded-lg bg-amber-50 border border-amber-200 p-3 text-xs text-amber-900">A pré-visualização permanece somente leitura. Guardar ou excluir não alterará a planilha enquanto a escrita não for autorizada.</div>
-            <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setEditingAppointment(null)} className="rounded-full border border-[#E8D9B5] px-4 py-2 text-sm">Cancelar</button>
-              <button disabled={editBusy} type="submit" className="rounded-full bg-[#D4AF37] text-[#3C2F00] px-5 py-2 text-sm font-bold disabled:opacity-50">{editBusy ? 'A guardar…' : 'Guardar alterações'}</button>
-            </div>
-          </form>
-        </div>
-      )}
+      <EditAppointmentModal
+        isOpen={Boolean(editingAppointment)}
+        appointment={editingAppointment}
+        onClose={() => setEditingAppointment(null)}
+        onSave={async (updated, options) => {
+          await onSaveAppointment(updated, options);
+        }}
+        services={services}
+        addons={addons}
+      />
+
+      <EditBlockModal
+        isOpen={Boolean(editingBlock)}
+        block={editingBlock}
+        onClose={() => setEditingBlock(null)}
+        onSaveBlock={async (updatedBlock) => {
+          if (onSaveEditedBlock) {
+            await onSaveEditedBlock(updatedBlock);
+          } else {
+            await onSaveAppointment(updatedBlock);
+          }
+        }}
+      />
     </div>
   );
 };

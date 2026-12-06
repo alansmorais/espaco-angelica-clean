@@ -13,9 +13,13 @@ import {
   sortByTitlePtBr
 } from '../../services/addonService';
 import {
+  formatBRL,
   normalizeCanonicalAppointmentDate,
-  normalizeCanonicalAppointmentTime
+  normalizeCanonicalAppointmentTime,
+  hasFullNameWithSurname,
+  FULL_NAME_REQUIRED_ERROR
 } from '../../services/notificationTemplates';
+import { parseCurrencyNumber } from '../../services/appointmentPriceService';
 
 export interface EditAppointmentSaveOptions {
   editScope?: 'single' | 'series';
@@ -53,6 +57,8 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
   const [time, setTime] = useState('');
   const [status, setStatus] = useState<SlotStatus>('pendente_pix');
   const [notes, setNotes] = useState('');
+  const [discountInput, setDiscountInput] = useState('');
+  const [customTotalInput, setCustomTotalInput] = useState('');
   const [editScope, setEditScope] = useState<'single' | 'series'>('single');
   const [cancelWholeSeries, setCancelWholeSeries] = useState(false);
   const [pendingOverlapMessage, setPendingOverlapMessage] = useState<string | null>(null);
@@ -95,6 +101,16 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
       setTime(appointment.time || '');
       setStatus(appointment.status || 'pendente_pix');
       setNotes(appointment.notes || '');
+      setDiscountInput(
+        appointment.discountAmount && appointment.discountAmount > 0
+          ? appointment.discountAmount.toFixed(2).replace('.', ',')
+          : ''
+      );
+      setCustomTotalInput(
+        appointment.customTotalPrice && appointment.customTotalPrice > 0
+          ? appointment.customTotalPrice.toFixed(2).replace('.', ',')
+          : ''
+      );
       setEditScope('single');
       setCancelWholeSeries(false);
       setPendingOverlapMessage(null);
@@ -117,6 +133,10 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
   const submitChanges = async (allowClientOverlap: boolean) => {
     if (!clientName.trim()) {
       setSubmitError('O nome da cliente é obrigatório.');
+      return;
+    }
+    if (status !== 'bloqueado' && !hasFullNameWithSurname(clientName)) {
+      setSubmitError(FULL_NAME_REQUIRED_ERROR);
       return;
     }
     if (!clientPhone.trim()) {
@@ -171,11 +191,48 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
       ...selectedFinishingAddons.map(addon => addon.id),
       ...additionalCatalogServices.map(service => service.id)
     ];
-    const combinedPrice = matchedService
-      ? matchedService.price +
-        selectedFinishingAddons.reduce((sum, addon) => sum + addon.price, 0) +
-        additionalCatalogServices.reduce((sum, service) => sum + service.price, 0)
+    const catalogCombinedPrice = matchedService
+      ? Math.round((
+          matchedService.price +
+          selectedFinishingAddons.reduce((sum, addon) => sum + addon.price, 0) +
+          additionalCatalogServices.reduce((sum, service) => sum + service.price, 0)
+        ) * 100) / 100
       : undefined;
+
+    const parsedEditCustomTotal = customTotalInput.trim() ? parseCurrencyNumber(customTotalInput) : null;
+    const parsedEditDiscount = discountInput.trim() ? parseCurrencyNumber(discountInput) : null;
+    if (customTotalInput.trim() && (parsedEditCustomTotal === null || parsedEditCustomTotal <= 0)) {
+      setSubmitError('Informe um valor final de pacote válido maior que zero.');
+      setIsSubmitting(false);
+      return;
+    }
+    if (
+      discountInput.trim() &&
+      !customTotalInput.trim() &&
+      (parsedEditDiscount === null || parsedEditDiscount < 0 || (catalogCombinedPrice !== undefined && parsedEditDiscount >= catalogCombinedPrice))
+    ) {
+      setSubmitError('O desconto deve ser menor que o valor total dos procedimentos.');
+      setIsSubmitting(false);
+      return;
+    }
+
+    const effectiveCombinedPrice =
+      parsedEditCustomTotal !== null && parsedEditCustomTotal > 0
+        ? Math.round(parsedEditCustomTotal * 100) / 100
+        : parsedEditDiscount !== null && parsedEditDiscount > 0 && catalogCombinedPrice !== undefined
+        ? Math.max(0.01, Math.round((catalogCombinedPrice - parsedEditDiscount) * 100) / 100)
+        : catalogCombinedPrice;
+
+    const effectiveDiscountAmount =
+      catalogCombinedPrice !== undefined && effectiveCombinedPrice !== undefined && catalogCombinedPrice > effectiveCombinedPrice
+        ? Math.round((catalogCombinedPrice - effectiveCombinedPrice) * 100) / 100
+        : (parsedEditDiscount !== null && parsedEditDiscount > 0 ? Math.round(parsedEditDiscount * 100) / 100 : 0);
+
+    const hasCustomPricing = Boolean(
+      (parsedEditCustomTotal !== null && parsedEditCustomTotal > 0) ||
+      effectiveDiscountAmount > 0.009
+    );
+    const combinedPrice = effectiveCombinedPrice;
     // Official duration sums main procedure + catalog additional services (including repeats) + 30 min per finishing add-on.
     const procedureDuration = matchedService
       ? calculateProcedureDuration(matchedService, additionalCatalogServices, selectedFinishingAddons)
@@ -209,6 +266,19 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
         totalPrice: combinedPrice,
         serviceDuration: procedureDuration?.formatted || matchedService.duration
       }),
+      ...(hasCustomPricing
+        ? {
+            originalPrice: catalogCombinedPrice ?? appointment.originalPrice,
+            discountAmount: effectiveDiscountAmount,
+            customTotalPrice: combinedPrice,
+            totalPrice: combinedPrice,
+            servicePrice: combinedPrice !== undefined ? `R$ ${combinedPrice.toFixed(2).replace('.', ',')}` : appointment.servicePrice
+          }
+        : {
+            originalPrice: undefined,
+            discountAmount: 0,
+            customTotalPrice: undefined
+          }),
       additionalServiceIds: canonicalOrderedAdditionalIds,
       customRequest: customRequest.trim() || undefined,
       appointmentLocation,
@@ -542,6 +612,101 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
                 className="mt-1 w-full px-3 py-2 rounded-xl bg-white border border-[#E8D9B5]" />
             </label>}
           </div>
+
+          {/* Desconto / Valor do Pacote */}
+          {(() => {
+            const currentMain = services.find(s => s.id === selectedServiceId);
+            const catalogById = new Map(services.map(s => [s.id.toLowerCase(), s]));
+            const finishingById = new Map(addons.map(a => [a.id.toLowerCase(), a]));
+            let baseSum = currentMain?.price || 0;
+            for (const aid of additionalServiceIds) {
+              const lower = aid.toLowerCase();
+              const fa = finishingById.get(lower);
+              if (fa) { baseSum += fa.price; continue; }
+              const sv = catalogById.get(lower);
+              if (sv) baseSum += sv.price;
+            }
+            baseSum = Math.round(baseSum * 100) / 100;
+            const previewCustom = customTotalInput.trim() ? parseCurrencyNumber(customTotalInput) : null;
+            const previewDisc = discountInput.trim() ? parseCurrencyNumber(discountInput) : null;
+            const previewFinal =
+              previewCustom !== null && previewCustom > 0
+                ? previewCustom
+                : previewDisc !== null && previewDisc > 0 && baseSum > previewDisc
+                ? Math.round((baseSum - previewDisc) * 100) / 100
+                : baseSum;
+            return (
+              <div className="rounded-xl border border-[#E8D9B5] bg-[#FFFFFF] p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[#49382E] font-bold flex items-center gap-1.5">
+                    <span className="material-symbols-outlined text-[16px] text-[#D4AF37]">sell</span>
+                    Desconto / Valor do Pacote
+                  </span>
+                  <div className="flex items-center gap-2">
+                    {baseSum > 0 && (
+                      <span className="text-[11px] font-bold text-[#9A7410]">
+                        Total final: R$ {formatBRL(previewFinal)}
+                      </span>
+                    )}
+                    {(discountInput || customTotalInput) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDiscountInput('');
+                          setCustomTotalInput('');
+                        }}
+                        className="text-[11px] text-[#786C63] hover:text-[#49382E] underline cursor-pointer"
+                      >
+                        Remover ajuste
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] text-[#786C63] font-semibold mb-1">Desconto (R$)</label>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={discountInput}
+                      onChange={e => {
+                        const raw = e.target.value;
+                        setDiscountInput(raw);
+                        const num = parseCurrencyNumber(raw);
+                        if (num !== null && num > 0 && baseSum > num) {
+                          setCustomTotalInput((baseSum - num).toFixed(2).replace('.', ','));
+                        } else if (!raw.trim()) {
+                          setCustomTotalInput('');
+                        }
+                      }}
+                      placeholder="Ex.: 20,00"
+                      className="w-full px-3 py-2 rounded-xl bg-[#FDFBF9] border border-[#E8D9B5] text-[#49382E] outline-none focus:border-[#D4AF37]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[#786C63] font-semibold mb-1">Valor Final / Pacote (R$)</label>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={customTotalInput}
+                      onChange={e => {
+                        const raw = e.target.value;
+                        setCustomTotalInput(raw);
+                        const num = parseCurrencyNumber(raw);
+                        if (num !== null && num > 0 && baseSum > num) {
+                          setDiscountInput((baseSum - num).toFixed(2).replace('.', ','));
+                        } else {
+                          setDiscountInput('');
+                        }
+                      }}
+                      placeholder={baseSum > 0 ? `Tabela: ${formatBRL(baseSum)}` : 'Ex.: 200,00'}
+                      className="w-full px-3 py-2 rounded-xl bg-[#FDFBF9] border border-[#E8D9B5] text-[#49382E] outline-none focus:border-[#D4AF37]"
+                    />
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
 
           <div>
             <label className="block text-[#49382E] font-bold mb-1">Observações Internas</label>

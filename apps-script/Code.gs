@@ -285,6 +285,76 @@ function ensureOptionalBookingHeaders(sheet) {
     var cell = sheet.getRange(1, 12 + h);
     if (!String(cell.getValue() || "").trim()) cell.setValue(extensionHeaders[h]);
   }
+  // Additive Column V (22) stores optional admin package/discount JSON without touching
+  // Columns T (20) and U (21), which are owned by CalendarFirstDurationSync.gs.
+  var pricingHeaderCell = sheet.getRange(1, 22);
+  if (!String(pricingHeaderCell.getValue() || "").trim()) {
+    pricingHeaderCell.setValue("Ajuste Financeiro / Pacote");
+  }
+}
+
+function hasFullNameWithSurname_(rawName) {
+  var clean = String(rawName === null || rawName === undefined ? "" : rawName).replace(/\s+/g, " ").trim();
+  if (!clean) return false;
+  var connectors = { de: true, da: true, do: true, das: true, dos: true, e: true };
+  var parts = clean.split(" ");
+  var meaningful = 0;
+  for (var i = 0; i < parts.length; i++) {
+    var lettersOnly = parts[i].replace(/[^A-Za-zÀ-ÿ'-]/g, "");
+    if (lettersOnly.length >= 2 && !connectors[lettersOnly.toLowerCase()]) {
+      meaningful++;
+    }
+  }
+  return meaningful >= 2;
+}
+
+function parsePricingAdjustmentJson_(rawValue) {
+  var raw = String(rawValue === null || rawValue === undefined ? "" : rawValue).trim();
+  if (!raw || raw.charAt(0) !== "{") return null;
+  try {
+    var parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return null;
+    var customTotal = Number(parsed.customTotalPrice);
+    var discountAmt = Number(parsed.discountAmount);
+    var catalogTotal = Number(parsed.catalogTotalPrice);
+    var hasValidCustom = isFinite(customTotal) && customTotal > 0;
+    var hasValidDiscount = isFinite(discountAmt) && discountAmt > 0;
+    if (!hasValidCustom && !hasValidDiscount) return null;
+    return {
+      customTotalPrice: hasValidCustom ? Math.round(customTotal * 100) / 100 : null,
+      discountAmount: hasValidDiscount ? Math.round(discountAmt * 100) / 100 : 0,
+      catalogTotalPrice: isFinite(catalogTotal) && catalogTotal > 0 ? Math.round(catalogTotal * 100) / 100 : null
+    };
+  } catch (e) {
+    return null;
+  }
+}
+
+function buildPricingAdjustmentJson_(catalogTotalPrice, customTotalPrice, discountAmount) {
+  var safeCatalog = isFinite(Number(catalogTotalPrice)) && Number(catalogTotalPrice) > 0
+    ? Math.round(Number(catalogTotalPrice) * 100) / 100
+    : null;
+  var safeCustom = isFinite(Number(customTotalPrice)) && Number(customTotalPrice) > 0
+    ? Math.round(Number(customTotalPrice) * 100) / 100
+    : null;
+  var safeDiscount = isFinite(Number(discountAmount)) && Number(discountAmount) > 0
+    ? Math.round(Number(discountAmount) * 100) / 100
+    : 0;
+  if (safeCustom === null && safeDiscount <= 0) return "";
+  if (safeCustom === null && safeCatalog !== null && safeDiscount > 0) {
+    safeCustom = Math.max(0.01, Math.round((safeCatalog - safeDiscount) * 100) / 100);
+  }
+  if (safeDiscount <= 0 && safeCatalog !== null && safeCustom !== null && safeCatalog > safeCustom) {
+    safeDiscount = Math.round((safeCatalog - safeCustom) * 100) / 100;
+  }
+  if (safeCatalog !== null && safeCustom !== null && Math.abs(safeCatalog - safeCustom) <= 0.009 && safeDiscount <= 0) {
+    return "";
+  }
+  return JSON.stringify({
+    catalogTotalPrice: safeCatalog,
+    customTotalPrice: safeCustom,
+    discountAmount: safeDiscount
+  });
 }
 
 /**
@@ -2231,12 +2301,14 @@ function getClientsData() {
       var profile = derived[phoneKey];
       if (!profile) {
         var saved = profilesByPhone[phoneKey] || {};
-        var initials = name.split(/\s+/).map(function(part) { return part.charAt(0); }).slice(0, 2).join("").toUpperCase();
+        var preferSavedName = Boolean(saved.updatedManually === true && String(saved.name || "").trim());
+        var initialName = preferSavedName ? String(saved.name || "").trim() : name;
+        var initials = initialName.split(/\s+/).map(function(part) { return part.charAt(0); }).slice(0, 2).join("").toUpperCase();
         profile = {
           id: saved.id || ("client-" + phoneKey),
-          name: name,
+          name: initialName,
           initials: initials,
-          phone: phone,
+          phone: (saved.updatedManually === true && saved.phone) ? String(saved.phone) : phone,
           email: saved.email || "",
           birthDate: saved.birthDate ? normalizeBirthDateToISO(saved.birthDate) : "",
           tier: saved.tier || "1ª Sessão",
@@ -2257,15 +2329,19 @@ function getClientsData() {
           products: saved.products && typeof saved.products === "object" ? saved.products : { preparer: "", baseGel: "", tensionPoint: "", topCoat: "" },
           privateNotes: String(saved.privateNotes || ""),
           isBlacklisted: saved.isBlacklisted === true,
-          blacklistReason: String(saved.blacklistReason || "")
+          blacklistReason: String(saved.blacklistReason || ""),
+          anamnese: saved.anamnese && typeof saved.anamnese === "object" ? saved.anamnese : undefined,
+          updatedManually: saved.updatedManually === true
         };
         derived[phoneKey] = profile;
       }
-      if (!profile.name || name.length >= profile.name.length) {
+      if (!profile.updatedManually && (!profile.name || name.length >= profile.name.length)) {
         profile.name = name;
         profile.initials = name.split(/\s+/).map(function(part) { return part.charAt(0); }).slice(0, 2).join("").toUpperCase();
       }
-      profile.phone = phone;
+      if (!profile.updatedManually || !profile.phone) {
+        profile.phone = phone;
+      }
       profile.lastService = String(row[4] || profile.lastService || "");
       if (String(row[8] || "").toLowerCase() === "concluido") {
         profile.lastVisit = String(row[5] || "") + (row[6] ? " às " + String(row[6]) : "");
@@ -2334,7 +2410,143 @@ function saveClientProfile(profile) {
       }
     }
     sheet.getRange(sheet.getLastRow() + 1, 1, 1, 4).setValues([[id, phoneKey, JSON.stringify(profile), new Date()]]);
-    return { status: "success", saved: true, clientId: id };
+  return { status: "success", saved: true, clientId: id };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function submitPublicAnamnese(payload) {
+  if (!payload || typeof payload !== "object") {
+    return { status: "error", saved: false, message: "Dados da ficha de anamnese inválidos." };
+  }
+  var anamneseType = String(payload.anamneseType || payload.type || "").trim().toLowerCase();
+  if (anamneseType !== "gel" && anamneseType !== "depilacao") {
+    return { status: "error", saved: false, message: "Tipo de ficha de anamnese inválido (use 'gel' ou 'depilacao')." };
+  }
+  var form = payload.form && typeof payload.form === "object" && !Array.isArray(payload.form) ? payload.form : null;
+  if (!form) {
+    return { status: "error", saved: false, message: "Preencha os campos da ficha de anamnese antes de enviar." };
+  }
+  var clientName = String(payload.clientName || form.clientFullName || "").trim();
+  if (!hasFullNameWithSurname_(clientName)) {
+    return {
+      status: "error",
+      saved: false,
+      code: "FULL_NAME_REQUIRED",
+      message: "Por favor, informe nome e sobrenome completos (ex.: Maria Silva)."
+    };
+  }
+  var clientPhone = String(payload.clientPhone || form.clientPhone || "").trim();
+  var phoneDigits = clientPhone.replace(/\D/g, "");
+  if (phoneDigits.length < 8 || phoneDigits.length > 15) {
+    return { status: "error", saved: false, message: "Telefone/WhatsApp inválido (informe DDD e número)." };
+  }
+  if (form.termoAceito !== true) {
+    return { status: "error", saved: false, message: "É necessário concordar com o termo de veracidade e consentimento." };
+  }
+  var signature = String(form.assinaturaDataUrl || "").trim();
+  if (signature) {
+    if (signature.indexOf("data:image/png;base64,") !== 0) {
+      return { status: "error", saved: false, message: "Formato da assinatura digital inválido." };
+    }
+    if (signature.length > 200000) {
+      return { status: "error", saved: false, message: "A imagem da assinatura excede o tamanho permitido. Limpe e assine novamente." };
+    }
+  }
+
+  var phoneKey = normalizeClientPhoneKey(clientPhone);
+  var nowIso = new Date().toISOString();
+  var sanitizedForm = JSON.parse(JSON.stringify(form));
+  sanitizedForm.clientFullName = clientName;
+  sanitizedForm.clientPhone = clientPhone;
+  sanitizedForm.filledBy = "client";
+  sanitizedForm.updatedAt = nowIso;
+  if (signature && !sanitizedForm.assinadoEm) {
+    sanitizedForm.assinadoEm = nowIso;
+  }
+
+  var sheet = getOrCreateClientsSheet();
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var rows = sheet.getDataRange().getValues();
+    var targetRow = -1;
+    var existingProfile = null;
+    for (var i = 1; i < rows.length; i++) {
+      if (normalizeClientPhoneKey(rows[i][1]) === phoneKey) {
+        targetRow = i + 1;
+        try {
+          existingProfile = JSON.parse(String(rows[i][2] || "{}"));
+        } catch (e) {
+          existingProfile = {};
+        }
+        break;
+      }
+    }
+
+    var initials = clientName.split(/\s+/).map(function(part) { return part.charAt(0); }).slice(0, 2).join("").toUpperCase();
+    var mergedProfile = existingProfile && typeof existingProfile === "object" ? existingProfile : {
+      id: "client-" + phoneKey,
+      name: clientName,
+      initials: initials,
+      phone: clientPhone,
+      email: String(form.clientEmail || "").trim(),
+      birthDate: form.clientBirthDate ? normalizeBirthDateToISO(form.clientBirthDate) : "",
+      tier: "1ª Sessão",
+      status: "nova",
+      lastVisit: "",
+      lastService: "",
+      nextMaintenanceDays: 0,
+      daysRemainingOrOverdue: "",
+      isOverdue: false,
+      ltv: 0,
+      ltvFormatted: "R$ 0,00",
+      laminaType: "",
+      oiliness: "",
+      allergies: "",
+      onycholysis: "",
+      preferredShape: "",
+      preferredColor: "",
+      products: { preparer: "", baseGel: "", tensionPoint: "", topCoat: "" },
+      privateNotes: "",
+      isBlacklisted: false,
+      blacklistReason: ""
+    };
+
+    // Only fill missing public contact info; never overwrite admin privateNotes or blacklist flags.
+    if (!mergedProfile.id) mergedProfile.id = "client-" + phoneKey;
+    if (!mergedProfile.updatedManually) {
+      mergedProfile.name = clientName;
+      mergedProfile.initials = initials;
+      mergedProfile.phone = clientPhone;
+    }
+    if (!mergedProfile.birthDate && form.clientBirthDate) {
+      mergedProfile.birthDate = normalizeBirthDateToISO(form.clientBirthDate);
+    }
+    if (!mergedProfile.email && form.clientEmail) {
+      mergedProfile.email = String(form.clientEmail).trim();
+    }
+    if (!mergedProfile.anamnese || typeof mergedProfile.anamnese !== "object") {
+      mergedProfile.anamnese = {};
+    }
+    mergedProfile.anamnese[anamneseType] = sanitizedForm;
+
+    var rowValues = [[mergedProfile.id, phoneKey, JSON.stringify(mergedProfile), new Date()]];
+    if (targetRow !== -1) {
+      sheet.getRange(targetRow, 1, 1, 4).setValues(rowValues);
+    } else {
+      sheet.getRange(sheet.getLastRow() + 1, 1, 1, 4).setValues(rowValues);
+    }
+    SpreadsheetApp.flush();
+    return {
+      status: "success",
+      saved: true,
+      clientId: mergedProfile.id,
+      anamneseType: anamneseType,
+      updatedAt: nowIso,
+      message: "Ficha de anamnese enviada e salva com sucesso!"
+    };
   } finally {
     lock.releaseLock();
   }
@@ -2412,7 +2624,7 @@ function doPost(e) {
 
     // Agendamento público: usa validações de cliente, catálogo, data, horário,
     // concorrência e duplicidade abaixo. Ações administrativas continuam exigindo token.
-    var isPublicBooking = data.action === "createBooking" || data.action === "getPublicSchedule" || data.action === "getPublicAvailability" || data.action === "getPublicStudioAddress" || data.action === "getPublicPaymentConfig" || data.action === "getPublicGalleryPhotos" || data.action === "getServices" || data.action === "lookupPublicClientByPhone" || data.action === "createAdminSession";
+    var isPublicBooking = data.action === "createBooking" || data.action === "getPublicSchedule" || data.action === "getPublicAvailability" || data.action === "getPublicStudioAddress" || data.action === "getPublicPaymentConfig" || data.action === "getPublicGalleryPhotos" || data.action === "getServices" || data.action === "lookupPublicClientByPhone" || data.action === "createAdminSession" || data.action === "submitPublicAnamnese";
     if (!isPublicBooking) {
       var tokenProvided = data.token || data.authToken || data.key || (e.parameter && e.parameter.token);
       var auth = validateAuthorization(tokenProvided);
@@ -2441,6 +2653,7 @@ function doPost(e) {
     if (data.action === "getPublicPaymentConfig") return responseJSON(getPublicPaymentConfigData());
     if (data.action === "getPublicGalleryPhotos") return responseJSON(getPublicGalleryPhotosData());
     if (data.action === "lookupPublicClientByPhone") return responseJSON(lookupPublicClientByPhone(data.phone));
+    if (data.action === "submitPublicAnamnese") return responseJSON(submitPublicAnamnese(data));
 
     if (data.action === "getPublicSchedule") {    return responseJSON(getPublicScheduleData());  }    // Persistent weekly schedule and date/time blocks.
     // These administrative actions use the authorization check above.
@@ -2738,7 +2951,6 @@ function doPost(e) {
           return responseJSON({ status: "error", message: "Aba 'Agendamentos' não encontrada na planilha oficial." });
         }
 
-        ensureOptionalBookingHeaders(updateSheet);
         var updateRows = updateSheet.getDataRange().getValues();
         var editScope = String(data.editScope || "single").trim().toLowerCase() === "series" ? "series" : "single";
         var allowUpdateClientOverlap = data.allowClientOverlap === true || data.allowClientOverlap === "true";
@@ -2970,6 +3182,34 @@ function doPost(e) {
           finalRecurrenceObj.upcomingDates = computeRecurringUpcomingDatesServer_(currentDateKey, finalRecurrenceObj);
         }
 
+        var existingPricingJson = String(existingRowData[21] || "").trim();
+        var hasIncomingPricingUpdate =
+          data.customTotalPrice !== undefined ||
+          data.discountAmount !== undefined ||
+          data.originalPrice !== undefined;
+        var nextPricingJson = existingPricingJson;
+        if (hasIncomingPricingUpdate) {
+          var incomingCustomTotal = data.customTotalPrice !== undefined && data.customTotalPrice !== null && String(data.customTotalPrice).trim() !== ""
+            ? parseOfficialCurrencyNumber_(data.customTotalPrice)
+            : null;
+          var incomingDiscountAmt = data.discountAmount !== undefined && data.discountAmount !== null && String(data.discountAmount).trim() !== ""
+            ? parseOfficialCurrencyNumber_(data.discountAmount)
+            : 0;
+          var incomingOriginalPrice = data.originalPrice !== undefined && data.originalPrice !== null && String(data.originalPrice).trim() !== ""
+            ? parseOfficialCurrencyNumber_(data.originalPrice)
+            : null;
+          if ((incomingCustomTotal !== null && incomingCustomTotal <= 0) || (incomingDiscountAmt !== null && incomingDiscountAmt < 0)) {
+            return responseJSON({
+              status: "error",
+              success: false,
+              persisted: false,
+              message: "Valor de pacote ou desconto inválido."
+            });
+          }
+          nextPricingJson = buildPricingAdjustmentJson_(incomingOriginalPrice, incomingCustomTotal, incomingDiscountAmt);
+        }
+
+        ensureOptionalBookingHeaders(updateSheet);
         if (isMaterializingVirtualOccurrence) {
           var newRowClientName = data.clientName !== undefined ? String(data.clientName).trim() : String(existingRowData[1] || "").trim();
           var newRowPhone = data.clientPhone !== undefined ? String(data.clientPhone).trim() : String(existingRowData[2] || "").trim();
@@ -3012,7 +3252,10 @@ function doPost(e) {
             newRowServiceId,
             newRowBirth,
             newRowPayment,
-            finalRecurrenceObj ? JSON.stringify(finalRecurrenceObj) : ""
+            finalRecurrenceObj ? JSON.stringify(finalRecurrenceObj) : "",
+            "",
+            "",
+            nextPricingJson
           ]);
           foundRowIndex = updateSheet.getLastRow();
         } else {
@@ -3034,6 +3277,9 @@ function doPost(e) {
           if (data.paymentMethod !== undefined) updateSheet.getRange(foundRowIndex, 18).setValue(String(data.paymentMethod || "").trim());
           if (data.recurrence !== undefined || (finalRecurrenceObj && editScope === "single" && foundRowIndex === parentRowIndex && finalDate !== currentDateKey)) {
             updateSheet.getRange(foundRowIndex, 19).setValue(finalRecurrenceObj ? JSON.stringify(finalRecurrenceObj) : "");
+          }
+          if (hasIncomingPricingUpdate) {
+            updateSheet.getRange(foundRowIndex, 22).setValue(nextPricingJson);
           }
         }
 
@@ -3075,6 +3321,7 @@ function doPost(e) {
               if (data.time !== undefined && finalTimeKey) updateSheet.getRange(sibRowNum, 7).setValue(finalTimeKey);
               if (data.additionalServiceIds !== undefined) updateSheet.getRange(sibRowNum, 14).setValue(JSON.stringify(normalizeAdditionalServiceIdsForStorage_(data.additionalServiceIds)));
               if (data.serviceId !== undefined) updateSheet.getRange(sibRowNum, 16).setValue(String(data.serviceId).trim());
+              if (hasIncomingPricingUpdate) updateSheet.getRange(sibRowNum, 22).setValue(nextPricingJson);
             }
           }
         }
@@ -3519,12 +3766,15 @@ function doPost(e) {
         });
       }
 
-      // 6. Validação estrita dos dados da cliente
+      // 6. Validação estrita dos dados da cliente (exige nome e sobrenome completos)
       var clientName = data.clientName ? String(data.clientName).trim() : "";
-      if (clientName.length < 2) {
+      if (!hasFullNameWithSurname_(clientName)) {
         return responseJSON({
           status: "error",
-          message: "Nome da cliente inválido ou ausente (mínimo de 2 caracteres)."
+          success: false,
+          persisted: false,
+          code: "FULL_NAME_REQUIRED",
+          message: "Por favor, informe nome e sobrenome completos (ex.: Maria Silva)."
         });
       }
 
@@ -3696,7 +3946,47 @@ function doPost(e) {
         additionalTotal += additionalCanonical.price;
       }
 
-      var referencePrice = Math.round((canonical.price + additionalTotal) * 100) / 100;
+      var catalogReferencePrice = Math.round((canonical.price + additionalTotal) * 100) / 100;
+      var referencePrice = catalogReferencePrice;
+      var appliedDiscountAmount = 0;
+      var adminPricingJson = "";
+
+      if (isAuthorizedAdminBooking) {
+        var hasCustomTotal = data.customTotalPrice !== undefined && data.customTotalPrice !== null && String(data.customTotalPrice).trim() !== "";
+        var hasDiscountAmt = data.discountAmount !== undefined && data.discountAmount !== null && String(data.discountAmount).trim() !== "";
+        if (hasCustomTotal) {
+          var parsedCustomTotal = parseOfficialCurrencyNumber_(data.customTotalPrice);
+          if (parsedCustomTotal === null || parsedCustomTotal <= 0) {
+            return responseJSON({
+              status: "error",
+              success: false,
+              persisted: false,
+              code: "INVALID_PRICE",
+              message: "O valor personalizado do pacote deve ser maior que zero."
+            });
+          }
+          referencePrice = Math.round(parsedCustomTotal * 100) / 100;
+          appliedDiscountAmount = Math.max(0, Math.round((catalogReferencePrice - referencePrice) * 100) / 100);
+          adminPricingJson = buildPricingAdjustmentJson_(catalogReferencePrice, referencePrice, appliedDiscountAmount);
+        } else if (hasDiscountAmt) {
+          var parsedDiscountAmt = parseOfficialCurrencyNumber_(data.discountAmount);
+          if (parsedDiscountAmt === null || parsedDiscountAmt < 0 || parsedDiscountAmt >= catalogReferencePrice) {
+            return responseJSON({
+              status: "error",
+              success: false,
+              persisted: false,
+              code: "INVALID_PRICE",
+              message: "O desconto informado é inválido ou maior/igual ao valor total dos procedimentos."
+            });
+          }
+          if (parsedDiscountAmt > 0) {
+            appliedDiscountAmount = Math.round(parsedDiscountAmt * 100) / 100;
+            referencePrice = Math.max(0.01, Math.round((catalogReferencePrice - appliedDiscountAmount) * 100) / 100);
+            adminPricingJson = buildPricingAdjustmentJson_(catalogReferencePrice, referencePrice, appliedDiscountAmount);
+          }
+        }
+      }
+
       var bookingSettings = getAppSettingsData().settings || {};
       var bookingPaymentConfig = bookingSettings.PAYMENT_CONFIG && typeof bookingSettings.PAYMENT_CONFIG === "object" ? bookingSettings.PAYMENT_CONFIG : {};
       if (!String(bookingPaymentConfig.pixKey || "").trim() || !String(bookingPaymentConfig.pixBeneficiary || "").trim()) {
@@ -3708,7 +3998,8 @@ function doPost(e) {
         return responseJSON({ status: "error", message: "Os serviços informados não correspondem ao catálogo oficial." });
       }
 
-      // Never trust browser-submitted prices. If servicePrice was sent, reject any mismatch with server total.
+      // Never trust browser-submitted prices on public bookings. On authorized admin bookings,
+      // referencePrice reflects any validated package/discount adjustment above.
       if (data.servicePrice !== undefined && data.servicePrice !== null && String(data.servicePrice).trim() !== "") {
         var submittedPrice = parseOfficialCurrencyNumber_(data.servicePrice);
         if (submittedPrice === null || Math.abs(submittedPrice - referencePrice) > 0.01) {
@@ -3974,7 +4265,10 @@ function doPost(e) {
         canonical.id,
         data.clientBirthDate ? String(data.clientBirthDate).trim() : '',
         data.paymentMethod ? String(data.paymentMethod).trim() : '',
-        data.recurrence ? JSON.stringify(data.recurrence) : ''
+        data.recurrence ? JSON.stringify(data.recurrence) : '',
+        '',
+        '',
+        adminPricingJson
       ]);
 
       SpreadsheetApp.flush();
@@ -4397,8 +4691,23 @@ function fetchAppointmentsFromSheet(calendarSyncMeta) {
       }
     }
     var resolvedTotalPrice = priceLookup.resolveTotal(String(row[15] || ''), String(row[4] || ''), addServiceIds);
-    var resolvedPriceFormatted = resolvedTotalPrice !== null && resolvedTotalPrice > 0
-      ? ("R$ " + resolvedTotalPrice.toFixed(2).replace(".", ","))
+    var pricingAdjustment = parsePricingAdjustmentJson_(row[21]);
+    var effectiveTotalPrice = resolvedTotalPrice;
+    var originalPriceVal = undefined;
+    var discountAmountVal = undefined;
+    var customTotalPriceVal = undefined;
+    if (pricingAdjustment && pricingAdjustment.customTotalPrice !== null && pricingAdjustment.customTotalPrice > 0) {
+      effectiveTotalPrice = pricingAdjustment.customTotalPrice;
+      customTotalPriceVal = pricingAdjustment.customTotalPrice;
+      originalPriceVal = pricingAdjustment.catalogTotalPrice || (resolvedTotalPrice !== null && resolvedTotalPrice > 0 ? resolvedTotalPrice : undefined);
+      if (pricingAdjustment.discountAmount > 0) {
+        discountAmountVal = pricingAdjustment.discountAmount;
+      } else if (originalPriceVal && originalPriceVal > effectiveTotalPrice) {
+        discountAmountVal = Math.round((originalPriceVal - effectiveTotalPrice) * 100) / 100;
+      }
+    }
+    var resolvedPriceFormatted = effectiveTotalPrice !== null && effectiveTotalPrice > 0
+      ? ("R$ " + effectiveTotalPrice.toFixed(2).replace(".", ","))
       : undefined;
     var rawClientName = String(row[1] || '').trim();
     var resolvedClientName = rawClientName;
@@ -4414,7 +4723,10 @@ function fetchAppointmentsFromSheet(calendarSyncMeta) {
       clientEmail: String(row[3] || ''),
       serviceTitle: String(row[4] || ''),
       servicePrice: resolvedPriceFormatted,
-      totalPrice: resolvedTotalPrice !== null && resolvedTotalPrice > 0 ? resolvedTotalPrice : undefined,
+      totalPrice: effectiveTotalPrice !== null && effectiveTotalPrice > 0 ? effectiveTotalPrice : undefined,
+      originalPrice: originalPriceVal,
+      discountAmount: discountAmountVal,
+      customTotalPrice: customTotalPriceVal,
       serviceDuration: durationFormatted,
       date: dateStr,
       time: timeStr,

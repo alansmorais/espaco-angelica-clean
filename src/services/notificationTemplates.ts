@@ -250,3 +250,22 @@ export function normalizeCanonicalAppointmentTime(value?: string): string {
   return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
 }
 
+export const FULL_NAME_REQUIRED_ERROR = 'Informe nome e sobrenome completos (ex.: Maria Silva).';
+
+const NAME_CONNECTORS = new Set(['de', 'da', 'do', 'das', 'dos', 'e']);
+
+/**
+ * Valida se o nome informado contém pelo menos nome e sobrenome (2+ palavras reais),
+ * ignorando preposições comuns em português (de, da, do, das, dos, e).
+ */
+export function hasFullNameWithSurname(rawName?: string): boolean {
+  const clean = String(rawName || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return false;
+  const meaningfulParts = clean
+    .split(' ')
+    .map(part => part.replace(/[^A-Za-zÀ-ÿ'-]/g, ''))
+    .filter(part => part.length >= 2 && !NAME_CONNECTORS.has(part.toLowerCase()));
+  return meaningfulParts.length >= 2;
+}
+
+

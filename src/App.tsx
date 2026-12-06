@@ -100,6 +100,9 @@ import { ManualBookingModal } from './components/Modals/ManualBookingModal';
 import { BlockScheduleModal, BlockScheduleData } from './components/Modals/BlockScheduleModal';
 import { NewClientModal } from './components/Modals/NewClientModal';
 import { NewBookingBellModal } from './components/Modals/NewBookingBellModal';
+import { PublicAnamnesePage } from './components/Public/PublicAnamnesePage';
+import { AnamneseType } from './types';
+import { parseBlockTimeRange } from './services/calendarBlockFormatting';
 import {
   expandRecurringAppointments,
   updateRecurringSeries,
@@ -126,6 +129,26 @@ export {
 const READ_ONLY_PREVIEW = false; // Admin actions are enabled; every write must be confirmed by the official Apps Script/Sheets backend.
 
 export default function App() {
+  const [publicAnamneseRoute, setPublicAnamneseRoute] = useState<{
+    type: AnamneseType;
+    name: string;
+    phone: string;
+  } | null>(() => {
+    if (typeof window === 'undefined') return null;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const rawType = String(params.get('anamnese') || '').trim().toLowerCase();
+      if (rawType === 'gel' || rawType === 'depilacao') {
+        return {
+          type: rawType,
+          name: String(params.get('nome') || '').trim(),
+          phone: String(params.get('telefone') || '').trim()
+        };
+      }
+    } catch {}
+    return null;
+  });
+
   // The isolated preview must never write to the official spreadsheet or expose admin controls.
   // Enable mutations only after Apps Script and payment flows are validated and approved.
   // Admin Login Modal & Persistent Session State (server-issued revocable token saved in localStorage)
@@ -866,15 +889,19 @@ export default function App() {
   const [faqModalOpen, setFaqModalOpen] = useState<boolean>(false);
   const [manualBookingModalOpen, setManualBookingModalOpen] = useState<boolean>(false);
   const [manualBookingInitialDate, setManualBookingInitialDate] = useState<string | undefined>(undefined);
+  const [manualBookingInitialTime, setManualBookingInitialTime] = useState<string | undefined>(undefined);
   const [manualBookingEncaixeMode, setManualBookingEncaixeMode] = useState<boolean>(false);
   const [manualBookingOpenCount, setManualBookingOpenCount] = useState<number>(0);
   const [selectedCalendarDate, setSelectedCalendarDate] = useState<string>(() => getTodaySaoPauloIso());
   const [blockModalOpen, setBlockModalOpen] = useState<boolean>(false);
   const [blockModalInitialDate, setBlockModalInitialDate] = useState<string | undefined>(undefined);
+  const [blockModalInitialStartTime, setBlockModalInitialStartTime] = useState<string | undefined>(undefined);
+  const [blockModalInitialEndTime, setBlockModalInitialEndTime] = useState<string | undefined>(undefined);
   const [newClientModalOpen, setNewClientModalOpen] = useState<boolean>(false);
 
-  const openManualBookingModal = (options?: { date?: string; encaixe?: boolean }) => {
+  const openManualBookingModal = (options?: { date?: string; time?: string; encaixe?: boolean }) => {
     setManualBookingInitialDate(resolveInitialManualBookingDate(options?.date));
+    setManualBookingInitialTime(options?.time);
     setManualBookingEncaixeMode(Boolean(options?.encaixe));
     setManualBookingOpenCount(count => count + 1);
     setManualBookingModalOpen(true);
@@ -1041,43 +1068,19 @@ export default function App() {
   };
 
   const handleUpdateClient = async (updated: ClientProfile) => {
-    if (READ_ONLY_PREVIEW) { window.alert('Alterações de clientes desativadas na pré-visualização.'); return; }
+    if (READ_ONLY_PREVIEW) { throw new Error('Alterações de clientes desativadas na pré-visualização.'); }
     const result = await saveRemoteClient(updated, adminSessionToken);
     if (!result.success) {
-      window.alert('Não foi possível salvar o perfil da cliente na planilha oficial. ' + (result.error || ''));
-      return;
+      throw new Error('Não foi possível salvar o perfil da cliente na planilha oficial. ' + (result.error || ''));
     }
     setClients(prev => prev.map(c => (c.id === updated.id || c.phone.replace(/\D/g, '') === updated.phone.replace(/\D/g, '') ? updated : c)));
   };
 
   const handleOverviewAppointmentSave = async (
     updated: Appointment,
-    options?: { editScope?: 'single' | 'series'; originalDate?: string }
+    options?: { editScope?: 'single' | 'series'; originalDate?: string; allowClientOverlap?: boolean }
   ) => {
-    if (READ_ONLY_PREVIEW) {
-      window.alert('Edição desativada na pré-visualização. Nenhuma alteração foi feita na planilha oficial.');
-      return;
-    }
-    let result = await updateRemoteAppointment(updated, adminSessionToken, {
-      editScope: options?.editScope || 'single',
-      originalDate: options?.originalDate
-    });
-    if ((!result.success || !result.persisted) && (result.clientOverlap || result.code === 'CLIENT_OVERLAP')) {
-      const confirmed = window.confirm(
-        `${result.error || 'Já existe outra cliente agendada nesse horário.'}\n\nDeseja remarcar mesmo assim?`
-      );
-      if (!confirmed) return;
-      result = await updateRemoteAppointment(updated, adminSessionToken, {
-        editScope: options?.editScope || 'single',
-        originalDate: options?.originalDate,
-        allowClientOverlap: true
-      });
-    }
-    if (!result.success || !result.persisted) {
-      window.alert('Não foi possível atualizar o agendamento: ' + (result.error || 'o servidor não confirmou a gravação.'));
-      return;
-    }
-    await refreshRemoteAppointments();
+    await handleUpdateAppointment(updated, options);
   };
 
   const handleOverviewAppointmentDelete = async (appointment: Appointment) => {
@@ -1199,9 +1202,67 @@ export default function App() {
     return { success: true };
   };
 
+  const handleSaveEditedBlock = async (updatedBlock: Appointment) => {
+    if (READ_ONLY_PREVIEW) throw new Error('Edição de bloqueios desativada na pré-visualização.');
+    const parsedRange = parseBlockTimeRange(updatedBlock.time);
+    const scheduleBlockSaved = await saveRemoteScheduleBlock(
+      {
+        id: updatedBlock.id,
+        date: updatedBlock.date,
+        allDay: parsedRange.isAllDay,
+        startTime: parsedRange.isAllDay ? undefined : parsedRange.startTime,
+        endTime: parsedRange.isAllDay ? undefined : parsedRange.endTime,
+        reason: updatedBlock.blockReason || 'Bloqueio pelo Painel',
+        active: true
+      },
+      adminSessionToken
+    );
+    if (!scheduleBlockSaved.success) {
+      throw new Error(scheduleBlockSaved.error || 'Não foi possível atualizar o bloqueio na aba de disponibilidade.');
+    }
+
+    const aptUpdated = await updateRemoteAppointment(updatedBlock, adminSessionToken);
+    if (!aptUpdated.success || !aptUpdated.persisted) {
+      throw new Error(aptUpdated.error || 'Não foi possível atualizar o bloqueio na aba de agendamentos.');
+    }
+
+    setAppointments(prev => prev.map(a => (a.id === updatedBlock.id ? updatedBlock : a)));
+    await refreshRemoteAppointments();
+    fetchPublicAvailability()
+      .then(res => {
+        if (res.success) {
+          if (Array.isArray(res.appointments)) setPublicAvailability(res.appointments);
+          if (Array.isArray(res.blockedDates)) setPublicBlockedDates(res.blockedDates);
+        }
+      })
+      .catch(() => {});
+  };
+
   const pendingPixCount = appointments.filter(
     a => a.status === 'pendente_pix' || a.depositStatus === 'pendente'
   ).length;
+
+  if (publicAnamneseRoute) {
+    return (
+      <PublicAnamnesePage
+        initialType={publicAnamneseRoute.type}
+        initialName={publicAnamneseRoute.name}
+        initialPhone={publicAnamneseRoute.phone}
+        onGoToHome={() => {
+          setPublicAnamneseRoute(null);
+          if (typeof window !== 'undefined') {
+            try {
+              const url = new URL(window.location.href);
+              url.searchParams.delete('anamnese');
+              url.searchParams.delete('nome');
+              url.searchParams.delete('telefone');
+              window.history.replaceState({}, '', url.pathname + url.search);
+            } catch {}
+          }
+        }}
+      />
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#FBF7F2] text-[#49382E] font-jakarta antialiased selection:bg-[#E8D3C7] selection:text-[#49382E]">
@@ -1508,6 +1569,12 @@ export default function App() {
                 <OverviewTab
                   onOpenManualBooking={() => openManualBookingModal()}
                   onNavigateToTab={setAdminTab}
+                  onOpenAgendaForDate={dateIso => {
+                    if (dateIso && /^\d{4}-\d{2}-\d{2}$/.test(dateIso)) {
+                      setSelectedCalendarDate(dateIso);
+                    }
+                    setAdminTab('agenda-bloqueios');
+                  }}
                   onSelectAppointmentForReview={_name => {
                     setAdminTab('gestao-clientes');
                   }}
@@ -1526,29 +1593,35 @@ export default function App() {
                   services={services}
                   addons={finishingAddons}
                   onSaveAppointment={handleOverviewAppointmentSave}
+                  onSaveEditedBlock={handleSaveEditedBlock}
                   onDeleteAppointment={handleOverviewAppointmentDelete}
                 />
               )}
 
               {adminTab === 'agenda-bloqueios' && (
                 <CalendarTab
-                  onOpenBlockModal={(date) => {
+                  onOpenBlockModal={(date, startTime, endTime) => {
                     setBlockModalInitialDate(date);
+                    setBlockModalInitialStartTime(startTime);
+                    setBlockModalInitialEndTime(endTime);
                     setBlockModalOpen(true);
                   }}
                   onOpenExtraEncaixeModal={(date) => openManualBookingModal({ date, encaixe: true })}
-                  onOpenManualBookingForDate={(date) => openManualBookingModal({ date })}
+                  onOpenManualBookingForDate={(date, time) => openManualBookingModal({ date, time })}
                   selectedDateKey={selectedCalendarDate}
-                  onSelectedDateChange={(date) => setSelectedCalendarDate(resolveInitialManualBookingDate(date))}
+                  onSelectedDateChange={(date) => setSelectedCalendarDate(date)}
                   onOpenScheduleSettings={() => setAdminTab('configuracoes')}
                   onSelectClientForDossier={_name => {
                     setAdminTab('gestao-clientes');
                   }}
                   appointments={appointments}
                   timeSlots={timeSlots}
+                  daySchedules={daySchedules}
+                  dateOverrides={dateScheduleOverrides}
                   services={services}
                   addons={finishingAddons}
                   onUpdateAppointment={handleUpdateAppointment}
+                  onSaveEditedBlock={handleSaveEditedBlock}
                   onDeleteAppointment={handleDeleteAppointment}
                   onSyncCalendar={() => void refreshRemoteAppointments(true)}
                   isSyncingCalendar={isLoadingRemoteAppointments}
@@ -1578,6 +1651,7 @@ export default function App() {
               {adminTab === 'financeiro-servicos' && (
                 <FinancialTab
                   services={services}
+                  addons={finishingAddons}
                   onUpdateService={handleUpdateService}
                   onAddService={handleAddService}
                   onDeleteService={handleDeleteService}
@@ -1641,6 +1715,7 @@ export default function App() {
             setManualBookingModalOpen(false);
             setManualBookingEncaixeMode(false);
             setManualBookingInitialDate(undefined);
+            setManualBookingInitialTime(undefined);
           }}
           onSaveAppointment={handleManualBookingSave}
           services={services}
@@ -1654,15 +1729,22 @@ export default function App() {
           daySchedules={daySchedules}
           dateOverrides={dateScheduleOverrides}
           initialDate={manualBookingInitialDate}
+          initialTime={manualBookingInitialTime}
           isEncaixeMode={manualBookingEncaixeMode}
         />
       )}
 
       <BlockScheduleModal
         isOpen={blockModalOpen}
-        onClose={() => setBlockModalOpen(false)}
+        onClose={() => {
+          setBlockModalOpen(false);
+          setBlockModalInitialStartTime(undefined);
+          setBlockModalInitialEndTime(undefined);
+        }}
         onConfirmBlock={handleBlockConfirm}
         initialDate={blockModalInitialDate}
+        initialStartTime={blockModalInitialStartTime}
+        initialEndTime={blockModalInitialEndTime}
       />
 
       <NewClientModal

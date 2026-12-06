@@ -6,7 +6,9 @@ import {
   calculateFullPrepayment,
   calculateRemainingBalance,
   formatBRL,
-  areDatesEqual
+  areDatesEqual,
+  hasFullNameWithSurname,
+  FULL_NAME_REQUIRED_ERROR
 } from '../services/notificationTemplates';
 import {
   parseDurationMinutes,
@@ -485,8 +487,9 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
       return;
     }
 
-    if (!clientName.trim()) {
-      alert('Por favor informe seu nome completo para o agendamento.');
+    if (!hasFullNameWithSurname(clientName)) {
+      setSubmissionError(FULL_NAME_REQUIRED_ERROR);
+      alert(FULL_NAME_REQUIRED_ERROR);
       return;
     }
     if (!clientPhone.trim()) {
@@ -790,7 +793,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                 )}
 
                 {/* CASO A: Cadastro Completo Recuperado da Coluna Q */}
-                {isReturningClient && clientName.trim() && clientBirthDate.trim() && !isManualEdit ? (
+                {isReturningClient && hasFullNameWithSurname(clientName) && clientBirthDate.trim() && !isManualEdit ? (
                   <div className="p-4 sm:p-5 rounded-2xl bg-[#FBF2D5]/70 border border-[#D4AF37] space-y-3">
                     <div className="flex items-center gap-2 text-[#3C2F00]">
                       <span className="material-symbols-outlined text-[#D4AF37] text-[22px]">verified</span>
@@ -843,7 +846,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                       </div>
                     </div>
                   </div>
-                ) : isReturningClient && clientName.trim() && !clientBirthDate.trim() && !isManualEdit ? (
+                ) : isReturningClient && hasFullNameWithSurname(clientName) && !clientBirthDate.trim() && !isManualEdit ? (
                   /* CASO B: Cadastro Parcial (Nome encontrado, mas Data de Nascimento ausente na Coluna Q) */
                   <div className="space-y-4">
                     <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-900 flex items-start gap-2">
@@ -903,15 +906,26 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                 ) : (
                   /* CASO C: Novo Cadastro ou Modo de Edição */
                   <div className="space-y-4">
+                    {isReturningClient && clientName.trim() && !hasFullNameWithSurname(clientName) && (
+                      <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-900 flex items-start gap-2">
+                        <span className="material-symbols-outlined text-[18px] shrink-0 text-amber-700">info</span>
+                        <span>
+                          Identificamos seu telefone, mas seu cadastro está apenas com o primeiro nome. Por favor, complete seu <strong>nome e sobrenome</strong> abaixo.
+                        </span>
+                      </div>
+                    )}
                     <label className="block text-xs font-semibold text-[#49382E]">
-                      Nome completo *
+                      Nome e sobrenome *
                       <input
                         required
                         value={clientName}
                         onChange={e => setClientName(e.target.value)}
                         className="mt-1 w-full px-3.5 py-3 rounded-xl bg-[#FDFBF9] border border-[#E8D9B5]"
-                        placeholder="Seu nome completo"
+                        placeholder="Ex.: Maria Silva"
                       />
+                      <span className="mt-1 block text-[11px] font-normal text-[#786C63]">
+                        Obrigatório informar primeiro nome e sobrenome para evitar confusão na agenda.
+                      </span>
                     </label>
                     <label className="block text-xs font-semibold text-[#49382E]">
                       E-mail (opcional)
@@ -940,7 +954,11 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                         type="button"
                         onClick={() => {
                           if (!clientName.trim() || !clientPhone.trim() || !clientBirthDate.trim()) {
-                            setSubmissionError('Preencha o nome, o WhatsApp e a data de nascimento para continuar.');
+                            setSubmissionError('Preencha o nome e sobrenome, o WhatsApp e a data de nascimento para continuar.');
+                            return;
+                          }
+                          if (!hasFullNameWithSurname(clientName)) {
+                            setSubmissionError(FULL_NAME_REQUIRED_ERROR);
                             return;
                           }
                           setSubmissionError(null);

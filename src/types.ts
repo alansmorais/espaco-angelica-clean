@@ -72,6 +72,9 @@ export interface Appointment {
   serviceTitle: string;
   servicePrice: string;
   totalPrice?: number;
+  originalPrice?: number;
+  discountAmount?: number;
+  customTotalPrice?: number;
   serviceDuration: string;
   date: string; // e.g. "Quinta, 14 Nov" or ISO
   time: string; // e.g. "11:30"
@@ -160,6 +163,70 @@ export interface ClientProfile {
   blacklistReason?: string;
   email?: string;
   birthDate?: string;
+  updatedManually?: boolean;
+  anamnese?: ClientAnamneseRecords;
+}
+
+export type AnamneseType = 'gel' | 'depilacao';
+
+export interface GelAnamneseForm {
+  updatedAt: string;
+  filledBy: 'admin' | 'client';
+  clientFullName: string;
+  clientPhone: string;
+  clientEmail?: string;
+  clientBirthDate?: string;
+  clientCpf?: string;
+  procedimentoInteresse: string;
+  gestanteOuLactante: 'nao' | 'sim';
+  diabetes: 'nao' | 'sim';
+  roerUnhasOnicofagia: 'nao' | 'sim';
+  alergiaProdutosQuimicos: 'nao' | 'sim';
+  alergiaDetalhes: string;
+  micoseOuFungoAtual: 'nao' | 'sim';
+  onicoliseOuDescolamento: 'nao' | 'sim';
+  usaMedicamentosContinuos: 'nao' | 'sim';
+  medicamentosDetalhes: string;
+  sensibilidadeCabineUvLed: 'nao' | 'sim';
+  jaFezAlongamentoAntes: 'nao' | 'sim';
+  teveReacaoAnterior: string;
+  condicaoLamina: string;
+  observacoes: string;
+  termoAceito: boolean;
+  assinaturaDataUrl?: string;
+  assinadoEm?: string;
+}
+
+export interface DepilacaoAnamneseForm {
+  updatedAt: string;
+  filledBy: 'admin' | 'client';
+  clientFullName: string;
+  clientPhone: string;
+  clientEmail?: string;
+  clientBirthDate?: string;
+  clientCpf?: string;
+  areasDesejadas: string[];
+  gestanteOuLactante: 'nao' | 'sim';
+  diabetes: 'nao' | 'sim';
+  usaAcidosOuRetinoides: 'nao' | 'sim';
+  acidosDetalhes: string;
+  exposicaoSolarRecente: 'nao' | 'sim';
+  alergiaCeraOuCosmeticos: 'nao' | 'sim';
+  alergiaDetalhes: string;
+  varizesOuProblemasCirculatorios: 'nao' | 'sim';
+  peleSensivelOuFoliculite: 'nao' | 'sim';
+  feridasLesoesOuDermatite: 'nao' | 'sim';
+  jaFezDepilacaoCeraAntes: 'nao' | 'sim';
+  teveReacaoAnterior: string;
+  observacoes: string;
+  termoAceito: boolean;
+  assinaturaDataUrl?: string;
+  assinadoEm?: string;
+}
+
+export interface ClientAnamneseRecords {
+  gel?: GelAnamneseForm;
+  depilacao?: DepilacaoAnamneseForm;
 }
 
 export interface PixPendingVerification {

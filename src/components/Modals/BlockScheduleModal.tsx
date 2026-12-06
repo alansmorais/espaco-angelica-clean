@@ -13,13 +13,17 @@ interface BlockScheduleModalProps {
   onClose: () => void;
   onConfirmBlock: (data: BlockScheduleData) => Promise<{ success: boolean; error?: string }> | void;
   initialDate?: string;
+  initialStartTime?: string;
+  initialEndTime?: string;
 }
 
 export const BlockScheduleModal: React.FC<BlockScheduleModalProps> = ({
   isOpen,
   onClose,
   onConfirmBlock,
-  initialDate
+  initialDate,
+  initialStartTime,
+  initialEndTime
 }) => {
   const [reason, setReason] = useState('Folga / Descanso');
   const [date, setDate] = useState(() => { const parts = new Intl.DateTimeFormat('en', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date()); const p = Object.fromEntries(parts.map(part => [part.type, part.value])); return `${p.year}-${p.month}-${p.day}`; });
@@ -42,11 +46,16 @@ export const BlockScheduleModal: React.FC<BlockScheduleModalProps> = ({
     if (isOpen) {
       setSubmitError(null);
       setIsSubmitting(false);
-      if (reason === 'Folga / Descanso') {
+      if (initialStartTime && initialEndTime) {
+        setIsAllDay(false);
+        setStartTime(initialStartTime);
+        setEndTime(initialEndTime);
+        setReason('Compromisso Pessoal');
+      } else if (reason === 'Folga / Descanso') {
         setIsAllDay(true);
       }
     }
-  }, [isOpen]);
+  }, [isOpen, initialStartTime, initialEndTime]);
 
   if (!isOpen) return null;
 

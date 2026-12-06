@@ -1,11 +1,18 @@
 import React, { useState } from 'react';
-import { ClientProfile } from '../../types';
+import { AnamneseType, ClientProfile } from '../../types';
+import { EditClientModal } from '../Modals/EditClientModal';
+import { AnamneseModal } from '../Modals/AnamneseModal';
+import {
+  buildAnamneseWhatsAppLink,
+  buildPublicAnamneseUrl,
+  openPrintableAnamneseWindow
+} from '../../services/anamneseService';
 
 interface ClientsTabProps {
   onOpenNewClientModal: () => void;
   onBookNextForClient: (client: ClientProfile) => void;
   clients?: ClientProfile[];
-  onUpdateClient?: (client: ClientProfile) => void;
+  onUpdateClient?: (client: ClientProfile) => Promise<void> | void;
   onDeleteClient?: (client: ClientProfile) => Promise<void> | void;
 }
 
@@ -21,6 +28,33 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
   );
   const [activeFilter, setActiveFilter] = useState<'all' | 'frequentes' | 'novas' | 'atraso' | 'vip'>('all');
   const [searchTerm, setSearchTerm] = useState<string>('');
+  const [editingClient, setEditingClient] = useState<ClientProfile | null>(null);
+  const [anamneseModalState, setAnamneseModalState] = useState<{ open: boolean; type: AnamneseType }>({
+    open: false,
+    type: 'gel'
+  });
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const showNotice = (msg: string) => {
+    setNotice(msg);
+    setTimeout(() => setNotice(null), 4000);
+  };
+
+  const handleCopyAnamneseLink = async (type: AnamneseType, client: ClientProfile) => {
+    const url = buildPublicAnamneseUrl(type, client);
+    try {
+      await navigator.clipboard.writeText(url);
+      showNotice(`Link da ficha de ${type === 'gel' ? 'Área em Gel' : 'Depilação'} copiado! Cole no WhatsApp da cliente.`);
+    } catch {
+      window.prompt('Copie o link abaixo para enviar à cliente:', url);
+    }
+  };
+
+  const formatShortDate = (iso?: string) => {
+    if (!iso) return '';
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso);
+    return m ? `${m[3]}/${m[2]}/${m[1]}` : iso;
+  };
 
   const selectedClient = clients.find(c => c.id === selectedClientId) || clients[0] || null;
 
@@ -119,6 +153,26 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
 
           <button
             type="button"
+            onClick={() => openPrintableAnamneseWindow({ type: 'gel', blankTemplate: true })}
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white text-[#49382E] font-jakarta text-xs font-bold border border-[#E8D9B5] hover:border-[#D4AF37] transition-all cursor-pointer shadow-xs"
+            title="Imprimir ficha de Área em Gel em branco para assinatura presencial"
+          >
+            <span className="material-symbols-outlined text-[16px] text-[#D4AF37]">print</span>
+            <span>Ficha Gel (Presencial)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => openPrintableAnamneseWindow({ type: 'depilacao', blankTemplate: true })}
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white text-[#49382E] font-jakarta text-xs font-bold border border-[#E8D9B5] hover:border-[#D4AF37] transition-all cursor-pointer shadow-xs"
+            title="Imprimir ficha de Depilação em branco para assinatura presencial"
+          >
+            <span className="material-symbols-outlined text-[16px] text-[#D4AF37]">print</span>
+            <span>Ficha Depilação (Presencial)</span>
+          </button>
+
+          <button
+            type="button"
             onClick={onOpenNewClientModal}
             className="flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#D4AF37] text-[#3C2F00] font-jakarta text-xs font-bold hover:bg-[#E5C158] transition-all cursor-pointer shadow-md"
           >
@@ -127,6 +181,15 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
           </button>
         </div>
       </div>
+
+      {notice && (
+        <div className="p-3.5 rounded-xl bg-[#D4AF37] text-[#3C2F00] font-jakarta text-xs font-bold flex items-center justify-between shadow-xs">
+          <span>{notice}</span>
+          <button type="button" onClick={() => setNotice(null)} className="cursor-pointer">
+            <span className="material-symbols-outlined text-[18px]">close</span>
+          </button>
+        </div>
+      )}
 
       {/* Main CRM Workspace (5 cols client list + 7 cols dossier) */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
@@ -228,6 +291,20 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
                         <span className="font-jakarta text-[10px] text-[#D4AF37] font-semibold truncate mt-0.5">
                           {client.lastService || 'Novo cadastro'}
                         </span>
+                        {(client.anamnese?.gel || client.anamnese?.depilacao) && (
+                          <div className="flex items-center gap-1 mt-1">
+                            {client.anamnese?.gel && (
+                              <span className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 text-[9px] font-bold">
+                                Anamnese Gel ✓
+                              </span>
+                            )}
+                            {client.anamnese?.depilacao && (
+                              <span className="px-1.5 py-0.5 rounded bg-purple-50 border border-purple-200 text-purple-800 text-[9px] font-bold">
+                                Anamnese Depil. ✓
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </div>
                     </div>
 
@@ -269,7 +346,18 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {onUpdateClient && (
+                    <button
+                      type="button"
+                      onClick={() => setEditingClient(selectedClient)}
+                      className="px-3.5 py-2 rounded-full bg-white hover:bg-[#FBF2D5] text-[#49382E] font-bold border border-[#D4AF37] transition-all flex items-center gap-1.5 cursor-pointer shadow-xs"
+                    >
+                      <span className="material-symbols-outlined text-[16px] text-[#9A7410]">edit</span>
+                      <span>Editar Cliente</span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={() => handleSendClientReminder(selectedClient)}
@@ -302,6 +390,138 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
                       <span>Excluir Cliente</span>
                     </button>
                   )}
+                </div>
+              </div>
+
+              {/* Contato & Cadastro */}
+              {(selectedClient.email || selectedClient.birthDate) && (
+                <div className="flex flex-wrap gap-3 text-[11px] text-[#786C63]">
+                  {selectedClient.email && (
+                    <span className="px-2.5 py-1 rounded-lg bg-[#FDFBF9] border border-[#E8D9B5]">
+                      <strong className="text-[#49382E]">E-mail:</strong> {selectedClient.email}
+                    </span>
+                  )}
+                  {selectedClient.birthDate && (
+                    <span className="px-2.5 py-1 rounded-lg bg-[#FDFBF9] border border-[#E8D9B5]">
+                      <strong className="text-[#49382E]">Nascimento:</strong> {formatShortDate(selectedClient.birthDate)}
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {/* Fichas de Anamnese — Área em Gel & Depilação */}
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className="font-syne text-sm font-bold text-[#49382E] flex items-center gap-1.5">
+                    <span className="material-symbols-outlined text-[#D4AF37] text-[18px]">assignment</span>
+                    <span>Fichas de Anamnese (Site, Assinatura Digital &amp; Presencial)</span>
+                  </h4>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                  {(['gel', 'depilacao'] as AnamneseType[]).map(type => {
+                    const record = type === 'gel' ? selectedClient.anamnese?.gel : selectedClient.anamnese?.depilacao;
+                    const title = type === 'gel' ? 'Área em Gel' : 'Depilação';
+                    const subtitle = type === 'gel'
+                      ? 'Alongamento, Banho em Gel, Manutenção e Blindagem'
+                      : 'Cera, áreas atendidas e contraindicações de pele';
+
+                    const alerts: string[] = [];
+                    if (type === 'gel' && selectedClient.anamnese?.gel) {
+                      const g = selectedClient.anamnese.gel;
+                      if (g.gestanteOuLactante === 'sim') alerts.push('Gestante/Lactante');
+                      if (g.diabetes === 'sim') alerts.push('Diabetes');
+                      if (g.alergiaProdutosQuimicos === 'sim') alerts.push(`Alergia${g.alergiaDetalhes ? `: ${g.alergiaDetalhes}` : ''}`);
+                      if (g.micoseOuFungoAtual === 'sim') alerts.push('Micose/Fungo');
+                      if (g.onicoliseOuDescolamento === 'sim') alerts.push('Onicólise');
+                    }
+                    if (type === 'depilacao' && selectedClient.anamnese?.depilacao) {
+                      const d = selectedClient.anamnese.depilacao;
+                      if (d.usaAcidosOuRetinoides === 'sim') alerts.push(`Usa Ácidos/Roacutan${d.acidosDetalhes ? `: ${d.acidosDetalhes}` : ''}`);
+                      if (d.exposicaoSolarRecente === 'sim') alerts.push('Sol recente (<48h)');
+                      if (d.alergiaCeraOuCosmeticos === 'sim') alerts.push(`Alergia${d.alergiaDetalhes ? `: ${d.alergiaDetalhes}` : ''}`);
+                      if (d.feridasLesoesOuDermatite === 'sim') alerts.push('Lesões/Dermatite');
+                      if (d.diabetes === 'sim') alerts.push('Diabetes');
+                    }
+
+                    return (
+                      <div key={type} className="p-4 rounded-2xl bg-[#FDFBF9] border border-[#E8D9B5] flex flex-col justify-between gap-3">
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-syne text-sm font-bold text-[#49382E]">{title}</span>
+                            {record ? (
+                              <span className="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-bold">
+                                {record.assinaturaDataUrl ? 'Assinada ✓' : 'Preenchida ✓'}
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-bold">
+                                Pendente
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-[#786C63]">{subtitle}</p>
+                          {record && (
+                            <p className="text-[10px] text-[#786C63]">
+                              Atualizada em <strong className="text-[#49382E]">{formatShortDate(record.updatedAt)}</strong> ({record.filledBy === 'client' ? 'preenchida pela cliente via link' : 'preenchida no painel'})
+                            </p>
+                          )}
+                          {alerts.length > 0 && (
+                            <div className="mt-1.5 p-2 rounded-lg bg-amber-50 border border-amber-200 text-[10px] text-amber-900 font-semibold">
+                              ⚠️ Atenção: {alerts.join(' • ')}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap gap-1.5 pt-2 border-t border-[#E8D9B5]/60">
+                          <button
+                            type="button"
+                            onClick={() => setAnamneseModalState({ open: true, type })}
+                            className="px-2.5 py-1.5 rounded-lg bg-[#D4AF37] hover:bg-[#E5C158] text-[#3C2F00] text-[11px] font-bold cursor-pointer inline-flex items-center gap-1"
+                          >
+                            <span className="material-symbols-outlined text-[14px]">edit_document</span>
+                            <span>{record ? 'Ver / Editar' : 'Preencher'}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => window.open(buildAnamneseWhatsAppLink(type, selectedClient), '_blank')}
+                            className="px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-bold cursor-pointer inline-flex items-center gap-1"
+                            title="Enviar link no WhatsApp para a cliente preencher e assinar pelo celular"
+                          >
+                            <span className="material-symbols-outlined text-[14px]">send</span>
+                            <span>Enviar WhatsApp</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyAnamneseLink(type, selectedClient)}
+                            className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-[#F7EFEA] text-[#49382E] border border-[#E8D9B5] text-[11px] font-semibold cursor-pointer inline-flex items-center gap-1"
+                            title="Copiar link público da ficha"
+                          >
+                            <span className="material-symbols-outlined text-[14px] text-[#9A7410]">link</span>
+                            <span>Copiar Link</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openPrintableAnamneseWindow({
+                                type,
+                                form: record || null,
+                                client: selectedClient,
+                                blankTemplate: !record
+                              })
+                            }
+                            className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-[#F7EFEA] text-[#49382E] border border-[#E8D9B5] text-[11px] font-semibold cursor-pointer inline-flex items-center gap-1"
+                            title={record ? 'Imprimir ou salvar PDF preenchido' : 'Imprimir ficha presencial para a cliente assinar'}
+                          >
+                            <span className="material-symbols-outlined text-[14px] text-[#9A7410]">print</span>
+                            <span>{record ? 'Imprimir / PDF' : 'Imprimir Presencial'}</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -367,6 +587,30 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
           )}
         </div>
       </div>
+      <EditClientModal
+        isOpen={Boolean(editingClient)}
+        client={editingClient}
+        onClose={() => setEditingClient(null)}
+        onSave={async updated => {
+          if (onUpdateClient) {
+            await onUpdateClient(updated);
+            showNotice(`Cadastro de ${updated.name} atualizado com sucesso!`);
+          }
+        }}
+      />
+
+      <AnamneseModal
+        isOpen={anamneseModalState.open}
+        type={anamneseModalState.type}
+        client={selectedClient}
+        onClose={() => setAnamneseModalState(prev => ({ ...prev, open: false }))}
+        onSave={async updated => {
+          if (onUpdateClient) {
+            await onUpdateClient(updated);
+            showNotice(`Ficha de anamnese (${anamneseModalState.type === 'gel' ? 'Área em Gel' : 'Depilação'}) de ${updated.name} salva com sucesso!`);
+          }
+        }}
+      />
     </div>
   );
 };

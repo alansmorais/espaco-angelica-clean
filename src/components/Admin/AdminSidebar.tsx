@@ -4,6 +4,7 @@ import { BRAND_ASSETS } from '../../data/mockData';
 export type AdminTab =
   | 'visao-geral'
   | 'agenda-bloqueios'
+  | 'equipe-profissionais'
   | 'confirmacao-sinais-pix'
   | 'gestao-clientes'
   | 'financeiro-servicos'
@@ -15,6 +16,8 @@ interface AdminSidebarProps {
   onSwitchToPublic: () => void;
   onLogout?: () => void;
   pendingPixCount?: number;
+  professionalsCount?: number;
+  maxProfessionals?: number;
   isOpenMobile: boolean;
   onCloseMobile: () => void;
 }
@@ -25,6 +28,8 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
   onSwitchToPublic,
   onLogout,
   pendingPixCount = 0,
+  professionalsCount = 2,
+  maxProfessionals = 3,
   isOpenMobile,
   onCloseMobile
 }) => {
@@ -33,6 +38,13 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
   const navItems: { id: AdminTab; label: string; icon: string; badge?: string; badgeColor?: string }[] = [
     { id: 'visao-geral', label: 'Visão Geral', icon: 'grid_view' },
     { id: 'agenda-bloqueios', label: 'Agenda & Bloqueios', icon: 'calendar_today' },
+    {
+      id: 'equipe-profissionais',
+      label: 'Equipe & Profissionais',
+      icon: 'badge',
+      badge: `${professionalsCount}/${maxProfessionals}`,
+      badgeColor: 'bg-[#FBF2D5] text-[#3C2F00] border border-[#D4AF37]/50'
+    },
     {
       id: 'confirmacao-sinais-pix',
       label: 'Confirmação Sinais Pix',

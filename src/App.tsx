@@ -16,8 +16,19 @@ import {
   BlacklistEntry,
   StudioAddressConfig,
   WhatsAppConfig,
-  PaymentConfig
+  PaymentConfig,
+  ProfessionalProfile
 } from './types';
+import {
+  OWNER_PROFESSIONAL_ID,
+  MAX_PROFESSIONALS,
+  getDefaultProfessionals,
+  normalizeProfessionalsList,
+  resolveProfessionalName,
+  resolveAppointmentProfessionalId,
+  loadCachedProfessionals,
+  saveCachedProfessionals
+} from './services/professionalService';
 import {
   normalizeDateOverrides,
   getDayConfigIntervals,
@@ -71,6 +82,7 @@ import {
   deleteRemoteClient,
   fetchPublicStudioAddress,
   fetchPublicPaymentConfig,
+  fetchPublicProfessionals,
   saveRemoteScheduleBlock,
   deleteRemoteScheduleBlock
 } from './services/emailNotificationService';
@@ -90,6 +102,7 @@ import { AdminSidebar, AdminTab } from './components/Admin/AdminSidebar';
 import { AdminHeader } from './components/Admin/AdminHeader';
 import { OverviewTab } from './components/Admin/OverviewTab';
 import { CalendarTab } from './components/Admin/CalendarTab';
+import { TeamTab } from './components/Admin/TeamTab';
 import { PixReconciliationTab } from './components/Admin/PixReconciliationTab';
 import { ClientsTab } from './components/Admin/ClientsTab';
 import { FinancialTab } from './components/Admin/FinancialTab';
@@ -275,8 +288,15 @@ export default function App() {
   const [serviceCatalogLoaded, setServiceCatalogLoaded] = useState(false);
 
   const activeServices = services.filter(s => s.active !== false);
+  const [professionals, setProfessionals] = useState<ProfessionalProfile[]>(
+    () => loadCachedProfessionals() || getDefaultProfessionals()
+  );
+  const [publicProfessionalFilter, setPublicProfessionalFilter] = useState<string>('all');
+  const [selectedBookingProfessionalId, setSelectedBookingProfessionalId] = useState<string | undefined>(undefined);
+  const [selectedCalendarProfessionalId, setSelectedCalendarProfessionalId] = useState<string>(OWNER_PROFESSIONAL_ID);
   const [publicAvailability, setPublicAvailability] = useState<Appointment[]>([]);
   const [publicBlockedDates, setPublicBlockedDates] = useState<string[]>([]);
+  const [publicBlockedDatesByProfessional, setPublicBlockedDatesByProfessional] = useState<Record<string, string[]>>({});
   const [publicAvailabilityLoaded, setPublicAvailabilityLoaded] = useState(false);
   const [publicScheduleLoaded, setPublicScheduleLoaded] = useState(false);
   const [bookingModalOpen, setBookingModalOpen] = useState(false);
@@ -368,6 +388,18 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    let active = true;
+    void fetchPublicProfessionals().then(result => {
+      if (active && result.success && Array.isArray(result.professionals) && result.professionals.length > 0) {
+        const normalized = normalizeProfessionalsList(result.professionals);
+        setProfessionals(normalized);
+        saveCachedProfessionals(normalized);
+      }
+    }).catch(() => {});
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
     if (appMode !== 'admin' || !adminSessionToken) return;
     let active = true;
     const syncClients = async () => {
@@ -389,6 +421,11 @@ export default function App() {
       if (Array.isArray(settings.BLACKLIST)) setBlacklist(settings.BLACKLIST as BlacklistEntry[]);
       if (settings.STUDIO_ADDRESS && typeof settings.STUDIO_ADDRESS === 'object') setStudioAddress(settings.STUDIO_ADDRESS as StudioAddressConfig);
       if (settings.WHATSAPP_CONFIG && typeof settings.WHATSAPP_CONFIG === 'object') setWhatsappConfig(settings.WHATSAPP_CONFIG as WhatsAppConfig);
+      if (Array.isArray(settings.PROFESSIONALS_CONFIG) && settings.PROFESSIONALS_CONFIG.length > 0) {
+        const normalized = normalizeProfessionalsList(settings.PROFESSIONALS_CONFIG);
+        setProfessionals(normalized);
+        saveCachedProfessionals(normalized);
+      }
     }).catch(error => console.error('[Official app settings] Read failed:', error));
     return () => { active = false; };
   }, [appMode, adminSessionToken]);
@@ -443,6 +480,32 @@ export default function App() {
     }
     setWhatsappConfig(next);
     return true;
+  };
+
+  const handleSaveProfessionals = async (
+    nextList: ProfessionalProfile[]
+  ): Promise<{ success: boolean; localOnly?: boolean; error?: string }> => {
+    if (READ_ONLY_PREVIEW) {
+      return { success: false, error: 'Alterações desativadas na pré-visualização.' };
+    }
+    const normalized = normalizeProfessionalsList(nextList);
+    const result = await saveRemoteAppSetting('PROFESSIONALS_CONFIG', normalized, adminSessionToken);
+    if (result.success) {
+      setProfessionals(normalized);
+      saveCachedProfessionals(normalized);
+      return { success: true };
+    }
+    const errMsg = String(result.error || '');
+    // Fallback elegante para testes na preview branch enquanto o Apps Script em produção (@55) ainda não foi atualizado.
+    if (/n[aã]o permitido|desconhecid|inv[aá]lid|not allowed/i.test(errMsg)) {
+      setProfessionals(normalized);
+      saveCachedProfessionals(normalized);
+      return { success: true, localOnly: true };
+    }
+    return {
+      success: false,
+      error: errMsg || 'Não foi possível salvar a equipe de profissionais na planilha oficial.'
+    };
   };
 
   const persistWeeklySchedule = async (
@@ -605,6 +668,14 @@ export default function App() {
       if (result.success) {
         setPublicAvailability(result.appointments);
         setPublicBlockedDates(result.blockedDates);
+        if (result.blockedDatesByProfessional && typeof result.blockedDatesByProfessional === 'object') {
+          setPublicBlockedDatesByProfessional(result.blockedDatesByProfessional);
+        }
+        if (Array.isArray(result.professionals) && result.professionals.length > 0) {
+          const normalizedProfs = normalizeProfessionalsList(result.professionals);
+          setProfessionals(normalizedProfs);
+          saveCachedProfessionals(normalizedProfs);
+        }
         if (result.weeklySchedule) {
           setPublicScheduleLoaded(true);
           if (scheduleSyncVersionRef.current === versionAtStart) {
@@ -891,6 +962,7 @@ export default function App() {
   const [manualBookingModalOpen, setManualBookingModalOpen] = useState<boolean>(false);
   const [manualBookingInitialDate, setManualBookingInitialDate] = useState<string | undefined>(undefined);
   const [manualBookingInitialTime, setManualBookingInitialTime] = useState<string | undefined>(undefined);
+  const [manualBookingInitialProfessionalId, setManualBookingInitialProfessionalId] = useState<string | undefined>(undefined);
   const [manualBookingEncaixeMode, setManualBookingEncaixeMode] = useState<boolean>(false);
   const [manualBookingOpenCount, setManualBookingOpenCount] = useState<number>(0);
   const [selectedCalendarDate, setSelectedCalendarDate] = useState<string>(() => getTodaySaoPauloIso());
@@ -898,11 +970,15 @@ export default function App() {
   const [blockModalInitialDate, setBlockModalInitialDate] = useState<string | undefined>(undefined);
   const [blockModalInitialStartTime, setBlockModalInitialStartTime] = useState<string | undefined>(undefined);
   const [blockModalInitialEndTime, setBlockModalInitialEndTime] = useState<string | undefined>(undefined);
+  const [blockModalInitialProfessionalId, setBlockModalInitialProfessionalId] = useState<string | undefined>(undefined);
   const [newClientModalOpen, setNewClientModalOpen] = useState<boolean>(false);
 
-  const openManualBookingModal = (options?: { date?: string; time?: string; encaixe?: boolean }) => {
+  const openManualBookingModal = (options?: { date?: string; time?: string; encaixe?: boolean; professionalId?: string }) => {
     setManualBookingInitialDate(resolveInitialManualBookingDate(options?.date));
     setManualBookingInitialTime(options?.time);
+    setManualBookingInitialProfessionalId(
+      options?.professionalId || (adminTab === 'agenda-bloqueios' ? selectedCalendarProfessionalId : OWNER_PROFESSIONAL_ID)
+    );
     setManualBookingEncaixeMode(Boolean(options?.encaixe));
     setManualBookingOpenCount(count => count + 1);
     setManualBookingModalOpen(true);
@@ -948,15 +1024,17 @@ export default function App() {
   };
 
   // Handlers for client booking
-  const handleSelectService = (service: Service) => {
+  const handleSelectService = (service: Service, preferredProfessionalId?: string) => {
     setPromptSelectService(false);
     setSelectedService(service);
+    setSelectedBookingProfessionalId(preferredProfessionalId);
     setBookingModalOpen(true);
   };
 
   const handleCloseBookingModal = () => {
     setBookingModalOpen(false);
     setSelectedService(undefined);
+    setSelectedBookingProfessionalId(undefined);
   };
 
   const handleOpenBookingFromCta = () => {
@@ -983,6 +1061,9 @@ export default function App() {
       if (res.success) {
         if (Array.isArray(res.appointments)) setPublicAvailability(res.appointments);
         if (Array.isArray(res.blockedDates)) setPublicBlockedDates(res.blockedDates);
+        if (res.blockedDatesByProfessional && typeof res.blockedDatesByProfessional === 'object') {
+          setPublicBlockedDatesByProfessional(res.blockedDatesByProfessional);
+        }
       }
     }).catch(() => {});
   };
@@ -1152,6 +1233,8 @@ export default function App() {
 
     const isAllDay = data.timeSpan === 'Dia Inteiro';
     const intervalMatch = String(data.timeSpan).match(/(\d{1,2}:\d{2})\s*(?:às|as|-)\s*(\d{1,2}:\d{2})/i);
+    const targetProfId = data.professionalId || blockModalInitialProfessionalId || OWNER_PROFESSIONAL_ID;
+    const targetProfName = resolveProfessionalName(targetProfId, professionals);
     const blocks = dates.map(date => {
       const id = `apt-block-${date.replace(/-/g, '')}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       const blockApt: Appointment = {
@@ -1161,6 +1244,8 @@ export default function App() {
         serviceTitle: isAllDay ? `Bloqueio de Agenda — ${data.reason}` : `Bloqueio: ${data.reason}`,
         servicePrice: 'R$ 0,00',
         serviceDuration: data.timeSpan,
+        professionalId: targetProfId,
+        professionalName: targetProfName,
         date,
         time: isAllDay ? 'Dia Inteiro' : data.timeSpan,
         status: 'bloqueado',
@@ -1172,7 +1257,16 @@ export default function App() {
       };
       return {
         appointment: blockApt,
-        schedule: { id, date, allDay: isAllDay, startTime: intervalMatch?.[1], endTime: intervalMatch?.[2], reason: data.reason, active: true }
+        schedule: {
+          id,
+          date,
+          allDay: isAllDay,
+          startTime: intervalMatch?.[1],
+          endTime: intervalMatch?.[2],
+          reason: data.reason,
+          active: true,
+          professionalId: targetProfId
+        }
       };
     });
 
@@ -1206,6 +1300,7 @@ export default function App() {
   const handleSaveEditedBlock = async (updatedBlock: Appointment) => {
     if (READ_ONLY_PREVIEW) throw new Error('Edição de bloqueios desativada na pré-visualização.');
     const parsedRange = parseBlockTimeRange(updatedBlock.time);
+    const blockProfId = resolveAppointmentProfessionalId(updatedBlock);
     const scheduleBlockSaved = await saveRemoteScheduleBlock(
       {
         id: updatedBlock.id,
@@ -1214,7 +1309,8 @@ export default function App() {
         startTime: parsedRange.isAllDay ? undefined : parsedRange.startTime,
         endTime: parsedRange.isAllDay ? undefined : parsedRange.endTime,
         reason: updatedBlock.blockReason || 'Bloqueio pelo Painel',
-        active: true
+        active: true,
+        professionalId: blockProfId
       },
       adminSessionToken
     );
@@ -1234,6 +1330,9 @@ export default function App() {
         if (res.success) {
           if (Array.isArray(res.appointments)) setPublicAvailability(res.appointments);
           if (Array.isArray(res.blockedDates)) setPublicBlockedDates(res.blockedDates);
+          if (res.blockedDatesByProfessional && typeof res.blockedDatesByProfessional === 'object') {
+            setPublicBlockedDatesByProfessional(res.blockedDatesByProfessional);
+          }
         }
       })
       .catch(() => {});
@@ -1310,6 +1409,9 @@ export default function App() {
               showSelectionPrompt={promptSelectService}
               catalogError={serviceCatalogError}
               catalogLoaded={serviceCatalogLoaded}
+              professionals={professionals}
+              selectedProfessionalFilter={publicProfessionalFilter}
+              onSelectProfessionalFilter={setPublicProfessionalFilter}
             />
 
             {/* Booking form is opened as a focused modal only after the client selects a service. */}
@@ -1327,8 +1429,14 @@ export default function App() {
                 onSelectService={handleSelectService}
                 appointments={publicAvailability}
                 blockedDates={publicBlockedDates}
+                blockedDatesByProfessional={publicBlockedDatesByProfessional}
                 daySchedules={publicScheduleLoaded ? daySchedules : undefined}
                 dateOverrides={publicScheduleLoaded ? dateScheduleOverrides : []}
+                professionals={professionals}
+                initialProfessionalId={
+                  selectedBookingProfessionalId ||
+                  (publicProfessionalFilter !== 'all' ? publicProfessionalFilter : undefined)
+                }
               />
             )}
             {bookingModalOpen && (!publicAvailabilityLoaded || !paymentConfigLoaded || !paymentConfigConfigured || activeServices.length === 0) && (
@@ -1472,6 +1580,8 @@ export default function App() {
             isOpenMobile={mobileSidebarOpen}
             onCloseMobile={() => setMobileSidebarOpen(false)}
             pendingPixCount={pendingPixCount}
+            professionalsCount={professionals.length}
+            maxProfessionals={MAX_PROFESSIONALS}
           />
 
           {/* Admin Main Body Container */}
@@ -1575,9 +1685,12 @@ export default function App() {
                 <OverviewTab
                   onOpenManualBooking={() => openManualBookingModal()}
                   onNavigateToTab={setAdminTab}
-                  onOpenAgendaForDate={dateIso => {
+                  onOpenAgendaForDate={(dateIso, professionalId) => {
                     if (dateIso && /^\d{4}-\d{2}-\d{2}$/.test(dateIso)) {
                       setSelectedCalendarDate(dateIso);
+                    }
+                    if (professionalId) {
+                      setSelectedCalendarProfessionalId(professionalId);
                     }
                     setAdminTab('agenda-bloqueios');
                   }}
@@ -1598,6 +1711,7 @@ export default function App() {
                   allAppointments={appointments}
                   services={services}
                   addons={finishingAddons}
+                  professionals={professionals}
                   onSaveAppointment={handleOverviewAppointmentSave}
                   onSaveEditedBlock={handleSaveEditedBlock}
                   onDeleteAppointment={handleOverviewAppointmentDelete}
@@ -1606,17 +1720,28 @@ export default function App() {
 
               {adminTab === 'agenda-bloqueios' && (
                 <CalendarTab
-                  onOpenBlockModal={(date, startTime, endTime) => {
+                  onOpenBlockModal={(date, startTime, endTime, professionalId) => {
                     setBlockModalInitialDate(date);
                     setBlockModalInitialStartTime(startTime);
                     setBlockModalInitialEndTime(endTime);
+                    setBlockModalInitialProfessionalId(professionalId || selectedCalendarProfessionalId);
                     setBlockModalOpen(true);
                   }}
                   onOpenExtraEncaixeModal={(date) => openManualBookingModal({ date, encaixe: true })}
-                  onOpenManualBookingForDate={(date, time) => openManualBookingModal({ date, time })}
+                  onOpenManualBookingForDate={(date, time, professionalId) =>
+                    openManualBookingModal({
+                      date,
+                      time,
+                      professionalId: professionalId || selectedCalendarProfessionalId
+                    })
+                  }
                   selectedDateKey={selectedCalendarDate}
                   onSelectedDateChange={(date) => setSelectedCalendarDate(date)}
+                  professionals={professionals}
+                  selectedProfessionalId={selectedCalendarProfessionalId}
+                  onSelectedProfessionalChange={setSelectedCalendarProfessionalId}
                   onOpenScheduleSettings={() => setAdminTab('configuracoes')}
+                  onOpenTeamManager={() => setAdminTab('equipe-profissionais')}
                   onSelectClientForDossier={_name => {
                     setAdminTab('gestao-clientes');
                   }}
@@ -1631,6 +1756,21 @@ export default function App() {
                   onDeleteAppointment={handleDeleteAppointment}
                   onSyncCalendar={() => void refreshRemoteAppointments(true)}
                   isSyncingCalendar={isLoadingRemoteAppointments}
+                />
+              )}
+
+              {adminTab === 'equipe-profissionais' && (
+                <TeamTab
+                  professionals={professionals}
+                  services={services}
+                  appointments={appointments}
+                  onSaveProfessionals={handleSaveProfessionals}
+                  onOpenProfessionalCalendar={(professionalId) => {
+                    setSelectedCalendarProfessionalId(professionalId);
+                    setAdminTab('agenda-bloqueios');
+                  }}
+                  onOpenOwnerScheduleSettings={() => setAdminTab('configuracoes')}
+                  onOpenCreateService={() => setAdminTab('financeiro-servicos')}
                 />
               )}
 
@@ -1663,6 +1803,8 @@ export default function App() {
                   onDeleteService={handleDeleteService}
                   appointments={appointments}
                   adminSessionToken={adminSessionToken}
+                  professionals={professionals}
+                  onSaveProfessionals={handleSaveProfessionals}
                 />
               )}
 
@@ -1722,6 +1864,7 @@ export default function App() {
             setManualBookingEncaixeMode(false);
             setManualBookingInitialDate(undefined);
             setManualBookingInitialTime(undefined);
+            setManualBookingInitialProfessionalId(undefined);
           }}
           onSaveAppointment={handleManualBookingSave}
           services={services}
@@ -1737,6 +1880,8 @@ export default function App() {
           initialDate={manualBookingInitialDate}
           initialTime={manualBookingInitialTime}
           isEncaixeMode={manualBookingEncaixeMode}
+          professionals={professionals}
+          initialProfessionalId={manualBookingInitialProfessionalId}
         />
       )}
 
@@ -1746,11 +1891,14 @@ export default function App() {
           setBlockModalOpen(false);
           setBlockModalInitialStartTime(undefined);
           setBlockModalInitialEndTime(undefined);
+          setBlockModalInitialProfessionalId(undefined);
         }}
         onConfirmBlock={handleBlockConfirm}
         initialDate={blockModalInitialDate}
         initialStartTime={blockModalInitialStartTime}
         initialEndTime={blockModalInitialEndTime}
+        professionals={professionals}
+        initialProfessionalId={blockModalInitialProfessionalId}
       />
 
       <NewClientModal

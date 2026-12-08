@@ -99,6 +99,29 @@ export interface Appointment {
   gmailStatus?: 'enviado' | 'pendente' | 'falha' | 'simulado';
   gmailSentAt?: string;
   calendarEventId?: string;
+  professionalId?: string;
+  professionalName?: string;
+}
+
+export interface ProfessionalProfile {
+  id: string;
+  name: string;
+  shortName: string;
+  role: string;
+  bio?: string;
+  avatarColor: string;
+  isOwner?: boolean;
+  active: boolean;
+  /** true = realiza todos os procedimentos ativos do catálogo; false = apenas os listados em serviceIds */
+  allServices: boolean;
+  serviceIds: string[];
+  /** Horário semanal e exceções individuais (para profissionais além da Angélica; Angélica usa o Horário Geral oficial). */
+  daySchedules?: DayScheduleConfig[];
+  dateOverrides?: DateScheduleOverride[];
+  /** Opcional para futura sincronização com Google Agenda próprio da profissional. */
+  googleCalendarId?: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface PaymentConfig {

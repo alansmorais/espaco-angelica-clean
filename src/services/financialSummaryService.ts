@@ -114,11 +114,18 @@ export function computeFinancialSummary(
   services: Service[] = [],
   addons: FinishingAddon[] = [],
   periodKey: string = DEFAULT_FINANCIAL_PERIOD,
-  cutoffDate: string = OFFICIAL_ACCOUNTING_START_DATE
+  cutoffDate: string = OFFICIAL_ACCOUNTING_START_DATE,
+  professionalFilter: string = 'all'
 ): FinancialPeriodSummary {
-  const activeBookings = appointments.filter(
-    a => a && a.status !== 'cancelado' && a.status !== 'teste_sistema' && a.status !== 'bloqueado'
-  );
+  const normalizedProfFilter = String(professionalFilter || 'all').trim().toLowerCase();
+  const activeBookings = appointments.filter(a => {
+    if (!a || a.status === 'cancelado' || a.status === 'teste_sistema' || a.status === 'bloqueado') return false;
+    if (normalizedProfFilter && normalizedProfFilter !== 'all') {
+      const aptProf = String(a.professionalId || 'angelica').trim().toLowerCase();
+      return aptProf === normalizedProfFilter;
+    }
+    return true;
+  });
 
   let excludedPreCutoffCount = 0;
   const items: FinancialLedgerItem[] = [];

@@ -1,0 +1,754 @@
+import React, { useMemo, useState } from 'react';
+import { Appointment, DayScheduleConfig, ProfessionalProfile, Service } from '../../types';
+import {
+  canAddAnotherProfessional,
+  createDefaultDaySchedulesForProfessional,
+  createNewProfessionalProfile,
+  filterAppointmentsByProfessional,
+  MAX_PROFESSIONALS,
+  OWNER_PROFESSIONAL_ID
+} from '../../services/professionalService';
+import { sortByTitlePtBr } from '../../services/addonService';
+
+interface TeamTabProps {
+  professionals: ProfessionalProfile[];
+  services: Service[];
+  appointments: Appointment[];
+  onSaveProfessionals: (nextList: ProfessionalProfile[]) => Promise<{ success: boolean; localOnly?: boolean; error?: string }>;
+  onOpenProfessionalCalendar: (professionalId: string) => void;
+  onOpenOwnerScheduleSettings: () => void;
+  onOpenCreateService: () => void;
+}
+
+export const TeamTab: React.FC<TeamTabProps> = ({
+  professionals,
+  services,
+  appointments,
+  onSaveProfessionals,
+  onOpenProfessionalCalendar,
+  onOpenOwnerScheduleSettings,
+  onOpenCreateService
+}) => {
+  const [editingProf, setEditingProf] = useState<ProfessionalProfile | null>(null);
+  const [isAddingNew, setIsAddingNew] = useState(false);
+
+  // Form states for add/edit
+  const [formName, setFormName] = useState('');
+  const [formRole, setFormRole] = useState('Profissional do Espaço');
+  const [formBio, setFormBio] = useState('');
+  const [formActive, setFormActive] = useState(true);
+  const [formAllServices, setFormAllServices] = useState(false);
+  const [formServiceIds, setFormServiceIds] = useState<string[]>([]);
+  const [formDaySchedules, setFormDaySchedules] = useState<DayScheduleConfig[]>(() =>
+    createDefaultDaySchedulesForProfessional()
+  );
+  const [formGoogleCalendarId, setFormGoogleCalendarId] = useState('');
+  const [serviceSearch, setServiceSearch] = useState('');
+
+  const [isSaving, setIsSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ text: string; tone: 'success' | 'info' | 'error' } | null>(null);
+
+  const activeCatalogServices = useMemo(
+    () => sortByTitlePtBr(services.filter(s => s.active !== false)),
+    [services]
+  );
+
+  const filteredModalServices = useMemo(() => {
+    const q = serviceSearch.trim().toLowerCase();
+    if (!q) return activeCatalogServices;
+    return activeCatalogServices.filter(
+      s => s.title.toLowerCase().includes(q) || String(s.category || '').toLowerCase().includes(q)
+    );
+  }, [activeCatalogServices, serviceSearch]);
+
+  const showNotice = (text: string, tone: 'success' | 'info' | 'error' = 'success') => {
+    setNotice({ text, tone });
+    setTimeout(() => setNotice(null), 5000);
+  };
+
+  const openAddModal = () => {
+    if (!canAddAnotherProfessional(professionals)) {
+      showNotice(`Limite máximo de ${MAX_PROFESSIONALS} profissionais (incluindo a Angélica) atingido.`, 'info');
+      return;
+    }
+    setIsAddingNew(true);
+    setEditingProf(null);
+    setFormName('');
+    setFormRole('Profissional do Espaço');
+    setFormBio('');
+    setFormActive(true);
+    setFormAllServices(false);
+    setFormServiceIds([]);
+    setFormDaySchedules(createDefaultDaySchedulesForProfessional());
+    setFormGoogleCalendarId('');
+    setServiceSearch('');
+    setFormError(null);
+  };
+
+  const openEditModal = (prof: ProfessionalProfile) => {
+    if (prof.isOwner || prof.id === OWNER_PROFESSIONAL_ID) return;
+    setIsAddingNew(false);
+    setEditingProf(prof);
+    setFormName(prof.name);
+    setFormRole(prof.role || 'Profissional do Espaço');
+    setFormBio(prof.bio || '');
+    setFormActive(prof.active !== false);
+    setFormAllServices(prof.allServices === true);
+    setFormServiceIds(Array.isArray(prof.serviceIds) ? prof.serviceIds : []);
+    setFormDaySchedules(
+      prof.daySchedules && prof.daySchedules.length > 0
+        ? JSON.parse(JSON.stringify(prof.daySchedules))
+        : createDefaultDaySchedulesForProfessional()
+    );
+    setFormGoogleCalendarId(prof.googleCalendarId || '');
+    setServiceSearch('');
+    setFormError(null);
+  };
+
+  const closeModal = () => {
+    if (isSaving) return;
+    setIsAddingNew(false);
+    setEditingProf(null);
+    setFormError(null);
+  };
+
+  const toggleServiceId = (serviceId: string) => {
+    setFormServiceIds(prev =>
+      prev.includes(serviceId) ? prev.filter(id => id !== serviceId) : [...prev, serviceId]
+    );
+  };
+
+  const updateDaySchedule = (dayKey: string, patch: Partial<DayScheduleConfig>) => {
+    setFormDaySchedules(prev =>
+      prev.map(day => {
+        if (day.dayKey !== dayKey) return day;
+        const next: DayScheduleConfig = { ...day, ...patch };
+        if (next.isOpen) {
+          const openTime = next.openTime || '09:00';
+          const closeTime = next.closeTime || '19:00';
+          next.openTime = openTime;
+          next.closeTime = closeTime;
+          if (!next.intervals || next.intervals.length === 0) {
+            next.intervals = [{ openTime, closeTime }];
+          } else {
+            next.intervals = [{ openTime, closeTime }, ...next.intervals.slice(1)];
+          }
+        } else {
+          next.intervals = [];
+        }
+        return next;
+      })
+    );
+  };
+
+  const handleSaveForm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError(null);
+
+    if (!formAllServices && formServiceIds.length === 0) {
+      setFormError('Selecione pelo menos 1 procedimento que esta profissional realiza, ou marque "Atende todos os procedimentos".');
+      return;
+    }
+
+    for (const day of formDaySchedules) {
+      if (day.isOpen && day.openTime >= day.closeTime) {
+        setFormError(`Em ${day.dayLabel}, o horário de encerramento deve ser posterior ao de abertura.`);
+        return;
+      }
+    }
+
+    let nextList: ProfessionalProfile[];
+    if (isAddingNew) {
+      const created = createNewProfessionalProfile(
+        {
+          name: formName,
+          role: formRole,
+          bio: formBio,
+          allServices: formAllServices,
+          serviceIds: formServiceIds,
+          daySchedules: formDaySchedules,
+          googleCalendarId: formGoogleCalendarId
+        },
+        professionals
+      );
+      if (!created.ok) {
+        setFormError(created.error);
+        return;
+      }
+      nextList = [...professionals, { ...created.profile, active: formActive }];
+    } else if (editingProf) {
+      const cleanName = formName.trim();
+      if (cleanName.length < 2) {
+        setFormError('Informe o nome da profissional (mínimo 2 caracteres).');
+        return;
+      }
+      const updatedProfile: ProfessionalProfile = {
+        ...editingProf,
+        name: cleanName,
+        shortName: cleanName.split(/\s+/)[0] || cleanName,
+        role: formRole.trim() || 'Profissional do Espaço',
+        bio: formBio.trim(),
+        active: formActive,
+        allServices: formAllServices,
+        serviceIds: formAllServices ? [] : formServiceIds,
+        daySchedules: formDaySchedules,
+        googleCalendarId: formGoogleCalendarId.trim() || undefined,
+        updatedAt: new Date().toISOString()
+      };
+      nextList = professionals.map(p => (p.id === editingProf.id ? updatedProfile : p));
+    } else {
+      return;
+    }
+
+    setIsSaving(true);
+    try {
+      const res = await onSaveProfessionals(nextList);
+      if (!res.success) {
+        setFormError(res.error || 'Não foi possível salvar a equipe.');
+        return;
+      }
+      showNotice(
+        res.localOnly
+          ? `${isAddingNew ? 'Profissional adicionada' : 'Profissional atualizada'} no modo preview! O calendário individual já está ativo.`
+          : `${isAddingNew ? 'Profissional adicionada' : 'Profissional atualizada'} e salva na planilha oficial! O calendário individual já está pronto.`,
+        res.localOnly ? 'info' : 'success'
+      );
+      setIsAddingNew(false);
+      setEditingProf(null);
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleToggleActive = async (prof: ProfessionalProfile) => {
+    if (prof.isOwner) return;
+    const nextList = professionals.map(p =>
+      p.id === prof.id ? { ...p, active: !p.active, updatedAt: new Date().toISOString() } : p
+    );
+    const res = await onSaveProfessionals(nextList);
+    if (res.success) {
+      showNotice(
+        `${prof.name} ${!prof.active ? 'ativada no agendamento online' : 'pausada temporariamente'}.`,
+        res.localOnly ? 'info' : 'success'
+      );
+    } else {
+      showNotice(res.error || 'Não foi possível alterar o status da profissional.', 'error');
+    }
+  };
+
+  const handleRemoveProfessional = async (prof: ProfessionalProfile) => {
+    if (prof.isOwner || prof.id === OWNER_PROFESSIONAL_ID) return;
+    if (!window.confirm(`Deseja remover ${prof.name} da lista de profissionais ativas? Os agendamentos históricos já gravados na planilha não serão apagados.`)) {
+      return;
+    }
+    const nextList = professionals.filter(p => p.id !== prof.id);
+    const res = await onSaveProfessionals(nextList);
+    if (res.success) {
+      showNotice(`${prof.name} removida da equipe. A vaga foi liberada.`, 'info');
+    } else {
+      showNotice(res.error || 'Não foi possível remover a profissional.', 'error');
+    }
+  };
+
+  const remainingSlots = Math.max(0, MAX_PROFESSIONALS - professionals.length);
+
+  return (
+    <div className="flex flex-col gap-6 text-[#49382E]">
+      {/* Header */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white p-5 lg:p-6 rounded-2xl border border-[#E8D9B5] shadow-xs">
+        <div>
+          <div className="flex items-center gap-1.5 text-[#D4AF37] mb-1">
+            <span className="material-symbols-outlined text-[18px]">badge</span>
+            <span className="font-jakarta text-[11px] uppercase tracking-widest font-bold">
+              Multi-Profissionais • Até {MAX_PROFESSIONALS} Calendários Individuais
+            </span>
+          </div>
+          <h1 className="font-syne text-2xl sm:text-3xl font-bold text-[#49382E]">
+            Equipe &amp; Profissionais
+          </h1>
+          <p className="font-jakarta text-xs sm:text-sm text-[#786C63] mt-1 max-w-2xl">
+            Gerencie as profissionais do Espaço Angélica do Carmo. O calendário oficial e o Google Agenda da Angélica permanecem 100% intocados, enquanto cada profissional adicional ganha automaticamente seu próprio calendário, procedimentos e horários.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <div className="px-3.5 py-2 rounded-xl bg-[#FDFBF9] border border-[#E8D9B5] font-jakarta text-xs font-bold text-[#49382E]">
+            {professionals.length} de {MAX_PROFESSIONALS} profissionais
+          </div>
+          <button
+            type="button"
+            onClick={onOpenCreateService}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#F7EFEA] hover:bg-[#E8D3C7] text-[#49382E] border border-[#E8D9B5] font-jakarta text-xs font-bold cursor-pointer"
+          >
+            <span className="material-symbols-outlined text-[16px] text-[#9A7410]">diamond</span>
+            <span>Criar / Editar Procedimentos</span>
+          </button>
+          <button
+            type="button"
+            disabled={!canAddAnotherProfessional(professionals)}
+            onClick={openAddModal}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#D4AF37] hover:bg-[#E5C158] disabled:bg-[#E8D9B5] disabled:text-[#786C63] disabled:cursor-not-allowed text-[#3C2F00] font-jakarta text-xs font-bold shadow-sm cursor-pointer transition-colors"
+          >
+            <span className="material-symbols-outlined text-[17px]">person_add</span>
+            <span>
+              {remainingSlots > 0
+                ? `+ Adicionar Profissional (${remainingSlots} vaga)`
+                : `Limite de ${MAX_PROFESSIONALS} atingido`}
+            </span>
+          </button>
+        </div>
+      </div>
+
+      {notice && (
+        <div
+          className={`p-3.5 rounded-xl font-jakarta text-xs font-bold flex items-center justify-between shadow-xs ${
+            notice.tone === 'error'
+              ? 'bg-red-100 text-red-800 border border-red-300'
+              : notice.tone === 'info'
+              ? 'bg-[#FBF2D5] text-[#3C2F00] border border-[#D4AF37]'
+              : 'bg-emerald-50 text-emerald-900 border border-emerald-200'
+          }`}
+        >
+          <span>{notice.text}</span>
+          <button type="button" onClick={() => setNotice(null)} className="cursor-pointer">
+            <span className="material-symbols-outlined text-[18px]">close</span>
+          </button>
+        </div>
+      )}
+
+      {/* Professionals Cards Grid */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+        {professionals.map(prof => {
+          const isOwner = Boolean(prof.isOwner || prof.id === OWNER_PROFESSIONAL_ID);
+          const profAppointments = filterAppointmentsByProfessional(appointments, prof.id).filter(
+            a => a.status !== 'cancelado' && a.status !== 'bloqueado' && a.status !== 'teste_sistema'
+          );
+          const enabledServicesCount = prof.allServices
+            ? activeCatalogServices.length
+            : (prof.serviceIds || []).filter(id => activeCatalogServices.some(s => s.id === id)).length;
+          const openDays = (prof.daySchedules || []).filter(d => d.isOpen);
+
+          return (
+            <div
+              key={prof.id}
+              className={`rounded-2xl bg-white border p-5 shadow-xs flex flex-col justify-between gap-4 ${
+                isOwner
+                  ? 'border-[#D4AF37] ring-1 ring-[#D4AF37]/30'
+                  : prof.active
+                  ? 'border-[#E8D9B5]'
+                  : 'border-[#E8D9B5] opacity-75'
+              }`}
+            >
+              <div className="space-y-3.5">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div
+                      className="w-12 h-12 rounded-2xl flex items-center justify-center font-syne text-lg font-bold text-white shadow-xs shrink-0"
+                      style={{ backgroundColor: prof.avatarColor || '#D4AF37' }}
+                    >
+                      {prof.name.charAt(0).toUpperCase()}
+                    </div>
+                    <div className="min-w-0">
+                      <h3 className="font-syne text-base font-bold text-[#49382E] truncate">{prof.name}</h3>
+                      <p className="font-jakarta text-[11px] text-[#786C63] truncate">{prof.role}</p>
+                    </div>
+                  </div>
+                  <span
+                    className={`px-2.5 py-0.5 rounded-full font-jakarta text-[10px] font-bold shrink-0 ${
+                      isOwner
+                        ? 'bg-[#FBF2D5] text-[#3C2F00] border border-[#D4AF37]'
+                        : prof.active
+                        ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                        : 'bg-gray-100 text-gray-600 border border-gray-200'
+                    }`}
+                  >
+                    {isOwner ? 'Oficial • Original' : prof.active ? 'Ativa no Site' : 'Pausada'}
+                  </span>
+                </div>
+
+                {prof.bio && (
+                  <p className="font-jakarta text-xs text-[#786C63] leading-relaxed">{prof.bio}</p>
+                )}
+
+                <div className="rounded-xl bg-[#FDFBF9] border border-[#E8D9B5] p-3 space-y-2 font-jakarta text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[#786C63]">Calendário:</span>
+                    <strong className="text-[#49382E]">
+                      {isOwner ? 'Oficial + Google Agenda' : 'Calendário Individual'}
+                    </strong>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-[#786C63]">Procedimentos:</span>
+                    <strong className="text-[#49382E]">
+                      {prof.allServices
+                        ? `Todos (${activeCatalogServices.length})`
+                        : `${enabledServicesCount} selecionado(s)`}
+                    </strong>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-[#786C63]">Expediente:</span>
+                    <strong className="text-[#49382E]">
+                      {isOwner
+                        ? 'Horário Geral Oficial'
+                        : openDays.length > 0
+                        ? `${openDays.length} dia(s)/sem`
+                        : 'Configurar horários'}
+                    </strong>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-[#786C63]">Atendimentos na grade:</span>
+                    <strong className="text-[#9A7410]">{profAppointments.length}</strong>
+                  </div>
+                </div>
+
+                {!isOwner && !prof.allServices && (prof.serviceIds || []).length > 0 && (
+                  <div className="flex flex-wrap gap-1">
+                    {activeCatalogServices
+                      .filter(s => prof.serviceIds.includes(s.id))
+                      .slice(0, 5)
+                      .map(s => (
+                        <span
+                          key={s.id}
+                          className="px-2 py-0.5 rounded-full bg-[#F7EFEA] border border-[#E8D9B5] font-jakarta text-[10px] font-semibold text-[#49382E]"
+                        >
+                          {s.title}
+                        </span>
+                      ))}
+                    {enabledServicesCount > 5 && (
+                      <span className="px-2 py-0.5 rounded-full bg-[#FBF2D5] text-[10px] font-bold text-[#3C2F00]">
+                        +{enabledServicesCount - 5} mais
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="pt-3 border-t border-[#E8D9B5] flex flex-col gap-2 font-jakarta text-xs">
+                <button
+                  type="button"
+                  onClick={() => onOpenProfessionalCalendar(prof.id)}
+                  className="w-full py-2.5 rounded-xl bg-[#D4AF37] hover:bg-[#E5C158] text-[#3C2F00] font-bold flex items-center justify-center gap-1.5 cursor-pointer shadow-xs transition-colors"
+                >
+                  <span className="material-symbols-outlined text-[16px]">calendar_month</span>
+                  <span>Abrir Calendário de {prof.shortName}</span>
+                </button>
+
+                {isOwner ? (
+                  <button
+                    type="button"
+                    onClick={onOpenOwnerScheduleSettings}
+                    className="w-full py-2 rounded-xl bg-[#F7EFEA] hover:bg-[#E8D3C7] text-[#49382E] font-semibold border border-[#E8D9B5] flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <span className="material-symbols-outlined text-[15px] text-[#9A7410]">schedule</span>
+                    <span>Horário Geral da Angélica (Intocado)</span>
+                  </button>
+                ) : (
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => openEditModal(prof)}
+                      className="py-2 rounded-xl bg-white hover:bg-[#FBF2D5] text-[#49382E] font-bold border border-[#D4AF37] flex items-center justify-center gap-1 cursor-pointer"
+                    >
+                      <span className="material-symbols-outlined text-[15px] text-[#9A7410]">edit</span>
+                      <span>Configurar</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleActive(prof)}
+                      className="py-2 rounded-xl bg-[#FDFBF9] hover:bg-[#F7EFEA] text-[#49382E] font-semibold border border-[#E8D9B5] cursor-pointer"
+                    >
+                      {prof.active ? 'Pausar' : 'Ativar'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleRemoveProfessional(prof)}
+                      className="col-span-2 py-1.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 font-semibold border border-red-200 text-[11px] cursor-pointer"
+                    >
+                      Remover Profissional
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })}
+
+        {/* Open Slot Card when < MAX_PROFESSIONALS */}
+        {canAddAnotherProfessional(professionals) && (
+          <button
+            type="button"
+            onClick={openAddModal}
+            className="rounded-2xl border-2 border-dashed border-[#D4AF37]/70 bg-[#FDFBF9] hover:bg-[#FBF2D5]/50 p-6 flex flex-col items-center justify-center text-center gap-3 cursor-pointer transition-colors min-h-[260px]"
+          >
+            <div className="w-14 h-14 rounded-full bg-[#FBF2D5] border border-[#D4AF37] flex items-center justify-center text-[#9A7410]">
+              <span className="material-symbols-outlined text-[28px]">person_add</span>
+            </div>
+            <div>
+              <h3 className="font-syne text-base font-bold text-[#49382E]">
+                Adicionar Profissional ({professionals.length + 1} de {MAX_PROFESSIONALS})
+              </h3>
+              <p className="font-jakarta text-xs text-[#786C63] mt-1 max-w-xs">
+                Crie um novo perfil com procedimentos e horários próprios. O calendário individual é gerado automaticamente.
+              </p>
+            </div>
+          </button>
+        )}
+      </div>
+
+      {/* Add / Edit Modal */}
+      {(isAddingNew || editingProf) && (
+        <div className="fixed inset-0 z-50 bg-[#49382E]/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
+          <div className="bg-[#FAF8F5] border border-[#E8D9B5] rounded-3xl max-w-2xl w-full p-5 sm:p-7 shadow-2xl max-h-[92vh] overflow-y-auto space-y-5">
+            <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#E8D9B5]">
+              <div>
+                <span className="font-jakarta text-[10px] uppercase tracking-widest font-bold text-[#D4AF37]">
+                  {isAddingNew ? 'Nova Profissional • Calendário Automático' : 'Configuração Individual'}
+                </span>
+                <h3 className="font-syne text-xl font-bold text-[#49382E]">
+                  {isAddingNew ? 'Adicionar Profissional à Equipe' : `Configurar ${editingProf?.name}`}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={closeModal}
+                className="w-8 h-8 rounded-full bg-white border border-[#E8D9B5] flex items-center justify-center text-[#786C63] hover:text-[#49382E] cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-[18px]">close</span>
+              </button>
+            </div>
+
+            {formError && (
+              <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 font-jakarta text-xs font-semibold">
+                {formError}
+              </div>
+            )}
+
+            <form onSubmit={handleSaveForm} className="space-y-5 font-jakarta text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <label className="block font-bold">
+                  Nome da Profissional *
+                  <input
+                    type="text"
+                    required
+                    value={formName}
+                    onChange={e => setFormName(e.target.value)}
+                    placeholder="Ex.: Angelina ou Camila Silva"
+                    className="mt-1 w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#E8D9B5] font-normal focus:outline-none focus:border-[#D4AF37]"
+                  />
+                </label>
+                <label className="block font-bold">
+                  Especialidade / Título
+                  <input
+                    type="text"
+                    value={formRole}
+                    onChange={e => setFormRole(e.target.value)}
+                    placeholder="Ex.: Manicure, Pedicure e Depilação"
+                    className="mt-1 w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#E8D9B5] font-normal focus:outline-none focus:border-[#D4AF37]"
+                  />
+                </label>
+              </div>
+
+              <label className="block font-bold">
+                Descrição curta (exibida para a cliente ao escolher)
+                <input
+                  type="text"
+                  value={formBio}
+                  onChange={e => setFormBio(e.target.value)}
+                  placeholder="Ex.: Atendimento especializado com agenda individual."
+                  className="mt-1 w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#E8D9B5] font-normal focus:outline-none focus:border-[#D4AF37]"
+                />
+              </label>
+
+              <label className="flex items-center gap-2.5 p-3 rounded-xl bg-white border border-[#E8D9B5] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={formActive}
+                  onChange={e => setFormActive(e.target.checked)}
+                  className="w-4 h-4 accent-[#D4AF37]"
+                />
+                <span className="font-bold text-[#49382E]">
+                  Profissional ativa e disponível para escolha das clientes no site
+                </span>
+              </label>
+
+              {/* Procedimentos que a profissional realiza */}
+              <div className="p-4 rounded-2xl bg-white border border-[#E8D9B5] space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="font-syne text-sm font-bold text-[#49382E]">
+                      Procedimentos que ela realiza
+                    </h4>
+                    <p className="text-[11px] text-[#786C63]">
+                      Marque exatamente quais serviços do catálogo estarão disponíveis na agenda dela.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      closeModal();
+                      onOpenCreateService();
+                    }}
+                    className="text-[11px] font-bold text-[#9A7410] hover:underline cursor-pointer"
+                  >
+                    + Criar novo procedimento
+                  </button>
+                </div>
+
+                <label className="flex items-center gap-2 p-2.5 rounded-xl bg-[#FBF7F2] border border-[#E8D9B5] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={formAllServices}
+                    onChange={e => setFormAllServices(e.target.checked)}
+                    className="w-4 h-4 accent-[#D4AF37]"
+                  />
+                  <span className="font-bold text-[#49382E]">
+                    Atende todos os procedimentos ativos do catálogo ({activeCatalogServices.length})
+                  </span>
+                </label>
+
+                {!formAllServices && (
+                  <div className="space-y-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="text"
+                        value={serviceSearch}
+                        onChange={e => setServiceSearch(e.target.value)}
+                        placeholder="Filtrar procedimentos por nome ou categoria..."
+                        className="flex-1 min-w-[200px] px-3 py-1.5 rounded-lg bg-[#FDFBF9] border border-[#E8D9B5] text-xs outline-none focus:border-[#D4AF37]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setFormServiceIds(activeCatalogServices.map(s => s.id))}
+                        className="px-2.5 py-1.5 rounded-lg bg-[#F7EFEA] border border-[#E8D9B5] text-[11px] font-semibold cursor-pointer"
+                      >
+                        Marcar todos
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setFormServiceIds([])}
+                        className="px-2.5 py-1.5 rounded-lg bg-white border border-[#E8D9B5] text-[11px] font-semibold cursor-pointer"
+                      >
+                        Limpar
+                      </button>
+                    </div>
+                    <div className="max-h-52 overflow-y-auto divide-y divide-[#F0E6D7] border border-[#E8D9B5] rounded-xl px-3">
+                      {filteredModalServices.map(svc => {
+                        const checked = formServiceIds.includes(svc.id);
+                        return (
+                          <label key={svc.id} className="flex items-center justify-between gap-2 py-2 cursor-pointer">
+                            <span className="flex items-center gap-2 min-w-0">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => toggleServiceId(svc.id)}
+                                className="w-4 h-4 accent-[#D4AF37] shrink-0"
+                              />
+                              <span className="truncate font-semibold text-[#49382E]">{svc.title}</span>
+                            </span>
+                            <span className="text-[11px] text-[#786C63] shrink-0">
+                              {svc.duration} • {svc.priceFormatted}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                    <p className="text-[11px] text-[#9A7410] font-semibold">
+                      {formServiceIds.length} procedimento(s) marcado(s) para esta profissional.
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              {/* Horários Semanais Individuais */}
+              <div className="p-4 rounded-2xl bg-white border border-[#E8D9B5] space-y-3">
+                <div>
+                  <h4 className="font-syne text-sm font-bold text-[#49382E]">
+                    Horários Semanais Individuais
+                  </h4>
+                  <p className="text-[11px] text-[#786C63]">
+                    Totalmente independentes do Horário Geral da Angélica.
+                  </p>
+                </div>
+
+                <div className="space-y-2">
+                  {formDaySchedules.map(day => (
+                    <div
+                      key={day.dayKey}
+                      className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-[#FDFBF9] border border-[#E8D9B5]"
+                    >
+                      <label className="flex items-center gap-2 min-w-[130px] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={day.isOpen}
+                          onChange={e => updateDaySchedule(day.dayKey, { isOpen: e.target.checked })}
+                          className="w-4 h-4 accent-[#D4AF37]"
+                        />
+                        <span className={`font-bold ${day.isOpen ? 'text-[#49382E]' : 'text-[#A39A90]'}`}>
+                          {day.dayLabel}
+                        </span>
+                      </label>
+                      {day.isOpen ? (
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="time"
+                            value={day.openTime}
+                            onChange={e => updateDaySchedule(day.dayKey, { openTime: e.target.value })}
+                            className="px-2.5 py-1 rounded-lg bg-white border border-[#E8D9B5] font-semibold"
+                          />
+                          <span className="text-[#786C63]">às</span>
+                          <input
+                            type="time"
+                            value={day.closeTime}
+                            onChange={e => updateDaySchedule(day.dayKey, { closeTime: e.target.value })}
+                            className="px-2.5 py-1 rounded-lg bg-white border border-[#E8D9B5] font-semibold"
+                          />
+                        </div>
+                      ) : (
+                        <span className="text-[11px] text-[#A39A90] font-semibold">Folga / Fechado</span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Opcional: Google Calendar ID próprio no futuro */}
+              <label className="block font-bold">
+                Google Calendar ID individual (opcional — deixe em branco para usar apenas o calendário do painel)
+                <input
+                  type="text"
+                  value={formGoogleCalendarId}
+                  onChange={e => setFormGoogleCalendarId(e.target.value)}
+                  placeholder="Opcional: email@gmail.com (não altera o Google Agenda oficial da Angélica)"
+                  className="mt-1 w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#E8D9B5] font-normal focus:outline-none focus:border-[#D4AF37]"
+                />
+              </label>
+
+              <div className="flex items-center justify-end gap-3 pt-2 border-t border-[#E8D9B5]">
+                <button
+                  type="button"
+                  disabled={isSaving}
+                  onClick={closeModal}
+                  className="px-4 py-2 rounded-full bg-[#F7EFEA] hover:bg-[#E8D3C7] text-[#49382E] font-semibold cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSaving}
+                  className="px-6 py-2.5 rounded-full bg-[#D4AF37] hover:bg-[#E5C158] text-[#3C2F00] font-bold shadow-sm cursor-pointer disabled:opacity-50"
+                >
+                  {isSaving
+                    ? 'Salvando...'
+                    : isAddingNew
+                    ? 'Adicionar e Criar Calendário'
+                    : 'Salvar Configurações'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Service, ServiceCategory, Appointment, FinishingAddon } from '../../types';
+import { Service, ServiceCategory, Appointment, FinishingAddon, ProfessionalProfile } from '../../types';
 import { uploadServicePhoto, listDrivePhotos, DrivePhoto } from '../../services/emailNotificationService';
 import { formatBRL } from '../../services/notificationTemplates';
 import {
@@ -8,6 +8,13 @@ import {
   DEFAULT_FINANCIAL_PERIOD,
   OFFICIAL_ACCOUNTING_START_DATE
 } from '../../services/financialSummaryService';
+import {
+  doesProfessionalPerformService,
+  getProfessionalsForService,
+  getProfessionalShortName,
+  resolveAppointmentProfessionalId,
+  resolveProfessionalName
+} from '../../services/professionalService';
 
 interface FinancialTabProps {
   readOnlyPreview?: boolean;
@@ -18,6 +25,8 @@ interface FinancialTabProps {
   onDeleteService?: (id: string) => Promise<void> | void;
   appointments?: Appointment[];
   adminSessionToken?: string;
+  professionals?: ProfessionalProfile[];
+  onSaveProfessionals?: (next: ProfessionalProfile[]) => Promise<{ success: boolean; error?: string; localOnly?: boolean } | void>;
 }
 
 const compressImageFile = (file: File, maxWidth = 1200, maxHeight = 1200, quality = 0.85): Promise<File> => {
@@ -114,13 +123,21 @@ export const FinancialTab: React.FC<FinancialTabProps> = ({
   onAddService,
   onDeleteService,
   appointments = [],
-  adminSessionToken
+  adminSessionToken,
+  professionals = [],
+  onSaveProfessionals
 }) => {
   const [internalServices, setInternalServices] = useState<Service[]>([]);
   const services = propServices || internalServices;
 
   const [selectedPeriod, setSelectedPeriod] = useState<string>(DEFAULT_FINANCIAL_PERIOD);
+  const [selectedProfessionalFilter, setSelectedProfessionalFilter] = useState<string>('all');
   const [showLedger, setShowLedger] = useState<boolean>(false);
+  const showProfControls = professionals.length >= 2;
+  const nonOwnerProfessionals = useMemo(
+    () => professionals.filter(p => !p.isOwner),
+    [professionals]
+  );
 
   const periodOptions = useMemo(
     () => buildAvailableFinancialPeriods(appointments, OFFICIAL_ACCOUNTING_START_DATE),
@@ -128,8 +145,8 @@ export const FinancialTab: React.FC<FinancialTabProps> = ({
   );
 
   const financialSummary = useMemo(
-    () => computeFinancialSummary(appointments, services, addons, selectedPeriod, OFFICIAL_ACCOUNTING_START_DATE),
-    [appointments, services, addons, selectedPeriod]
+    () => computeFinancialSummary(appointments, services, addons, selectedPeriod, OFFICIAL_ACCOUNTING_START_DATE, selectedProfessionalFilter),
+    [appointments, services, addons, selectedPeriod, selectedProfessionalFilter]
   );
 
   const activeServicesCount = services.filter(s => s.active !== false).length;
@@ -154,6 +171,7 @@ export const FinancialTab: React.FC<FinancialTabProps> = ({
   const [formImageUrl, setFormImageUrl] = useState<string>('');
   const [formSpecs, setFormSpecs] = useState<string>('');
   const [formActive, setFormActive] = useState<boolean>(true);
+  const [formAssignedProfIds, setFormAssignedProfIds] = useState<string[]>([]);
   const [formError, setFormError] = useState<string | null>(null);
 
   // Async action states
@@ -215,6 +233,7 @@ export const FinancialTab: React.FC<FinancialTabProps> = ({
     setFormImageUrl('');
     setFormSpecs('Acabamento anatômico, Cutilagem combinada');
     setFormActive(true);
+    setFormAssignedProfIds([]);
     setFormError(null);
     setIsEditModalOpen(true);
   };
@@ -231,6 +250,11 @@ export const FinancialTab: React.FC<FinancialTabProps> = ({
     setFormImageUrl(service.imageUrl);
     setFormSpecs(service.specs ? service.specs.join(', ') : '');
     setFormActive(service.active !== false);
+    setFormAssignedProfIds(
+      nonOwnerProfessionals
+        .filter(p => doesProfessionalPerformService(p, service.id))
+        .map(p => p.id)
+    );
     setFormError(null);
     setIsEditModalOpen(true);
   };
@@ -343,6 +367,8 @@ export const FinancialTab: React.FC<FinancialTabProps> = ({
     try {
       setIsSavingService(true);
 
+      let savedServiceId = editingService ? editingService.id : `serv-${Date.now()}`;
+
       if (editingService) {
         const updated: Service = {
           ...editingService,
@@ -367,7 +393,7 @@ export const FinancialTab: React.FC<FinancialTabProps> = ({
         showNotification(`Procedimento "${updated.title}" atualizado com sucesso!`);
       } else {
         const newService: Service = {
-          id: `serv-${Date.now()}`,
+          id: savedServiceId,
           title: formTitle.trim(),
           category: formCategory,
           price: priceNum,
@@ -387,6 +413,35 @@ export const FinancialTab: React.FC<FinancialTabProps> = ({
           setInternalServices(prev => [newService, ...prev]);
         }
         showNotification(`Novo serviço "${newService.title}" cadastrado com sucesso!`);
+      }
+
+      // Sync professional-to-service assignments for Angelina & 3rd professional
+      if (onSaveProfessionals && nonOwnerProfessionals.length > 0) {
+        const allCatalogIds = Array.from(new Set([...services.map(s => s.id), savedServiceId]));
+        let changed = false;
+        const nextProfessionals = professionals.map(prof => {
+          if (prof.isOwner) return prof;
+          const shouldPerform = formAssignedProfIds.includes(prof.id);
+          const currentlyPerforms = doesProfessionalPerformService(prof, savedServiceId);
+          if (shouldPerform === currentlyPerforms) return prof;
+          changed = true;
+          const currentSet = new Set(
+            prof.allServices ? allCatalogIds : (prof.serviceIds || [])
+          );
+          if (shouldPerform) {
+            currentSet.add(savedServiceId);
+          } else {
+            currentSet.delete(savedServiceId);
+          }
+          return {
+            ...prof,
+            allServices: false,
+            serviceIds: Array.from(currentSet)
+          };
+        });
+        if (changed) {
+          await onSaveProfessionals(nextProfessionals);
+        }
       }
 
       setIsEditModalOpen(false);
@@ -537,6 +592,21 @@ export const FinancialTab: React.FC<FinancialTabProps> = ({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {showProfControls && (
+              <select
+                aria-label="Filtrar faturamento por profissional"
+                value={selectedProfessionalFilter}
+                onChange={e => setSelectedProfessionalFilter(e.target.value)}
+                className="px-3.5 py-2 rounded-xl bg-[#FDFBF9] border border-[#E8D9B5] font-jakarta text-xs font-bold text-[#49382E] outline-none cursor-pointer"
+              >
+                <option value="all">Todas as Profissionais</option>
+                {professionals.map(prof => (
+                  <option key={prof.id} value={prof.id}>
+                    {prof.name}{prof.isOwner ? ' (Oficial)' : ''}
+                  </option>
+                ))}
+              </select>
+            )}
             <select
               aria-label="Período contábil"
               value={selectedPeriod}
@@ -654,6 +724,7 @@ export const FinancialTab: React.FC<FinancialTabProps> = ({
                   <tr className="border-b border-[#E8D9B5] text-[10px] uppercase text-[#786C63]">
                     <th className="py-2 pr-3">Data</th>
                     <th className="py-2 pr-3">Cliente</th>
+                    {showProfControls && <th className="py-2 pr-3">Profissional</th>}
                     <th className="py-2 pr-3">Procedimento</th>
                     <th className="py-2 pr-3 text-right">Total Real</th>
                     <th className="py-2 pr-3 text-right">Sinal</th>
@@ -668,6 +739,11 @@ export const FinancialTab: React.FC<FinancialTabProps> = ({
                         {item.dateIso ? item.dateIso.split('-').reverse().join('/') : item.appointment.date}
                       </td>
                       <td className="py-2 pr-3 font-bold text-[#49382E]">{item.appointment.clientName}</td>
+                      {showProfControls && (
+                        <td className="py-2 pr-3 whitespace-nowrap text-[#49382E] font-medium">
+                          {resolveProfessionalName(resolveAppointmentProfessionalId(item.appointment), professionals)}
+                        </td>
+                      )}
                       <td className="py-2 pr-3 text-[#786C63]">
                         {item.appointment.serviceTitle}
                         {item.discountAmount > 0 && (
@@ -825,7 +901,7 @@ export const FinancialTab: React.FC<FinancialTabProps> = ({
                       {s.description}
                     </p>
 
-                    <div className="flex items-center gap-3 mt-2 text-[11px] font-jakarta text-[#49382E]">
+                    <div className="flex items-center gap-3 mt-2 text-[11px] font-jakarta text-[#49382E] flex-wrap">
                       <span className="flex items-center gap-1 text-[#D4AF37] font-semibold">
                         <span className="material-symbols-outlined text-[14px]">schedule</span>
                         {s.duration}
@@ -835,6 +911,19 @@ export const FinancialTab: React.FC<FinancialTabProps> = ({
                         {s.category}
                       </span>
                     </div>
+                    {showProfControls && (
+                      <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                        {getProfessionalsForService(professionals, s.id).map(prof => (
+                          <span
+                            key={prof.id}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FDFBF9] border border-[#E8D9B5] text-[10px] font-semibold text-[#49382E]"
+                          >
+                            <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: prof.avatarColor || '#D4AF37' }} />
+                            {getProfessionalShortName(prof)}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -1155,6 +1244,54 @@ export const FinancialTab: React.FC<FinancialTabProps> = ({
                   className="w-full px-4 py-2.5 rounded-xl bg-[#FDFBF9] text-[#49382E] border border-[#E8D9B5] focus:outline-none focus:border-[#D4AF37]"
                 />
               </div>
+
+              {nonOwnerProfessionals.length > 0 && onSaveProfessionals && (
+                <div className="p-4 rounded-xl bg-[#FDFBF9] border border-[#E8D9B5] space-y-2.5">
+                  <div className="flex items-center gap-1.5">
+                    <span className="material-symbols-outlined text-[#D4AF37] text-[18px]">groups</span>
+                    <span className="font-semibold text-[#49382E]">
+                      Profissionais que realizam este procedimento
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[#786C63]">
+                    A Angélica realiza todo o catálogo oficial automaticamente. Marque abaixo quais outras profissionais também realizam este serviço:
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#FBF2D5] border border-[#D4AF37] text-[#3C2F00] font-bold text-[11px]">
+                      <span className="material-symbols-outlined text-[14px]">verified</span>
+                      Angélica (Titular)
+                    </span>
+                    {nonOwnerProfessionals.map(prof => {
+                      const checked = formAssignedProfIds.includes(prof.id);
+                      return (
+                        <label
+                          key={prof.id}
+                          className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-full border cursor-pointer transition-all text-[11px] font-semibold select-none ${
+                            checked
+                              ? 'bg-[#FFFFFF] border-[#D4AF37] text-[#49382E] ring-1 ring-[#D4AF37]'
+                              : 'bg-[#FFFFFF] border-[#E8D9B5] text-[#786C63] hover:border-[#D4AF37]'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={e => {
+                              setFormAssignedProfIds(prev =>
+                                e.target.checked
+                                  ? Array.from(new Set([...prev, prof.id]))
+                                  : prev.filter(id => id !== prof.id)
+                              );
+                            }}
+                            className="accent-[#D4AF37]"
+                          />
+                          <span className="w-2 h-2 rounded-full" style={{ backgroundColor: prof.avatarColor || '#D4AF37' }} />
+                          <span>{prof.name}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               <div className="pt-4 border-t border-[#E8D9B5] flex items-center justify-end gap-3">
                 <button

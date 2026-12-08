@@ -1,5 +1,13 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { Service, FinishingAddon, Appointment, TimeSlotConfig, BlacklistEntry, StudioAddressConfig, PaymentConfig, RecurrenceConfig, DayScheduleConfig, DateScheduleOverride } from '../types';
+import { Service, FinishingAddon, Appointment, TimeSlotConfig, BlacklistEntry, StudioAddressConfig, PaymentConfig, RecurrenceConfig, DayScheduleConfig, DateScheduleOverride, ProfessionalProfile } from '../types';
+import {
+  OWNER_PROFESSIONAL_ID,
+  getDefaultProfessionals,
+  getProfessionalsForService,
+  filterAppointmentsByProfessional,
+  getEffectiveScheduleForProfessional,
+  getProfessionalShortName
+} from '../services/professionalService';
 import {
   buildOfficialWhatsAppUrl,
   calculateDeposit40,
@@ -40,8 +48,11 @@ interface BookingWizardProps {
   onSelectService?: (service: Service) => void;
   appointments?: Appointment[];
   blockedDates?: string[];
+  blockedDatesByProfessional?: Record<string, string[]>;
   daySchedules?: DayScheduleConfig[];
   dateOverrides?: DateScheduleOverride[];
+  professionals?: ProfessionalProfile[];
+  initialProfessionalId?: string;
 }
 
 export const BookingWizard: React.FC<BookingWizardProps> = ({
@@ -57,8 +68,11 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
   onSelectService,
   appointments = [],
   blockedDates = [],
+  blockedDatesByProfessional,
   daySchedules,
-  dateOverrides = []
+  dateOverrides = [],
+  professionals,
+  initialProfessionalId
 }) => {
   // Booking dates must follow the studio's timezone, not the customer's device timezone.
   // This avoids showing yesterday/tomorrow when the customer is outside Brazil.
@@ -83,7 +97,11 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
   const [bookingStep, setBookingStep] = useState<1 | 2 | 3 | 4 | 5 | 6>(1);
   const [activeAppointments, setActiveAppointments] = useState<Appointment[]>(appointments);
   const [activeBlockedDates, setActiveBlockedDates] = useState<string[]>(blockedDates);
+  const [activeBlockedDatesByProfessional, setActiveBlockedDatesByProfessional] = useState<Record<string, string[]>>(blockedDatesByProfessional || {});
   const [activeDateOverrides, setActiveDateOverrides] = useState<DateScheduleOverride[]>(dateOverrides);
+  const [activeProfessionals, setActiveProfessionals] = useState<ProfessionalProfile[]>(() =>
+    (professionals && professionals.length > 0 ? professionals : getDefaultProfessionals()).filter(p => p.active !== false)
+  );
 
   useEffect(() => {
     setActiveAppointments(appointments);
@@ -94,8 +112,64 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
   }, [blockedDates]);
 
   useEffect(() => {
+    if (blockedDatesByProfessional) {
+      setActiveBlockedDatesByProfessional(blockedDatesByProfessional);
+    }
+  }, [blockedDatesByProfessional]);
+
+  useEffect(() => {
     setActiveDateOverrides(dateOverrides);
   }, [dateOverrides]);
+
+  useEffect(() => {
+    if (professionals && professionals.length > 0) {
+      setActiveProfessionals(professionals.filter(p => p.active !== false));
+    }
+  }, [professionals]);
+
+  const eligibleProfessionals = (() => {
+    const matched = getProfessionalsForService(activeProfessionals, selectedService.id);
+    if (matched.length > 0) return matched;
+    const owner = activeProfessionals.find(p => p.id === OWNER_PROFESSIONAL_ID) || getDefaultProfessionals()[0];
+    return [owner];
+  })();
+
+  const [selectedProfessionalId, setSelectedProfessionalId] = useState<string>(() => {
+    if (initialProfessionalId && eligibleProfessionals.some(p => p.id === initialProfessionalId)) {
+      return initialProfessionalId;
+    }
+    return eligibleProfessionals[0]?.id || OWNER_PROFESSIONAL_ID;
+  });
+
+  useEffect(() => {
+    if (initialProfessionalId && eligibleProfessionals.some(p => p.id === initialProfessionalId)) {
+      setSelectedProfessionalId(initialProfessionalId);
+      setSelectedTime('');
+      return;
+    }
+    if (!eligibleProfessionals.some(p => p.id === selectedProfessionalId)) {
+      setSelectedProfessionalId(eligibleProfessionals[0]?.id || OWNER_PROFESSIONAL_ID);
+      setSelectedTime('');
+    }
+  }, [selectedService.id, initialProfessionalId, activeProfessionals]);
+
+  const selectedProfessional =
+    eligibleProfessionals.find(p => p.id === selectedProfessionalId) ||
+    eligibleProfessionals[0] ||
+    getDefaultProfessionals()[0];
+
+  const profAppointments = filterAppointmentsByProfessional(activeAppointments, selectedProfessional.id);
+  const profBlockedDates =
+    activeBlockedDatesByProfessional[selectedProfessional.id] ??
+    (selectedProfessional.id === OWNER_PROFESSIONAL_ID ? activeBlockedDates : []);
+  const effectiveSchedule = getEffectiveScheduleForProfessional(
+    selectedProfessional.id,
+    activeProfessionals,
+    daySchedules || [],
+    activeDateOverrides
+  );
+  const effectiveDaySchedules = effectiveSchedule.daySchedules;
+  const effectiveDateOverrides = effectiveSchedule.dateOverrides;
 
   const refreshAvailability = useCallback(async () => {
     try {
@@ -103,6 +177,12 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
       if (res.success) {
         if (Array.isArray(res.appointments)) setActiveAppointments(res.appointments);
         if (Array.isArray(res.blockedDates)) setActiveBlockedDates(res.blockedDates);
+        if (res.blockedDatesByProfessional && typeof res.blockedDatesByProfessional === 'object') {
+          setActiveBlockedDatesByProfessional(res.blockedDatesByProfessional);
+        }
+        if (Array.isArray(res.professionals) && res.professionals.length > 0) {
+          setActiveProfessionals(res.professionals.filter(p => p.active !== false));
+        }
         if (res.weeklySchedule && Array.isArray(res.weeklySchedule.dateOverrides)) {
           setActiveDateOverrides(normalizeDateOverrides(res.weeklySchedule.dateOverrides));
         }
@@ -219,17 +299,17 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
 
   const isAllDayBlock = (value: string) => ['dia inteiro', 'dia todo', 'all day'].includes(String(value || '').trim().toLowerCase());
   const isDateBlocked = (dateStr: string): boolean => {
-    if (activeBlockedDates.some(bd => areDatesEqual(bd, dateStr))) return true;
-    const dateOverride = findDateScheduleOverride(activeDateOverrides, dateStr);
+    if (profBlockedDates.some(bd => areDatesEqual(bd, dateStr))) return true;
+    const dateOverride = findDateScheduleOverride(effectiveDateOverrides, dateStr);
     if (dateOverride) {
       if (!dateOverride.isOpen || dateOverride.intervals.length === 0) return true;
-    } else if (daySchedules && daySchedules.length > 0) {
+    } else if (effectiveDaySchedules && effectiveDaySchedules.length > 0) {
       const date = new Date(`${dateStr}T12:00:00`);
       const keys = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sab'];
-      const dayConfig = daySchedules.find(day => day.dayKey === keys[date.getDay()]);
+      const dayConfig = effectiveDaySchedules.find(day => day.dayKey === keys[date.getDay()]);
       if (dayConfig && !dayConfig.isOpen) return true;
     }
-    return activeAppointments.some(a => a.status === 'bloqueado' && areDatesEqual(a.date, dateStr) && isAllDayBlock(a.time));
+    return profAppointments.some(a => a.status === 'bloqueado' && areDatesEqual(a.date, dateStr) && isAllDayBlock(a.time));
   };
   const timeToMinutes = (value: string): number | null => {
     const match = /^(\d{1,2}):(\d{2})$/.exec(String(value || '').trim());
@@ -274,19 +354,19 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
     const requestedDuration = procedureDuration.totalMinutes;
     const end = start + requestedDuration;
 
-    const dateOverride = findDateScheduleOverride(activeDateOverrides, dateKey);
+    const dateOverride = findDateScheduleOverride(effectiveDateOverrides, dateKey);
     if (dateOverride) {
       if (!dateOverride.isOpen || !doesIntervalFitOperatingHours(start, end, dateOverride.intervals)) {
         return true;
       }
-    } else if (daySchedules && daySchedules.length > 0) {
-      const operating = resolveOperatingHoursForDate(dateKey, daySchedules, activeDateOverrides);
+    } else if (effectiveDaySchedules && effectiveDaySchedules.length > 0) {
+      const operating = resolveOperatingHoursForDate(dateKey, effectiveDaySchedules, effectiveDateOverrides);
       if (!operating.isOpen || !doesIntervalFitOperatingHours(start, end, operating.intervals)) {
         return true;
       }
     }
 
-    return activeAppointments.some(a => {
+    return profAppointments.some(a => {
       if (!areDatesEqual(a.date, dateKey) || ['cancelado', 'teste_sistema'].includes(a.status)) return false;
       const raw = String(a.time || '').trim();
       if (a.status === 'bloqueado') {
@@ -309,12 +389,12 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
   const isPastDate = (date: Date) => toDateKey(date) < toDateKey(today);
 
   const configuredActiveSlots = timeSlots.filter(slot => slot.active);
-  const selectedDateOverride = findDateScheduleOverride(activeDateOverrides, selectedDate);
+  const selectedDateOverride = findDateScheduleOverride(effectiveDateOverrides, selectedDate);
 
   const getCandidateSlotsForDate = (dateKey: string): TimeSlotConfig[] => {
     if (!isDurationValid || !procedureDuration.totalMinutes) return [];
     const duration = procedureDuration.totalMinutes;
-    const dateOverride = findDateScheduleOverride(activeDateOverrides, dateKey);
+    const dateOverride = findDateScheduleOverride(effectiveDateOverrides, dateKey);
 
     if (dateOverride) {
       if (!dateOverride.isOpen || dateOverride.intervals.length === 0) return [];
@@ -338,7 +418,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
 
     if (configuredActiveSlots.length > 0) return configuredActiveSlots;
 
-    const operating = resolveOperatingHoursForDate(dateKey, daySchedules, activeDateOverrides);
+    const operating = resolveOperatingHoursForDate(dateKey, effectiveDaySchedules, effectiveDateOverrides);
     if (!operating.isOpen || operating.intervals.length === 0) return [];
     const seenTimes = new Set<string>();
     const generated: TimeSlotConfig[] = [];
@@ -395,7 +475,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
   ];
   const isDateUnavailable = (date: Date) => {
     const key = toDateKey(date);
-    const sameDayAppointments = appointments.filter(a => areDatesEqual(a.date, key) && !['cancelado', 'teste_sistema'].includes(a.status));
+    const sameDayAppointments = profAppointments.filter(a => areDatesEqual(a.date, key) && !['cancelado', 'teste_sistema'].includes(a.status));
     return isDateBlocked(key) || (sameDayAppointments.length > 0 && sameDayAppointments.every(a => a.status === 'bloqueado' && isAllDayBlock(a.time)));
   };
 
@@ -518,6 +598,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
       const freshAvail = await fetchPublicAvailability();
       let currentAppts = activeAppointments;
       let currentBlocked = activeBlockedDates;
+      let currentBlockedByProf = activeBlockedDatesByProfessional;
       if (freshAvail.success) {
         if (Array.isArray(freshAvail.appointments)) {
           currentAppts = freshAvail.appointments;
@@ -527,9 +608,18 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
           currentBlocked = freshAvail.blockedDates;
           setActiveBlockedDates(freshAvail.blockedDates);
         }
+        if (freshAvail.blockedDatesByProfessional && typeof freshAvail.blockedDatesByProfessional === 'object') {
+          currentBlockedByProf = freshAvail.blockedDatesByProfessional;
+          setActiveBlockedDatesByProfessional(freshAvail.blockedDatesByProfessional);
+        }
       }
 
-      const slotIsBusy = currentAppts.some(a => {
+      const profCurrentAppts = filterAppointmentsByProfessional(currentAppts, selectedProfessional.id);
+      const profCurrentBlocked =
+        currentBlockedByProf[selectedProfessional.id] ??
+        (selectedProfessional.id === OWNER_PROFESSIONAL_ID ? currentBlocked : []);
+
+      const slotIsBusy = profCurrentAppts.some(a => {
         if (!areDatesEqual(a.date, selectedDate) || ['cancelado', 'teste_sistema'].includes(a.status)) return false;
         const raw = String(a.time || '').trim();
         if (a.status === 'bloqueado') {
@@ -548,7 +638,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
         const occupiedEnd = occupiedStart + occupiedDuration;
         const startMin = timeToMinutes(selectedTime);
         return startMin !== null && startMin < occupiedEnd && (startMin + combinedDurationMinutes) > occupiedStart;
-      }) || currentBlocked.some(bd => areDatesEqual(bd, selectedDate));
+      }) || profCurrentBlocked.some(bd => areDatesEqual(bd, selectedDate));
 
       if (slotIsBusy) {
         setSelectedTime('');
@@ -589,6 +679,8 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
       serviceTitle: [selectedService.title, ...additionalServices.map(service => service.title)].join(' + '),
       servicePrice: `R$ ${formatBRL(servicePrice)}`,
       serviceDuration: procedureDuration.formatted,
+      professionalId: selectedProfessional.id,
+      professionalName: selectedProfessional.name,
       date: selectedDate,
       time: selectedTime,
       status: 'pendente_pix',
@@ -1002,6 +1094,62 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                     <span className="mt-1 block text-xs text-[#786C63]">{selectedService.duration} · {selectedService.priceFormatted}</span>
                   </div>
                 </div>
+
+                {/* Professional Selection */}
+                <div className="rounded-xl border border-[#E8D9B5] bg-[#FDFBF9] p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <h4 className="font-syne text-sm font-semibold text-[#49382E]">
+                        {eligibleProfessionals.length > 1 ? 'Escolha a Profissional' : 'Profissional Responsável'}
+                      </h4>
+                      <p className="mt-0.5 text-[11px] text-[#786C63]">
+                        {eligibleProfessionals.length > 1
+                          ? 'Selecione com qual profissional do Espaço deseja agendar. A agenda de horários será atualizada automaticamente.'
+                          : 'Este procedimento é realizado exclusivamente por esta especialista.'}
+                      </p>
+                    </div>
+                  </div>
+                  <div className={`grid gap-2.5 ${eligibleProfessionals.length > 1 ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1'}`}>
+                    {eligibleProfessionals.map(prof => {
+                      const isChosen = selectedProfessional.id === prof.id;
+                      return (
+                        <button
+                          key={prof.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedProfessionalId(prof.id);
+                            setSelectedTime('');
+                            setSubmissionError(null);
+                          }}
+                          className={`p-3 rounded-xl border text-left transition-all flex items-start gap-3 cursor-pointer ${
+                            isChosen
+                              ? 'bg-[#FFFFFF] border-[#D4AF37] ring-2 ring-[#D4AF37]/30 shadow-xs'
+                              : 'bg-[#FFFFFF]/70 border-[#E8D9B5] hover:border-[#D4AF37]/60'
+                          }`}
+                        >
+                          <span
+                            className="w-9 h-9 rounded-full shrink-0 flex items-center justify-center text-white font-syne font-bold text-xs shadow-xs"
+                            style={{ backgroundColor: prof.avatarColor || '#D4AF37' }}
+                          >
+                            {getProfessionalShortName(prof).slice(0, 2).toUpperCase()}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-1.5">
+                              <strong className="font-syne text-sm text-[#49382E] truncate">{prof.name}</strong>
+                              {isChosen && (
+                                <span className="material-symbols-outlined text-[#D4AF37] text-[18px] shrink-0">check_circle</span>
+                              )}
+                            </div>
+                            <span className="block text-[11px] text-[#786C63] truncate">{prof.role}</span>
+                            {prof.bio && (
+                              <span className="block text-[10px] text-[#786C63]/90 mt-0.5 line-clamp-2">{prof.bio}</span>
+                            )}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
                 {supportsAddons ? (
                   <div className="rounded-xl border border-[#E8D9B5] bg-[#FBF7F2] p-4 space-y-3">
                     <div>
@@ -1067,9 +1215,12 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                     1. Escolha a Data
                   </h3>
                 </div>
-                <span className="font-jakarta text-[11px] text-[#786C63]">
-                  Atendimento Terça a Sábado
-                </span>
+                <div className="flex items-center gap-2 flex-wrap justify-end">
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#FDFBF9] border border-[#E8D9B5] font-jakarta text-[11px] font-semibold text-[#49382E]">
+                    <span className="w-2 h-2 rounded-full" style={{ backgroundColor: selectedProfessional.avatarColor || '#D4AF37' }} />
+                    Agenda: {getProfessionalShortName(selectedProfessional)}
+                  </span>
+                </div>
               </div>
 
               {/* Dynamic calendar: today through four months ahead */}
@@ -1452,6 +1603,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                   <p className="mt-1 text-xs text-[#786C63]">Confira a data e o horário. Se precisar corrigir, você pode voltar à escolha sem perder o serviço, os adicionais ou seus dados.</p>
                 </div>
                 <div className="rounded-xl bg-[#FDFBF9] border border-[#E8D9B5] p-4 space-y-3 text-sm">
+                  <div className="flex items-center justify-between gap-3"><span className="text-[#786C63]">Profissional</span><strong className="text-right text-[#49382E]">{selectedProfessional.name}</strong></div>
                   <div className="flex items-center justify-between gap-3"><span className="text-[#786C63]">Serviço</span><strong className="text-right text-[#49382E]">{selectedService.title}</strong></div>
                   {additionalServices.length > 0 && <div className="flex items-start justify-between gap-3"><span className="text-[#786C63]">Adicionais</span><strong className="text-right text-[#49382E]">{additionalServices.map(item => item.title).join(', ')}</strong></div>}
                   <div className="flex items-center justify-between gap-3"><span className="text-[#786C63]">Data</span><strong className="text-[#49382E]">{new Date(selectedDate + 'T12:00:00').toLocaleDateString('pt-BR')}</strong></div>
@@ -1530,6 +1682,14 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
 
               {/* Booking Specifications */}
               <div className="py-4 space-y-2.5 font-jakarta text-xs">
+                <div className="flex justify-between text-[#786C63]">
+                  <span>Profissional:</span>
+                  <span className="text-[#49382E] font-semibold inline-flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-full" style={{ backgroundColor: selectedProfessional.avatarColor || '#D4AF37' }} />
+                    {selectedProfessional.name}
+                  </span>
+                </div>
+
                 <div className="flex justify-between text-[#786C63]">
                   <span>Data Selecionada:</span>
                   <span className="text-[#49382E] font-medium">{selectedDate}</span>
@@ -1667,7 +1827,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
             <div>
               <h3 className="font-syne text-2xl text-[#49382E] font-bold">Pré-Agendamento Registrado!</h3>
               <p className="font-jakarta text-xs sm:text-sm text-[#786C63] mt-1.5 leading-relaxed">
-                Sua solicitação para <strong>{selectedDate} às {selectedTime}</strong> ({selectedService.title}) foi salva no sistema.
+                Sua solicitação para <strong>{selectedDate} às {selectedTime}</strong> ({selectedService.title}) com <strong>{selectedProfessional.name}</strong> foi salva no sistema.
               </p>
             </div>
 
@@ -1721,6 +1881,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                     clientName: confirmedAppointment?.clientName || clientName,
                     serviceTitle: confirmedAppointment?.serviceTitle || selectedService.title,
                     servicePrice: confirmedAppointment?.servicePrice || selectedService.priceFormatted,
+                    professionalName: confirmedAppointment?.professionalName || selectedProfessional.name,
                     date: confirmedAppointment?.date || selectedDate,
                     time: confirmedAppointment?.time || selectedTime,
                     depositAmount: confirmedAppointment?.depositAmount || depositValue,

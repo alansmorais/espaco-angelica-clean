@@ -291,6 +291,15 @@ function ensureOptionalBookingHeaders(sheet) {
   if (!String(pricingHeaderCell.getValue() || "").trim()) {
     pricingHeaderCell.setValue("Ajuste Financeiro / Pacote");
   }
+  // Additive Columns W (23) and X (24) store the assigned professional (blank = Angélica do Carmo).
+  var profIdHeaderCell = sheet.getRange(1, 23);
+  if (!String(profIdHeaderCell.getValue() || "").trim()) {
+    profIdHeaderCell.setValue("Profissional ID");
+  }
+  var profNameHeaderCell = sheet.getRange(1, 24);
+  if (!String(profNameHeaderCell.getValue() || "").trim()) {
+    profNameHeaderCell.setValue("Profissional Nome");
+  }
 }
 
 function hasFullNameWithSurname_(rawName) {
@@ -1344,7 +1353,16 @@ function getCalendarBusySlotsForPublic_() {
   return { slots: slots, blockedDates: blockedDates };
 }
 
-function validateAgainstGoogleCalendar(dateKey, timeKey, durationMinutes) {
+function validateAgainstGoogleCalendar(dateKey, timeKey, durationMinutes, professionalId) {
+  var normProfId = normalizeProfessionalIdServer_(professionalId);
+  if (normProfId !== "angelica") {
+    // Angélica's official Google Calendar is exclusive to Angélica and never blocks Angelina or other professionals.
+    var profProfile = resolveBookingProfessional_(normProfId);
+    var customCalId = profProfile && profProfile.googleCalendarId ? String(profProfile.googleCalendarId).trim() : "";
+    if (!customCalId) {
+      return { allowed: true };
+    }
+  }
   try {
     var parts = String(dateKey || "").split("-");
     if (parts.length !== 3) return { allowed: false, message: "Data inválida para consultar o Google Agenda." };
@@ -1362,9 +1380,12 @@ function validateAgainstGoogleCalendar(dateKey, timeKey, durationMinutes) {
     var requestedStart = new Date(dayStart.getTime() + startMinutes * 60000);
     var requestedEnd = new Date(requestedStart.getTime() + duration * 60000);
 
+    var targetCalendarId = normProfId === "angelica"
+      ? getBookingCalendarId_()
+      : String(resolveBookingProfessional_(normProfId).googleCalendarId || "").trim();
+
     if (hasAdvancedCalendarApi_()) {
-      var calendarId = getBookingCalendarId_();
-      var items = listCalendarEventsMinimal_(calendarId, dayStart.toISOString(), dayEnd.toISOString());
+      var items = listCalendarEventsMinimal_(targetCalendarId, dayStart.toISOString(), dayEnd.toISOString());
       for (var idx = 0; idx < items.length; idx++) {
         var item = items[idx];
         if (!item || item.status === "cancelled" || !isCalendarEventBusy_(item)) continue;
@@ -1423,16 +1444,24 @@ function getPublicAvailabilityData() {
   var durationLookup = buildServiceDurationLookup_();
   var slots = [];
   var blockedDates = [];
+  var blockedDatesByProfessional = {};
+  var pushBlockedDateForProf = function(profId, dKey) {
+    var pKey = normalizeProfessionalIdServer_(profId);
+    if (!blockedDatesByProfessional[pKey]) blockedDatesByProfessional[pKey] = [];
+    if (blockedDatesByProfessional[pKey].indexOf(dKey) === -1) blockedDatesByProfessional[pKey].push(dKey);
+    if (pKey === "angelica") blockedDates.push(dKey);
+  };
   for (var i = 1; i < values.length; i++) {
     var row = values[i];
     if (!row[5]) continue;
     var dateKey = normalizeBookingDate(row[5]);
     var timeKey = normalizeBookingTime(row[6]);
     var status = String(row[8] || "pendente_pix").trim();
+    var rowProfId = normalizeProfessionalIdServer_(row[22]);
     if (!dateKey) continue;
     if (status.toLowerCase() === "cancelado") continue;
     if (status.toLowerCase() === "bloqueado" && (!timeKey || timeKey.toLowerCase() === "dia inteiro")) {
-      blockedDates.push(dateKey);
+      pushBlockedDateForProf(rowProfId, dateKey);
       continue;
     }
     if (!row[9] && !row[1]) continue;
@@ -1466,16 +1495,29 @@ function getPublicAvailabilityData() {
       date: dateKey,
       time: timeKey,
       status: status,
-      serviceDuration: totalDuration > 0 ? (totalDuration + " min") : "30 min"
+      serviceDuration: totalDuration > 0 ? (totalDuration + " min") : "30 min",
+      professionalId: rowProfId
     });
   }
 
-  // Merge Google Calendar busy events into the same public availability feed.
+  // Merge Google Calendar busy events into the same public availability feed (exclusive to Angélica).
   // Do not expose event titles/details; only publish occupied intervals.
   try {
     var calendarBusy = getCalendarBusySlotsForPublic_();
-    slots = slots.concat(calendarBusy.slots || []);
-    blockedDates = blockedDates.concat(calendarBusy.blockedDates || []);
+    var taggedCalendarSlots = (calendarBusy.slots || []).map(function(s) {
+      return {
+        id: s.id,
+        date: s.date,
+        time: s.time,
+        status: s.status,
+        serviceDuration: s.serviceDuration,
+        professionalId: "angelica"
+      };
+    });
+    slots = slots.concat(taggedCalendarSlots);
+    (calendarBusy.blockedDates || []).forEach(function(dKey) {
+      pushBlockedDateForProf("angelica", String(dKey));
+    });
   } catch (calendarError) {
     console.error("Unable to read Google Calendar for public availability: " + calendarError);
     return { status: "error", success: false, message: "Não foi possível confirmar a disponibilidade no Google Agenda. Tente novamente mais tarde." };
@@ -1488,15 +1530,17 @@ function getPublicAvailabilityData() {
   var scheduleBlocks = schedule.blocks || [];
   scheduleBlocks.forEach(function(block) {
     if (block && block.active !== false && block.date) {
+      var blockProfId = normalizeProfessionalIdServer_(block.professionalId);
       if (block.allDay === true) {
-        blockedDates.push(String(block.date));
+        pushBlockedDateForProf(blockProfId, String(block.date));
       } else if (block.startTime && block.endTime) {
         slots.push({
           id: String(block.id || ("block-" + block.date + "-" + block.startTime)),
           date: String(block.date),
           time: String(block.startTime) + " às " + String(block.endTime),
           status: "bloqueado",
-          serviceDuration: "30 min"
+          serviceDuration: "30 min",
+          professionalId: blockProfId
         });
       }
     }
@@ -1506,8 +1550,10 @@ function getPublicAvailabilityData() {
     success: true,
     slots: slots,
     blockedDates: Array.from(new Set(blockedDates)),
+    blockedDatesByProfessional: blockedDatesByProfessional,
     scheduleBlocks: scheduleBlocks,
     weeklySchedule: schedule.weeklySchedule || null,
+    professionals: getPublicProfessionalsList_(),
     updatedAt: new Date().toISOString()
   };
 }
@@ -1695,8 +1741,9 @@ function resolveAdminBookingOverride_(data, e) {
   };
 }
 
-function validateAgainstSavedSchedule(dateKey, timeKey, durationMinutes) {
+function validateAgainstSavedSchedule(dateKey, timeKey, durationMinutes, professionalId) {
   var config = getScheduleConfigData();
+  var normProfId = normalizeProfessionalIdServer_(professionalId);
   var start = timeToMinutes(timeKey);
   if (start === null) return { allowed: false, message: "Horário inválido. Escolha outro horário." };
   // Only the actual procedure duration occupies the calendar.
@@ -1709,45 +1756,101 @@ function validateAgainstSavedSchedule(dateKey, timeKey, durationMinutes) {
   var date = new Date(Date.UTC(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2])));
   var dayNames = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
   var dayName = dayNames[date.getUTCDay()];
-  var weekly = config.weeklySchedule;
+  var dayKeysPt = ["dom", "seg", "ter", "qua", "qui", "sex", "sab"];
+  var dayKeyPt = dayKeysPt[date.getUTCDay()];
 
-  // Date-specific overrides (holidays, closed dates, split-shift days) take precedence over weekday rules.
-  var dateOverride = findDateScheduleOverride_(weekly, dateKey);
-  if (dateOverride) {
-    var overrideIsOpen = dateOverride.isOpen === true || dateOverride.open === true;
-    if (!overrideIsOpen) {
-      return {
-        allowed: false,
-        message: "O atelier não atende nesta data" + (dateOverride.label ? " (" + dateOverride.label + ")" : "") + ". Escolha outra data."
-      };
-    }
-    var overrideIntervals = Array.isArray(dateOverride.intervals) ? dateOverride.intervals : [];
-    if (!doesSlotFitAnyInterval_(start, end, overrideIntervals)) {
-      return {
-        allowed: false,
-        message: "Este horário está fora do expediente especial configurado para esta data. Escolha outro horário."
-      };
-    }
-  } else if (weekly && weekly[dayName]) {
-    var day = weekly[dayName];
-    if (day.open === false) return { allowed: false, message: "O atelier não atende neste dia. Escolha outra data." };
-    if (day.open === true) {
-      var dayIntervals = getDayScheduleIntervals_(day);
-      if (!doesSlotFitAnyInterval_(start, end, dayIntervals)) {
-        return { allowed: false, message: "Este horário está fora do expediente configurado. Escolha outro horário." };
+  if (normProfId !== "angelica") {
+    // Non-owner professionals (Angelina and Prof #3) use their own individual schedule & date overrides.
+    var profProfile = resolveBookingProfessional_(normProfId);
+    var profOverrides = profProfile && Array.isArray(profProfile.dateOverrides) ? profProfile.dateOverrides : [];
+    var matchedProfOverride = null;
+    for (var oi = 0; oi < profOverrides.length; oi++) {
+      if (profOverrides[oi] && normalizeBookingDate(profOverrides[oi].date) === dateKey) {
+        matchedProfOverride = profOverrides[oi];
+        break;
       }
     }
-  }
+    if (matchedProfOverride) {
+      if (!(matchedProfOverride.isOpen === true || matchedProfOverride.open === true)) {
+        return {
+          allowed: false,
+          message: (profProfile.name || "A profissional") + " não atende nesta data. Escolha outra data."
+        };
+      }
+      var profOvIntervals = Array.isArray(matchedProfOverride.intervals) ? matchedProfOverride.intervals : [];
+      if (!doesSlotFitAnyInterval_(start, end, profOvIntervals)) {
+        return {
+          allowed: false,
+          message: "Este horário está fora do expediente especial de " + (profProfile.name || "desta profissional") + ". Escolha outro horário."
+        };
+      }
+    } else if (profProfile && Array.isArray(profProfile.daySchedules) && profProfile.daySchedules.length > 0) {
+      var profDay = null;
+      for (var di = 0; di < profProfile.daySchedules.length; di++) {
+        if (String(profProfile.daySchedules[di].dayKey || "").toLowerCase() === dayKeyPt) {
+          profDay = profProfile.daySchedules[di];
+          break;
+        }
+      }
+      if (profDay) {
+        if (profDay.isOpen === false) {
+          return {
+            allowed: false,
+            message: (profProfile.name || "A profissional") + " não atende neste dia da semana. Escolha outra data."
+          };
+        }
+        var profDayIntervals = Array.isArray(profDay.intervals) && profDay.intervals.length > 0
+          ? profDay.intervals
+          : [{ openTime: profDay.openTime, closeTime: profDay.closeTime }];
+        if (!doesSlotFitAnyInterval_(start, end, profDayIntervals)) {
+          return {
+            allowed: false,
+            message: "Este horário está fora do expediente de " + (profProfile.name || "desta profissional") + ". Escolha outro horário."
+          };
+        }
+      }
+    }
+  } else {
+    var weekly = config.weeklySchedule;
 
-  if (!dateOverride && weekly && Array.isArray(weekly.slots)) {
-    for (var si = 0; si < weekly.slots.length; si++) {
-      var slot = weekly.slots[si];
-      if (!slot || slot.active === false) continue;
-      var slotStatus = String(slot.status || "").toLowerCase();
-      if (["bloqueado", "autoclave", "almoco"].indexOf(slotStatus) === -1) continue;
-      var slotStart = timeToMinutes(String(slot.time || ""));
-      if (slotStart !== null && start < slotStart + 30 && end > slotStart) {
-        return { allowed: false, message: "Este horário está bloqueado na configuração semanal. Escolha outro horário." };
+    // Date-specific overrides (holidays, closed dates, split-shift days) take precedence over weekday rules.
+    var dateOverride = findDateScheduleOverride_(weekly, dateKey);
+    if (dateOverride) {
+      var overrideIsOpen = dateOverride.isOpen === true || dateOverride.open === true;
+      if (!overrideIsOpen) {
+        return {
+          allowed: false,
+          message: "O atelier não atende nesta data" + (dateOverride.label ? " (" + dateOverride.label + ")" : "") + ". Escolha outra data."
+        };
+      }
+      var overrideIntervals = Array.isArray(dateOverride.intervals) ? dateOverride.intervals : [];
+      if (!doesSlotFitAnyInterval_(start, end, overrideIntervals)) {
+        return {
+          allowed: false,
+          message: "Este horário está fora do expediente especial configurado para esta data. Escolha outro horário."
+        };
+      }
+    } else if (weekly && weekly[dayName]) {
+      var day = weekly[dayName];
+      if (day.open === false) return { allowed: false, message: "O atelier não atende neste dia. Escolha outra data." };
+      if (day.open === true) {
+        var dayIntervals = getDayScheduleIntervals_(day);
+        if (!doesSlotFitAnyInterval_(start, end, dayIntervals)) {
+          return { allowed: false, message: "Este horário está fora do expediente configurado. Escolha outro horário." };
+        }
+      }
+    }
+
+    if (!dateOverride && weekly && Array.isArray(weekly.slots)) {
+      for (var si = 0; si < weekly.slots.length; si++) {
+        var slot = weekly.slots[si];
+        if (!slot || slot.active === false) continue;
+        var slotStatus = String(slot.status || "").toLowerCase();
+        if (["bloqueado", "autoclave", "almoco"].indexOf(slotStatus) === -1) continue;
+        var slotStart = timeToMinutes(String(slot.time || ""));
+        if (slotStart !== null && start < slotStart + 30 && end > slotStart) {
+          return { allowed: false, message: "Este horário está bloqueado na configuração semanal. Escolha outro horário." };
+        }
       }
     }
   }
@@ -1756,6 +1859,8 @@ function validateAgainstSavedSchedule(dateKey, timeKey, durationMinutes) {
   for (var bi = 0; bi < blocks.length; bi++) {
     var block = blocks[bi];
     if (!block || block.active === false || String(block.date || "") !== dateKey) continue;
+    var blockProfId = normalizeProfessionalIdServer_(block.professionalId);
+    if (blockProfId !== normProfId) continue;
     if (block.allDay === true) return { allowed: false, message: "Esta data está bloqueada para atendimentos. Escolha outro dia." };
     var blockStart = timeToMinutes(String(block.startTime || ""));
     var blockEnd = timeToMinutes(String(block.endTime || ""));
@@ -2059,14 +2164,166 @@ function getAppSettingsData() {
   return { status: "success", settings: settings };
 }
 
+var MAX_PROFESSIONALS_SERVER = 3;
+
+function normalizeProfessionalIdServer_(rawId) {
+  var clean = String(rawId === null || rawId === undefined ? "" : rawId).trim().toLowerCase();
+  return clean || "angelica";
+}
+
+function getDefaultProfessionalsServer_() {
+  var defaultDays = [
+    { dayKey: "seg", dayLabel: "Segunda-feira", isOpen: true, openTime: "09:00", closeTime: "19:00", intervals: [{ openTime: "09:00", closeTime: "19:00" }] },
+    { dayKey: "ter", dayLabel: "Terça-feira", isOpen: true, openTime: "09:00", closeTime: "19:00", intervals: [{ openTime: "09:00", closeTime: "19:00" }] },
+    { dayKey: "qua", dayLabel: "Quarta-feira", isOpen: true, openTime: "09:00", closeTime: "19:00", intervals: [{ openTime: "09:00", closeTime: "19:00" }] },
+    { dayKey: "qui", dayLabel: "Quinta-feira", isOpen: true, openTime: "09:00", closeTime: "19:00", intervals: [{ openTime: "09:00", closeTime: "19:00" }] },
+    { dayKey: "sex", dayLabel: "Sexta-feira", isOpen: true, openTime: "09:00", closeTime: "19:00", intervals: [{ openTime: "09:00", closeTime: "19:00" }] },
+    { dayKey: "sab", dayLabel: "Sábado", isOpen: true, openTime: "09:00", closeTime: "18:00", intervals: [{ openTime: "09:00", closeTime: "18:00" }] },
+    { dayKey: "dom", dayLabel: "Domingo", isOpen: false, openTime: "09:00", closeTime: "18:00", intervals: [] }
+  ];
+  return [
+    {
+      id: "angelica",
+      name: "Angélica do Carmo",
+      shortName: "Angélica",
+      role: "Master Artist • Fundadora",
+      avatarColor: "#D4AF37",
+      isOwner: true,
+      active: true,
+      allServices: true,
+      serviceIds: []
+    },
+    {
+      id: "angelina",
+      name: "Angelina",
+      shortName: "Angelina",
+      role: "Profissional do Espaço",
+      avatarColor: "#B76E79",
+      isOwner: false,
+      active: true,
+      allServices: true,
+      serviceIds: [],
+      daySchedules: defaultDays,
+      dateOverrides: []
+    }
+  ];
+}
+
+function getProfessionalsListServer_() {
+  var settings = getAppSettingsData().settings || {};
+  var raw = settings.PROFESSIONALS_CONFIG;
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return getDefaultProfessionalsServer_();
+  }
+  var normalized = [];
+  var seen = {};
+  var defaults = getDefaultProfessionalsServer_();
+  normalized.push(defaults[0]);
+  seen["angelica"] = true;
+
+  for (var i = 0; i < raw.length; i++) {
+    var item = raw[i];
+    if (!item || typeof item !== "object") continue;
+    var pid = normalizeProfessionalIdServer_(item.id);
+    if (pid === "angelica") {
+      normalized[0] = {
+        id: "angelica",
+        name: String(item.name || "Angélica do Carmo").trim() || "Angélica do Carmo",
+        shortName: String(item.shortName || "Angélica").trim() || "Angélica",
+        role: String(item.role || "Master Artist • Fundadora").trim() || "Master Artist • Fundadora",
+        bio: String(item.bio || "").trim(),
+        avatarColor: String(item.avatarColor || "#D4AF37").trim() || "#D4AF37",
+        isOwner: true,
+        active: true,
+        allServices: item.allServices !== false,
+        serviceIds: Array.isArray(item.serviceIds) ? item.serviceIds : []
+      };
+      continue;
+    }
+    if (seen[pid] || normalized.length >= MAX_PROFESSIONALS_SERVER) continue;
+    var pName = String(item.name || "").trim();
+    if (!pName) continue;
+    seen[pid] = true;
+    normalized.push({
+      id: pid,
+      name: pName,
+      shortName: String(item.shortName || pName.split(/\s+/)[0] || pName).trim(),
+      role: String(item.role || "Profissional do Espaço").trim() || "Profissional do Espaço",
+      bio: String(item.bio || "").trim(),
+      avatarColor: String(item.avatarColor || "#B76E79").trim(),
+      isOwner: false,
+      active: item.active !== false,
+      allServices: item.allServices === true,
+      serviceIds: Array.isArray(item.serviceIds) ? item.serviceIds : [],
+      daySchedules: Array.isArray(item.daySchedules) ? item.daySchedules : defaults[1].daySchedules,
+      dateOverrides: Array.isArray(item.dateOverrides) ? item.dateOverrides : [],
+      googleCalendarId: String(item.googleCalendarId || "").trim() || undefined
+    });
+  }
+  return normalized;
+}
+
+function getPublicProfessionalsList_() {
+  return getProfessionalsListServer_().map(function(p) {
+    return {
+      id: p.id,
+      name: p.name,
+      shortName: p.shortName,
+      role: p.role,
+      bio: p.bio || "",
+      avatarColor: p.avatarColor,
+      isOwner: p.isOwner === true,
+      active: p.active !== false,
+      allServices: p.allServices === true,
+      serviceIds: Array.isArray(p.serviceIds) ? p.serviceIds : [],
+      daySchedules: p.isOwner ? undefined : p.daySchedules,
+      dateOverrides: p.isOwner ? undefined : p.dateOverrides
+    };
+  });
+}
+
+function getPublicProfessionalsData() {
+  return {
+    status: "success",
+    professionals: getPublicProfessionalsList_(),
+    maxProfessionals: MAX_PROFESSIONALS_SERVER
+  };
+}
+
+function resolveBookingProfessional_(rawProfId) {
+  var pid = normalizeProfessionalIdServer_(rawProfId);
+  var list = getProfessionalsListServer_();
+  for (var i = 0; i < list.length; i++) {
+    if (normalizeProfessionalIdServer_(list[i].id) === pid) return list[i];
+  }
+  return null;
+}
+
 function saveAppSetting(settingKey, value) {
   var key = String(settingKey || "").trim();
-  var allowed = ["STUDIO_ADDRESS", "BLACKLIST", "WHATSAPP_CONFIG", "PAYMENT_CONFIG"];
+  var allowed = ["STUDIO_ADDRESS", "BLACKLIST", "WHATSAPP_CONFIG", "PAYMENT_CONFIG", "PROFESSIONALS_CONFIG"];
   if (allowed.indexOf(key) === -1) {
     return { status: "error", saved: false, message: "Tipo de configuração não permitido." };
   }
   if (value === undefined) {
     return { status: "error", saved: false, message: "Valor da configuração ausente." };
+  }
+  if (key === "PROFESSIONALS_CONFIG") {
+    if (!Array.isArray(value) || value.length === 0 || value.length > MAX_PROFESSIONALS_SERVER) {
+      return {
+        status: "error",
+        saved: false,
+        message: "O limite máximo é de " + MAX_PROFESSIONALS_SERVER + " profissionais no total (incluindo a Angélica)."
+      };
+    }
+    var hasOwner = value.some(function(p) { return p && normalizeProfessionalIdServer_(p.id) === "angelica"; });
+    if (!hasOwner) {
+      return {
+        status: "error",
+        saved: false,
+        message: "O perfil oficial da Angélica do Carmo não pode ser removido."
+      };
+    }
   }
   var serialized;
   try { serialized = JSON.stringify(value); } catch (serializeError) {
@@ -2624,7 +2881,7 @@ function doPost(e) {
 
     // Agendamento público: usa validações de cliente, catálogo, data, horário,
     // concorrência e duplicidade abaixo. Ações administrativas continuam exigindo token.
-    var isPublicBooking = data.action === "createBooking" || data.action === "getPublicSchedule" || data.action === "getPublicAvailability" || data.action === "getPublicStudioAddress" || data.action === "getPublicPaymentConfig" || data.action === "getPublicGalleryPhotos" || data.action === "getServices" || data.action === "lookupPublicClientByPhone" || data.action === "createAdminSession" || data.action === "submitPublicAnamnese";
+    var isPublicBooking = data.action === "createBooking" || data.action === "getPublicSchedule" || data.action === "getPublicAvailability" || data.action === "getPublicStudioAddress" || data.action === "getPublicPaymentConfig" || data.action === "getPublicGalleryPhotos" || data.action === "getServices" || data.action === "lookupPublicClientByPhone" || data.action === "createAdminSession" || data.action === "submitPublicAnamnese" || data.action === "getPublicProfessionals";
     if (!isPublicBooking) {
       var tokenProvided = data.token || data.authToken || data.key || (e.parameter && e.parameter.token);
       var auth = validateAuthorization(tokenProvided);
@@ -2654,6 +2911,7 @@ function doPost(e) {
     if (data.action === "getPublicGalleryPhotos") return responseJSON(getPublicGalleryPhotosData());
     if (data.action === "lookupPublicClientByPhone") return responseJSON(lookupPublicClientByPhone(data.phone));
     if (data.action === "submitPublicAnamnese") return responseJSON(submitPublicAnamnese(data));
+    if (data.action === "getPublicProfessionals") return responseJSON(getPublicProfessionalsData());
 
     if (data.action === "getPublicSchedule") {    return responseJSON(getPublicScheduleData());  }    // Persistent weekly schedule and date/time blocks.
     // These administrative actions use the authorization check above.
@@ -3082,6 +3340,9 @@ function doPost(e) {
               if (otherId.toLowerCase() === rawUpdateId.toLowerCase()) continue;
               var otherStatus = String(otherRow[8] || "").trim().toLowerCase();
               if (otherStatus === "cancelado" || otherStatus === "teste_sistema" || otherStatus === "bloqueado") continue;
+              var targetUpdateProfId = normalizeProfessionalIdServer_(data.professionalId !== undefined ? data.professionalId : existingRowData[22]);
+              var otherProfId = normalizeProfessionalIdServer_(otherRow[22]);
+              if (otherProfId !== targetUpdateProfId) continue;
               var otherDate = normalizeBookingDate(otherRow[5]);
               if (otherDate !== finalDate) continue;
 
@@ -3255,7 +3516,9 @@ function doPost(e) {
             finalRecurrenceObj ? JSON.stringify(finalRecurrenceObj) : "",
             "",
             "",
-            nextPricingJson
+            nextPricingJson,
+            normalizeProfessionalIdServer_(data.professionalId !== undefined ? data.professionalId : existingRowData[22]),
+            data.professionalName !== undefined ? String(data.professionalName).trim() : String(existingRowData[23] || "").trim()
           ]);
           foundRowIndex = updateSheet.getLastRow();
         } else {
@@ -3280,6 +3543,13 @@ function doPost(e) {
           }
           if (hasIncomingPricingUpdate) {
             updateSheet.getRange(foundRowIndex, 22).setValue(nextPricingJson);
+          }
+          if (data.professionalId !== undefined) {
+            var updatedProf = resolveBookingProfessional_(data.professionalId);
+            updateSheet.getRange(foundRowIndex, 23).setValue(normalizeProfessionalIdServer_(data.professionalId));
+            updateSheet.getRange(foundRowIndex, 24).setValue(
+              data.professionalName !== undefined ? String(data.professionalName).trim() : (updatedProf ? updatedProf.name : "")
+            );
           }
         }
 
@@ -3679,6 +3949,10 @@ function doPost(e) {
           }
         }
 
+        var blockProfId = normalizeProfessionalIdServer_(data.professionalId);
+        var blockProfObj = resolveBookingProfessional_(blockProfId);
+        var blockProfName = data.professionalName ? String(data.professionalName).trim() : (blockProfObj ? blockProfObj.name : "Angélica do Carmo");
+        ensureOptionalBookingHeaders(blockSheet);
         blockSheet.appendRow([
           new Date(),
           data.clientName ? String(data.clientName).trim() : 'Protocolo Ateliê',
@@ -3690,7 +3964,10 @@ function doPost(e) {
           0,
           'bloqueado',
           rawBlockId,
-          data.notes ? String(data.notes).trim() : (data.blockReason || 'Bloqueio administrativo')
+          data.notes ? String(data.notes).trim() : (data.blockReason || 'Bloqueio administrativo'),
+          'salon', '', '[]', '', '', '', '', '', '', '', '',
+          blockProfId,
+          blockProfName
         ]);
 
         return responseJSON({
@@ -4078,12 +4355,38 @@ function doPost(e) {
         return responseJSON({ status: "error", message: "Horário inválido. Use o formato HH:mm." });
       }
 
+      var requestedProfId = normalizeProfessionalIdServer_(data.professionalId);
+      var bookingProfessional = resolveBookingProfessional_(requestedProfId);
+      if (!bookingProfessional || (!isAuthorizedAdminBooking && bookingProfessional.active === false)) {
+        return responseJSON({
+          status: "error",
+          success: false,
+          persisted: false,
+          code: "INVALID_PROFESSIONAL",
+          message: "Profissional selecionada não encontrada ou inativa no momento."
+        });
+      }
+      if (!isAuthorizedAdminBooking && bookingProfessional.allServices !== true && Array.isArray(bookingProfessional.serviceIds)) {
+        var profServiceMatch = bookingProfessional.serviceIds.some(function(sid) {
+          return String(sid || "").trim().toLowerCase() === String(canonical.id || "").trim().toLowerCase();
+        });
+        if (!profServiceMatch) {
+          return responseJSON({
+            status: "error",
+            success: false,
+            persisted: false,
+            code: "SERVICE_NOT_AVAILABLE_FOR_PROFESSIONAL",
+            message: "Este procedimento não está habilitado para " + bookingProfessional.name + ". Escolha outra profissional ou procedimento."
+          });
+        }
+      }
+
       // Enforce persisted weekly hours, date/time blocks and Google Calendar busy events
       // on public bookings. Authenticated administrators creating manual bookings from
       // the admin panel may schedule regardless of closed hours, breaks or calendar blocks.
       if (!isAuthorizedAdminBooking) {
         var savedScheduleValidation = validateAgainstSavedSchedule(
-          requestedDateKey, requestedTimeKey, requestedServiceDuration
+          requestedDateKey, requestedTimeKey, requestedServiceDuration, bookingProfessional.id
         );
         if (!savedScheduleValidation.allowed) {
           return responseJSON({
@@ -4097,9 +4400,9 @@ function doPost(e) {
         }
 
         // Final server-side check against the real Google Calendar immediately
-        // before persistence. This prevents a booking even if the UI is stale.
+        // before persistence (exclusive to Angélica unless professional has own calendar).
         var googleCalendarValidation = validateAgainstGoogleCalendar(
-          requestedDateKey, requestedTimeKey, requestedServiceDuration
+          requestedDateKey, requestedTimeKey, requestedServiceDuration, bookingProfessional.id
         );
         if (!googleCalendarValidation.allowed) {
           return responseJSON({
@@ -4155,6 +4458,8 @@ function doPost(e) {
           });
         }
         var existingStatus = String(existing[i][8] || 'pendente_pix').toLowerCase();
+        var existingProfId = normalizeProfessionalIdServer_(existing[i][22]);
+        if (existingProfId !== bookingProfessional.id) continue;
         var existingDateKey = normalizeBookingDate(existing[i][5]);
         var existingTimeRaw = String(existing[i][6] || '').trim();
         var existingTimeKey = normalizeBookingTime(existingTimeRaw);
@@ -4268,7 +4573,9 @@ function doPost(e) {
         data.recurrence ? JSON.stringify(data.recurrence) : '',
         '',
         '',
-        adminPricingJson
+        adminPricingJson,
+        bookingProfessional.id,
+        bookingProfessional.name
       ]);
 
       SpreadsheetApp.flush();
@@ -4307,6 +4614,7 @@ function doPost(e) {
           var recipient = "angelikm19@gmail.com";
           var subject = "Novo pré-agendamento — " + clientName + " — " + bookingDate + " às " + bookingTime;
           var body = "Olá Angélica,\n\nUm novo pré-agendamento foi realizado pelo site!\n\n" +
+            "• Profissional: " + bookingProfessional.name + "\n" +
             "• Cliente: " + clientName + "\n" +
             "• Telefone: " + clientPhone + "\n" +
             (data.clientEmail ? "• E-mail: " + String(data.clientEmail).trim() + "\n" : "") +
@@ -4432,6 +4740,8 @@ function doPost(e) {
           ? "Reserva de teste E2E gravada com sucesso no Sheets (e-mails e notificações suprimidos)."
           : "Reserva registrada com sucesso no Sheets.",
         appointmentId: rawId,
+        professionalId: bookingProfessional.id,
+        professionalName: bookingProfessional.name,
         serviceId: canonical.id,
         serviceTitle: serviceTitle,
         additionalServiceIds: canonicalAdditionalIds,
@@ -4715,6 +5025,8 @@ function fetchAppointmentsFromSheet(calendarSyncMeta) {
     if (rawClientName.toLowerCase() === 'josefina') resolvedClientName = 'Josefina Calderón';
     var durationFormatted = totalDur > 0 ? (totalDur + ' min') : '';
     var calendarEventId = String(row[19] || '').trim();
+    var rowProfessionalId = normalizeProfessionalIdServer_(row[22]);
+    var rowProfessionalName = String(row[23] || '').trim() || (rowProfessionalId === 'angelica' ? 'Angélica do Carmo' : (rowProfessionalId === 'angelina' ? 'Angelina' : ''));
 
     appointments.push({
       id: String(row[9] || ('apt-sheet-' + i)),
@@ -4741,6 +5053,8 @@ function fetchAppointmentsFromSheet(calendarSyncMeta) {
       clientBirthDate: String(row[16] || '') || undefined,
       paymentMethod: String(row[17] || '') || undefined,
       calendarEventId: calendarEventId || undefined,
+      professionalId: rowProfessionalId,
+      professionalName: rowProfessionalName || undefined,
       recurrence: (function() {
         try {
           var recRaw = String(row[18] || '');
@@ -4991,6 +5305,7 @@ function saveScheduleBlock(block) {
     endTime: allDay ? "" : endTime,
     reason: String(block.reason || "").trim(),
     active: block.active !== false,
+    professionalId: normalizeProfessionalIdServer_(block.professionalId),
     updatedAt: new Date().toISOString()
   };
 

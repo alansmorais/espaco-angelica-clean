@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Appointment, TimeSlotConfig, Service, FinishingAddon, DayScheduleConfig, DateScheduleOverride } from '../../types';
+import { Appointment, TimeSlotConfig, Service, FinishingAddon, DayScheduleConfig, DateScheduleOverride, ProfessionalProfile } from '../../types';
 import { sendAppointmentWhatsAppConfirmation } from '../../services/whatsappService';
 import { formatBRL, areDatesEqual, buildAdminConfirmationWhatsAppMessage } from '../../services/notificationTemplates';
 import {
@@ -20,15 +20,27 @@ import {
   computeNextUpcomingAppointmentCountdown,
   formatMinutesDurationPtBr
 } from '../../services/agendaAvailabilityService';
+import {
+  canAddAnotherProfessional,
+  filterAppointmentsByProfessional,
+  getDefaultProfessionals,
+  getEffectiveScheduleForProfessional,
+  MAX_PROFESSIONALS,
+  OWNER_PROFESSIONAL_ID
+} from '../../services/professionalService';
 
 interface CalendarTabProps {
-  onOpenBlockModal: (date?: string, startTime?: string, endTime?: string) => void;
-  onOpenExtraEncaixeModal: (date?: string) => void;
-  onOpenManualBookingForDate?: (date: string, time?: string) => void;
+  onOpenBlockModal: (date?: string, startTime?: string, endTime?: string, professionalId?: string) => void;
+  onOpenExtraEncaixeModal: (date?: string, professionalId?: string) => void;
+  onOpenManualBookingForDate?: (date: string, time?: string, professionalId?: string) => void;
   onOpenScheduleSettings?: () => void;
+  onOpenTeamManager?: () => void;
   onSelectClientForDossier: (clientName: string) => void;
   selectedDateKey?: string;
   onSelectedDateChange?: (date: string) => void;
+  professionals?: ProfessionalProfile[];
+  selectedProfessionalId?: string;
+  onSelectedProfessionalChange?: (professionalId: string) => void;
   appointments?: Appointment[];
   timeSlots?: TimeSlotConfig[];
   daySchedules?: DayScheduleConfig[];
@@ -47,9 +59,13 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
   onOpenExtraEncaixeModal,
   onOpenManualBookingForDate,
   onOpenScheduleSettings,
+  onOpenTeamManager,
   onSelectClientForDossier,
   selectedDateKey,
   onSelectedDateChange,
+  professionals = getDefaultProfessionals(),
+  selectedProfessionalId,
+  onSelectedProfessionalChange,
   appointments = [],
   timeSlots = [],
   daySchedules = [],
@@ -62,6 +78,36 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
   onSyncCalendar,
   isSyncingCalendar = false
 }) => {
+  const [internalProfessionalId, setInternalProfessionalId] = useState<string>(
+    selectedProfessionalId || OWNER_PROFESSIONAL_ID
+  );
+  const activeProfessionalId = selectedProfessionalId || internalProfessionalId;
+  const activeProfessional =
+    professionals.find(p => p.id === activeProfessionalId) || professionals[0];
+  const isOwnerCalendar = activeProfessionalId === OWNER_PROFESSIONAL_ID;
+
+  const handleSwitchProfessional = (profId: string) => {
+    setInternalProfessionalId(profId);
+    setSelectedSlotKey(null);
+    onSelectedProfessionalChange?.(profId);
+  };
+
+  const scopedAppointments = useMemo(
+    () => filterAppointmentsByProfessional(appointments, activeProfessionalId),
+    [appointments, activeProfessionalId]
+  );
+
+  const effectiveSchedule = useMemo(
+    () =>
+      getEffectiveScheduleForProfessional(
+        activeProfessionalId,
+        professionals,
+        daySchedules,
+        dateOverrides
+      ),
+    [activeProfessionalId, professionals, daySchedules, dateOverrides]
+  );
+
   const [editingAppointment, setEditingAppointment] = useState<Appointment | null>(null);
   const [editingBlock, setEditingBlock] = useState<Appointment | null>(null);
   const [selectedSlotKey, setSelectedSlotKey] = useState<string | null>(null);
@@ -85,12 +131,12 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
   };
 
   // Find selected appointment if any
-  const selectedAppointment = appointments.find(a => a.id === selectedSlotKey) || null;
+  const selectedAppointment = scopedAppointments.find(a => a.id === selectedSlotKey) || null;
 
-  // Real counts derived from actual data
-  const confirmedCount = appointments.filter(a => a.status === 'confirmado').length;
-  const pendingCount = appointments.filter(a => a.status === 'pendente_pix').length;
-  const completedCount = appointments.filter(a => a.status === 'concluido').length;
+  // Real counts derived from actual data (scoped to the active professional calendar)
+  const confirmedCount = scopedAppointments.filter(a => a.status === 'confirmado').length;
+  const pendingCount = scopedAppointments.filter(a => a.status === 'pendente_pix').length;
+  const completedCount = scopedAppointments.filter(a => a.status === 'concluido').length;
 
   const handleFinalizeAppointment = (apt: Appointment) => {
     if (onUpdateAppointment) {
@@ -221,7 +267,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
   const monthCells = [...Array(monthStart).fill(null), ...Array.from({ length: daysInMonth }, (_, i) => i + 1)] as (number | null)[];
   const todayKey = getTodaySaoPauloIso();
   const isSelectedDayPast = Boolean(selectedDayLabel && selectedDayLabel < todayKey);
-  const dayAppointments = appointments
+  const dayAppointments = scopedAppointments
     .filter(a => a.status !== 'cancelado' && areDatesEqual(a.date, selectedDayLabel))
     .sort((a, b) => String(a.time || '').localeCompare(String(b.time || '')));
   const selectedDayBlocks = dayAppointments.filter(a => a.status === 'bloqueado');
@@ -230,27 +276,92 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
     () =>
       computeDayAvailabilitySummary({
         dateIso: selectedDayLabel,
-        appointments,
-        daySchedules,
-        dateOverrides,
+        appointments: scopedAppointments,
+        daySchedules: effectiveSchedule.daySchedules,
+        dateOverrides: effectiveSchedule.dateOverrides,
         services,
         addons
       }),
-    [selectedDayLabel, appointments, daySchedules, dateOverrides, services, addons]
+    [selectedDayLabel, scopedAppointments, effectiveSchedule, services, addons]
   );
 
   const nextUpcomingCountdown = useMemo(
     () =>
       computeNextUpcomingAppointmentCountdown({
-        appointments,
+        appointments: scopedAppointments,
         services,
         addons
       }),
-    [appointments, services, addons]
+    [scopedAppointments, services, addons]
   );
 
   return (
     <div className="flex flex-col gap-6 text-[#49382E]">
+      {/* Individual Professional Calendar Switcher */}
+      <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-[#E8D9B5] shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          {professionals.map(prof => {
+            const isSelected = prof.id === activeProfessionalId;
+            const profDayCount = filterAppointmentsByProfessional(appointments, prof.id).filter(
+              a => a.status !== 'cancelado' && areDatesEqual(a.date, selectedDayLabel)
+            ).length;
+            return (
+              <button
+                key={prof.id}
+                type="button"
+                onClick={() => handleSwitchProfessional(prof.id)}
+                className={`flex items-center gap-2 px-3.5 py-2 rounded-xl border font-jakarta text-xs font-bold transition-all cursor-pointer ${
+                  isSelected
+                    ? 'bg-[#FBF2D5] border-[#D4AF37] text-[#3C2F00] shadow-xs'
+                    : 'bg-[#FDFBF9] border-[#E8D9B5] text-[#786C63] hover:bg-[#F7EFEA] hover:text-[#49382E]'
+                }`}
+              >
+                <span
+                  className="w-2.5 h-2.5 rounded-full shrink-0"
+                  style={{ backgroundColor: prof.avatarColor || '#D4AF37' }}
+                />
+                <span>{prof.name}</span>
+                {prof.isOwner && (
+                  <span className="text-[9px] uppercase tracking-wider px-1.5 py-0.5 rounded-full bg-[#D4AF37]/25 text-[#3C2F00] font-bold">
+                    Oficial
+                  </span>
+                )}
+                {!prof.active && (
+                  <span className="text-[9px] uppercase px-1.5 py-0.5 rounded-full bg-gray-200 text-gray-600">
+                    Pausada
+                  </span>
+                )}
+                {profDayCount > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-white border border-[#E8D9B5] text-[10px] text-[#49382E]">
+                    {profDayCount}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+          {onOpenTeamManager && canAddAnotherProfessional(professionals) && (
+            <button
+              type="button"
+              onClick={onOpenTeamManager}
+              className="flex items-center gap-1 px-3 py-2 rounded-xl border border-dashed border-[#D4AF37] bg-[#FDFBF9] hover:bg-[#FBF2D5] font-jakarta text-xs font-bold text-[#9A7410] cursor-pointer"
+            >
+              <span className="material-symbols-outlined text-[15px]">person_add</span>
+              <span>+ Profissional ({professionals.length}/{MAX_PROFESSIONALS})</span>
+            </button>
+          )}
+        </div>
+        <div className="font-jakarta text-[11px] text-[#786C63] flex items-center gap-1.5">
+          <span className="material-symbols-outlined text-[16px] text-[#D4AF37]">
+            {isOwnerCalendar ? 'verified' : 'event_note'}
+          </span>
+          <span>
+            {isOwnerCalendar
+              ? 'Calendário oficial original da Angélica (Google Agenda ativo)'
+              : `Calendário individual de ${activeProfessional?.name || 'Profissional'} (independente do da Angélica)`}
+          </span>
+        </div>
+      </div>
+
       {/* Top Action Toolbar */}
       <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 bg-[#FFFFFF] p-4 lg:p-6 rounded-2xl border border-[#E8D9B5] shadow-xs relative overflow-hidden">
         <div className="flex flex-col sm:flex-row sm:items-center gap-4 z-10">
@@ -258,7 +369,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
           <div className="flex items-center gap-2 bg-[#F7EFEA] px-4 py-1.5 rounded-full border border-[#E8D9B5]">
             <span className="material-symbols-outlined text-[#D4AF37] text-[18px]">calendar_month</span>
             <span className="font-syne text-sm sm:text-base text-[#49382E] font-bold tracking-tight">
-              Calendário de Atendimentos
+              Calendário — {activeProfessional?.shortName || 'Angélica'}
             </span>
           </div>
 
@@ -283,7 +394,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
 
         {/* Quick Espaço Actions */}
         <div className="flex flex-wrap items-center gap-2.5 z-10">
-          {onSyncCalendar && (
+          {onSyncCalendar && isOwnerCalendar && (
             <button
               type="button"
               disabled={isSyncingCalendar}
@@ -294,7 +405,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
               <span>{isSyncingCalendar ? 'Sincronizando...' : 'Sincronizar Google Agenda'}</span>
             </button>
           )}
-          {onOpenScheduleSettings && (
+          {isOwnerCalendar && onOpenScheduleSettings && (
             <button
               type="button"
               onClick={onOpenScheduleSettings}
@@ -304,9 +415,19 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
               <span>Horário Geral</span>
             </button>
           )}
+          {!isOwnerCalendar && onOpenTeamManager && (
+            <button
+              type="button"
+              onClick={onOpenTeamManager}
+              className="flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#FFFFFF] text-[#49382E] hover:text-[#D4AF37] hover:bg-[#FDFBF9] transition-all font-jakarta text-xs font-semibold border border-[#E8D9B5] shadow-xs cursor-pointer"
+            >
+              <span className="material-symbols-outlined text-[17px] text-[#D4AF37]">tune</span>
+              <span>Horários &amp; Serviços de {activeProfessional?.shortName}</span>
+            </button>
+          )}
           <button
             type="button"
-            onClick={() => onOpenBlockModal(selectedDayLabel)}
+            onClick={() => onOpenBlockModal(selectedDayLabel, undefined, undefined, activeProfessionalId)}
             className="flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#FFFFFF] text-[#49382E] hover:text-[#D4AF37] hover:bg-[#FDFBF9] transition-all font-jakarta text-xs font-semibold border border-[#E8D9B5] shadow-xs cursor-pointer"
           >
             <span className="material-symbols-outlined text-[17px] text-[#D4AF37]">block</span>
@@ -315,7 +436,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
 
           <button
             type="button"
-            onClick={() => onOpenExtraEncaixeModal(selectedDayLabel)}
+            onClick={() => onOpenExtraEncaixeModal(selectedDayLabel, activeProfessionalId)}
             className="flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#FFFFFF] text-[#49382E] hover:text-[#D4AF37] hover:bg-[#FDFBF9] transition-all font-jakarta text-xs font-semibold border border-[#E8D9B5] shadow-xs cursor-pointer"
           >
             <span className="material-symbols-outlined text-[17px] text-[#D4AF37]">flash_on</span>
@@ -364,7 +485,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
           <div className="flex flex-col font-jakarta">
             <span className="text-[10px] text-[#786C63] uppercase font-bold">Bloqueios</span>
             <span className="text-xs text-[#49382E] font-bold">
-              {appointments.filter(a => a.status === 'bloqueado').length} registros
+              {scopedAppointments.filter(a => a.status === 'bloqueado').length} registros
             </span>
           </div>
         </div>
@@ -386,7 +507,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                 {monthCells.map((day, i) => {
                   const date = day ? formatDate(new Date(visibleMonth.getFullYear(), visibleMonth.getMonth(), day)) : '';
                   const isPastDay = Boolean(date && date < todayKey);
-                  const items = day ? appointments.filter(a => a.status !== 'cancelado' && areDatesEqual(a.date, date)) : [];
+                  const items = day ? scopedAppointments.filter(a => a.status !== 'cancelado' && areDatesEqual(a.date, date)) : [];
                   const allDayBlocked = items.some(a => isAllDayCalendarBlock(a));
                   const partialBlocked = !allDayBlocked && items.some(a => isPartialCalendarBlock(a));
                   return <button key={i} type="button" disabled={!day} onClick={() => { if (day) { handleSelectDay(date); } }} title={isPastDay ? 'Dia anterior — clique para visualizar ou editar' : undefined} className={`min-h-14 rounded-lg border flex flex-col items-center justify-center gap-1 transition-colors ${!day ? 'border-transparent' : date === selectedDayLabel ? 'bg-[#FBF2D5] border-[#D4AF37] font-bold text-[#3C2F00] cursor-pointer' : date === todayKey ? 'bg-emerald-50 border-emerald-400 font-bold cursor-pointer' : isPastDay ? 'bg-[#F9F6F2] text-[#786C63] border-[#E8DFD3] hover:bg-[#F3EBE0] cursor-pointer' : 'border-[#E8D9B5] hover:bg-[#F7EFEA] cursor-pointer'}`}>
@@ -408,17 +529,17 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                     {onOpenManualBookingForDate && !isSelectedDayPast && (
                       <button
                         type="button"
-                        onClick={() => onOpenManualBookingForDate(selectedDayLabel)}
+                        onClick={() => onOpenManualBookingForDate(selectedDayLabel, undefined, activeProfessionalId)}
                         className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-[#D4AF37] hover:bg-[#E5C158] text-[#3C2F00] text-xs font-bold cursor-pointer transition-colors"
                       >
                         <span className="material-symbols-outlined text-[15px]">add_circle</span>
-                        <span>Agendar nesta data</span>
+                        <span>Agendar nesta data ({activeProfessional?.shortName})</span>
                       </button>
                     )}
                     {!isSelectedDayPast && (
                       <button
                         type="button"
-                        onClick={() => onOpenBlockModal(selectedDayLabel)}
+                        onClick={() => onOpenBlockModal(selectedDayLabel, undefined, undefined, activeProfessionalId)}
                         className="px-3 py-2 rounded-lg bg-[#F7EFEA] hover:bg-[#E8D3C7] text-[#49382E] border border-[#E8D9B5] text-xs font-bold cursor-pointer transition-colors"
                       >
                         Bloquear esta data / horário
@@ -508,10 +629,10 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
           {/* Day Selector Buttons */}
           <div className="grid grid-cols-5 gap-2 pb-4 border-b border-[#E8D9B5] mb-4">
             {daysHeader.map(d => {
-              const dayAllDayBlocked = appointments.some(
+              const dayAllDayBlocked = scopedAppointments.some(
                 a => isAllDayCalendarBlock(a) && areDatesEqual(a.date, d.full)
               );
-              const dayPartialBlocked = !dayAllDayBlocked && appointments.some(
+              const dayPartialBlocked = !dayAllDayBlocked && scopedAppointments.some(
                 a => isPartialCalendarBlock(a) && areDatesEqual(a.date, d.full)
               );
               return (
@@ -684,7 +805,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                         </div>
                         <button
                           type="button"
-                          onClick={() => onOpenBlockModal(selectedDayLabel, win.startTime, win.endTime)}
+                          onClick={() => onOpenBlockModal(selectedDayLabel, win.startTime, win.endTime, activeProfessionalId)}
                           className="inline-flex items-center gap-1 rounded-full bg-[#F7EFEA] hover:bg-[#E8D3C7] border border-[#E8D9B5] px-2.5 py-1 font-jakarta text-[10px] font-bold text-[#49382E] cursor-pointer"
                         >
                           <span className="material-symbols-outlined text-[13px] text-[#9A7410]">block</span>
@@ -697,8 +818,8 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                             <button
                               key={slot.time}
                               type="button"
-                              onClick={() => onOpenManualBookingForDate?.(selectedDayLabel, slot.time)}
-                              title={`Clique para agendar às ${slot.time} (livre até ${slot.freeUntil})`}
+                              onClick={() => onOpenManualBookingForDate?.(selectedDayLabel, slot.time, activeProfessionalId)}
+                              title={`Clique para agendar com ${activeProfessional?.shortName || 'Angélica'} às ${slot.time} (livre até ${slot.freeUntil})`}
                               className="rounded-lg border border-emerald-200 bg-emerald-50/70 hover:bg-[#FBF2D5] hover:border-[#D4AF37] px-2.5 py-1 font-jakarta text-[11px] font-bold text-[#49382E] transition-colors cursor-pointer"
                             >
                               {slot.time}
@@ -715,7 +836,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
 
           {/* Active Full-Day Block Banner — ONLY for actual all-day blocks, never partial timed blocks */}
           {(() => {
-            const currentDayBlock = appointments.find(
+            const currentDayBlock = scopedAppointments.find(
               a => isAllDayCalendarBlock(a) && areDatesEqual(a.date, selectedDayLabel)
             );
             if (!currentDayBlock) return null;
@@ -1207,6 +1328,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
         onSave={handleSaveEditedAppointment}
         services={services}
         addons={addons}
+        professionals={professionals}
       />
 
       <EditBlockModal

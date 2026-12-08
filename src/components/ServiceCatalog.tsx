@@ -1,16 +1,24 @@
 import React, { useState } from 'react';
-import { Service } from '../types';
+import { Service, ProfessionalProfile } from '../types';
 import { getServiceDisplayTitle, isServiceInCategory } from '../services/catalogService';
+import {
+  doesProfessionalPerformService,
+  getProfessionalsForService,
+  getProfessionalShortName
+} from '../services/professionalService';
 
 export { getServiceDisplayTitle, isServiceInCategory };
 
 interface ServiceCatalogProps {
   services?: Service[];
-  onSelectService: (service: Service) => void;
+  onSelectService: (service: Service, preferredProfessionalId?: string) => void;
   selectedServiceId?: string;
   showSelectionPrompt?: boolean;
   catalogError?: string | null;
   catalogLoaded?: boolean;
+  professionals?: ProfessionalProfile[];
+  selectedProfessionalFilter?: string;
+  onSelectProfessionalFilter?: (profId: string) => void;
 }
 
 export const ServiceCatalog: React.FC<ServiceCatalogProps> = ({
@@ -19,20 +27,39 @@ export const ServiceCatalog: React.FC<ServiceCatalogProps> = ({
   selectedServiceId,
   showSelectionPrompt = false,
   catalogError = null,
-  catalogLoaded = true
+  catalogLoaded = true,
+  professionals = [],
+  selectedProfessionalFilter,
+  onSelectProfessionalFilter
 }) => {
   const [activeCategory, setActiveCategory] = useState<string>('all');
+  const [localProfFilter, setLocalProfFilter] = useState<string>('all');
   const [selectedPriceMenu, setSelectedPriceMenu] = useState<'fibra' | 'banho-gel'>('fibra');
   const [previewPhoto, setPreviewPhoto] = useState<{ title: string; url: string } | null>(null);
+
+  const activeProfessionals = professionals.filter(p => p.active !== false);
+  const showProfessionalFilter = activeProfessionals.length >= 2;
+  const effectiveProfFilter = selectedProfessionalFilter ?? localProfFilter;
+  const handleSelectProfFilter = (profId: string) => {
+    setLocalProfFilter(profId);
+    onSelectProfessionalFilter?.(profId);
+  };
+  const selectedProfObj = effectiveProfFilter !== 'all'
+    ? activeProfessionals.find(p => p.id === effectiveProfFilter) || null
+    : null;
 
   // Only display active services on public catalog
   const activeServices = services.filter(s =>
     s.active !== false && !/nail\s*art|nailart/i.test(String(s.title || ''))
   );
 
+  const servicesByProfessional = selectedProfObj
+    ? activeServices.filter(s => doesProfessionalPerformService(selectedProfObj, s.id))
+    : activeServices;
+
   const filteredServices = activeCategory === 'all'
-    ? activeServices
-    : activeServices.filter(s => isServiceInCategory(s, activeCategory));
+    ? servicesByProfessional
+    : servicesByProfessional.filter(s => isServiceInCategory(s, activeCategory));
 
   return (
     <section className="relative w-full px-4 sm:px-8 lg:px-12 py-12 sm:py-16 bg-[#FBF7F2]" id="catalogo-vitrine">
@@ -81,6 +108,59 @@ export const ServiceCatalog: React.FC<ServiceCatalogProps> = ({
         </div>
 
 
+        {/* Professional Filter Bar (shown when 2+ professionals are active) */}
+        {showProfessionalFilter && (
+          <div className="mb-6 p-3 sm:p-4 rounded-2xl bg-[#FFFFFF] border border-[#E8D9B5] shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <span className="material-symbols-outlined text-[#D4AF37] text-[20px]">groups</span>
+              <div>
+                <span className="block font-jakarta text-[11px] font-bold uppercase tracking-wider text-[#49382E]">
+                  Escolha a Profissional
+                </span>
+                <span className="block font-jakarta text-[11px] text-[#786C63]">
+                  Filtre os procedimentos por especialista ou veja todos os atendimentos do Espaço.
+                </span>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => handleSelectProfFilter('all')}
+                className={`px-3.5 py-2 rounded-full font-jakarta text-xs font-semibold transition-all cursor-pointer min-h-[38px] ${
+                  effectiveProfFilter === 'all'
+                    ? 'bg-[#49382E] text-[#FBF7F2] shadow-xs font-bold'
+                    : 'bg-[#F7EFEA] text-[#49382E] hover:bg-[#EFE2D8] border border-[#E8D9B5]'
+                }`}
+              >
+                Todas ({activeServices.length})
+              </button>
+              {activeProfessionals.map(prof => {
+                const count = activeServices.filter(s => doesProfessionalPerformService(prof, s.id)).length;
+                const isSelectedProf = effectiveProfFilter === prof.id;
+                return (
+                  <button
+                    key={prof.id}
+                    type="button"
+                    onClick={() => handleSelectProfFilter(prof.id)}
+                    className={`px-3.5 py-2 rounded-full font-jakarta text-xs font-semibold transition-all cursor-pointer min-h-[38px] flex items-center gap-2 ${
+                      isSelectedProf
+                        ? 'bg-[#D4AF37] text-[#3C2F00] shadow-xs font-bold ring-2 ring-[#D4AF37]/30'
+                        : 'bg-[#FFFFFF] text-[#49382E] hover:border-[#D4AF37] border border-[#E8D9B5]'
+                    }`}
+                  >
+                    <span
+                      className="w-2.5 h-2.5 rounded-full shrink-0"
+                      style={{ backgroundColor: prof.avatarColor || '#D4AF37' }}
+                    />
+                    <span>{getProfessionalShortName(prof)}</span>
+                    <span className="text-[10px] opacity-80">({count})</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {/* Selection Prompt Banner when user clicks "Agendar" before picking a procedure */}
         {showSelectionPrompt && !selectedServiceId && filteredServices.length > 0 && (
           <div
@@ -116,7 +196,10 @@ export const ServiceCatalog: React.FC<ServiceCatalogProps> = ({
             </p>
             <button
               type="button"
-              onClick={() => setActiveCategory('all')}
+              onClick={() => {
+                setActiveCategory('all');
+                handleSelectProfFilter('all');
+              }}
               className="px-4 py-2 rounded-full bg-[#D4AF37] hover:bg-[#E5C158] text-[#3C2F00] font-jakarta text-xs font-bold transition-all cursor-pointer"
             >
               Ver Todos os Procedimentos Disponíveis
@@ -130,6 +213,9 @@ export const ServiceCatalog: React.FC<ServiceCatalogProps> = ({
             {filteredServices.map(service => {
               const isSelected = Boolean(selectedServiceId && selectedServiceId === service.id);
               const displayTitle = getServiceDisplayTitle(service);
+              const eligibleProfs = showProfessionalFilter
+                ? getProfessionalsForService(activeProfessionals, service.id)
+                : [];
 
               return (
                 <div
@@ -194,6 +280,27 @@ export const ServiceCatalog: React.FC<ServiceCatalogProps> = ({
                         {service.description}
                       </p>
 
+                      {/* Eligible Professionals Pills */}
+                      {showProfessionalFilter && eligibleProfs.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5 mb-3">
+                          <span className="text-[10px] font-jakarta font-semibold uppercase tracking-wider text-[#786C63]">
+                            Com:
+                          </span>
+                          {eligibleProfs.map(prof => (
+                            <span
+                              key={prof.id}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FDFBF9] border border-[#E8D9B5] text-[#49382E] font-jakarta text-[10px] font-semibold"
+                            >
+                              <span
+                                className="w-2 h-2 rounded-full shrink-0"
+                                style={{ backgroundColor: prof.avatarColor || '#D4AF37' }}
+                              />
+                              {getProfessionalShortName(prof)}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
                       {/* Specs Tags */}
                       {service.specs && service.specs.length > 0 && (
                         <div className="flex flex-wrap gap-1.5 mb-4">
@@ -245,7 +352,12 @@ export const ServiceCatalog: React.FC<ServiceCatalogProps> = ({
 
                       <button
                         type="button"
-                        onClick={() => onSelectService({ ...service, title: displayTitle })}
+                        onClick={() =>
+                          onSelectService(
+                            { ...service, title: displayTitle },
+                            effectiveProfFilter !== 'all' ? effectiveProfFilter : undefined
+                          )
+                        }
                         className={`w-full py-3 rounded-full font-jakarta text-xs sm:text-[13px] font-bold transition-all flex items-center justify-center gap-2 cursor-pointer shadow-xs min-h-[46px] active:scale-[0.98] ${
                           isSelected
                             ? 'bg-[#D4AF37] text-[#3C2F00] shadow-md ring-2 ring-[#D4AF37]/50'

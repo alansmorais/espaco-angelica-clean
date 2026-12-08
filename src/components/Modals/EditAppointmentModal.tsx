@@ -1,5 +1,11 @@
 import React, { useState, useEffect } from 'react';
-import { Appointment, Service, FinishingAddon, SlotStatus } from '../../types';
+import { Appointment, Service, FinishingAddon, SlotStatus, ProfessionalProfile } from '../../types';
+import {
+  OWNER_PROFESSIONAL_ID,
+  getDefaultProfessionals,
+  resolveAppointmentProfessionalId,
+  resolveProfessionalName
+} from '../../services/professionalService';
 import {
   calculateProcedureDuration,
   OFFICIAL_DURATION_MISSING_ERROR
@@ -34,6 +40,7 @@ interface EditAppointmentModalProps {
   onSave: (updated: Appointment, options?: EditAppointmentSaveOptions) => Promise<void>;
   services?: Service[];
   addons?: FinishingAddon[];
+  professionals?: ProfessionalProfile[];
 }
 
 export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
@@ -42,8 +49,11 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
   onClose,
   onSave,
   services = [],
-  addons = []
+  addons = [],
+  professionals
 }) => {
+  const effectiveProfessionals = professionals && professionals.length > 0 ? professionals : getDefaultProfessionals();
+  const [professionalId, setProfessionalId] = useState<string>(OWNER_PROFESSIONAL_ID);
   const [clientName, setClientName] = useState('');
   const [clientPhone, setClientPhone] = useState('');
   const [clientEmail, setClientEmail] = useState('');
@@ -67,6 +77,7 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
 
   useEffect(() => {
     if (appointment && isOpen) {
+      setProfessionalId(resolveAppointmentProfessionalId(appointment));
       setClientName(appointment.clientName || '');
       setClientPhone(appointment.clientPhone || '');
       setClientEmail(appointment.clientEmail || '');
@@ -256,6 +267,8 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
 
     const updatedApt: Appointment = {
       ...appointment,
+      professionalId,
+      professionalName: resolveProfessionalName(professionalId, effectiveProfessionals),
       clientName: clientName.trim(),
       clientPhone: clientPhone.trim(),
       clientEmail: clientEmail.trim() || undefined,
@@ -392,6 +405,29 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
               placeholder="cliente@exemplo.com (opcional)"
             />
           </div>
+
+          {effectiveProfessionals.length >= 2 && (
+            <div>
+              <label className="block text-[#49382E] font-bold mb-1">Profissional / Calendário</label>
+              <select
+                value={professionalId}
+                onChange={e => setProfessionalId(e.target.value)}
+                disabled={Boolean(appointment.calendarEventId)}
+                className="w-full px-3.5 py-2.5 rounded-xl bg-[#FFFFFF] border border-[#E8D9B5] text-[#49382E] outline-none focus:border-[#D4AF37] font-semibold disabled:opacity-60 disabled:cursor-not-allowed"
+              >
+                {effectiveProfessionals.map(prof => (
+                  <option key={prof.id} value={prof.id}>
+                    {prof.name}{prof.isOwner ? ' (Calendário Oficial)' : ''}
+                  </option>
+                ))}
+              </select>
+              {Boolean(appointment.calendarEventId) && (
+                <span className="mt-1 block text-[10px] text-[#786C63]">
+                  Evento já sincronizado no Google Agenda oficial da Angélica (permanece no calendário oficial).
+                </span>
+              )}
+            </div>
+          )}
 
           <div>
             <label className="block text-[#49382E] font-bold mb-1">Procedimento *</label>

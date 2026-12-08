@@ -9,11 +9,77 @@ import {
   OWNER_PROFESSIONAL_ID
 } from '../../services/professionalService';
 import { sortByTitlePtBr } from '../../services/addonService';
+import { uploadServicePhoto, listDrivePhotos, DrivePhoto } from '../../services/emailNotificationService';
+
+const processAvatarImageFile = (
+  file: File
+): Promise<{ uploadFile: File; compactDataUrl: string }> => {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = e => {
+      const img = new Image();
+      img.onload = () => {
+        const renderToSize = (maxSide: number, quality: number) => {
+          let w = img.width;
+          let h = img.height;
+          if (w > maxSide || h > maxSide) {
+            if (w > h) {
+              h = Math.round((h * maxSide) / w);
+              w = maxSide;
+            } else {
+              w = Math.round((w * maxSide) / h);
+              h = maxSide;
+            }
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, w);
+          canvas.height = Math.max(1, h);
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return null;
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          return { canvas, dataUrl: canvas.toDataURL('image/jpeg', quality) };
+        };
+
+        const high = renderToSize(600, 0.86);
+        const compact = renderToSize(220, 0.78);
+        const fallbackDataUrl = compact?.dataUrl || high?.dataUrl || String(e.target?.result || '');
+
+        if (!high) {
+          resolve({ uploadFile: file, compactDataUrl: fallbackDataUrl });
+          return;
+        }
+        high.canvas.toBlob(
+          blob => {
+            if (blob) {
+              const safeBase = file.name.replace(/\.[^.]+$/, '') || 'profissional-foto';
+              resolve({
+                uploadFile: new File([blob], `prof-${safeBase}.jpg`, {
+                  type: 'image/jpeg',
+                  lastModified: Date.now()
+                }),
+                compactDataUrl: fallbackDataUrl
+              });
+            } else {
+              resolve({ uploadFile: file, compactDataUrl: fallbackDataUrl });
+            }
+          },
+          'image/jpeg',
+          0.86
+        );
+      };
+      img.onerror = () => reject(new Error('Não foi possível ler a imagem selecionada.'));
+      img.src = String(e.target?.result || '');
+    };
+    reader.onerror = () => reject(new Error('Falha ao carregar o arquivo de imagem.'));
+    reader.readAsDataURL(file);
+  });
+};
 
 interface TeamTabProps {
   professionals: ProfessionalProfile[];
   services: Service[];
   appointments: Appointment[];
+  adminSessionToken?: string;
   onSaveProfessionals: (nextList: ProfessionalProfile[]) => Promise<{ success: boolean; localOnly?: boolean; error?: string }>;
   onOpenProfessionalCalendar: (professionalId: string) => void;
   onOpenOwnerScheduleSettings: () => void;
@@ -24,18 +90,21 @@ export const TeamTab: React.FC<TeamTabProps> = ({
   professionals,
   services,
   appointments,
+  adminSessionToken,
   onSaveProfessionals,
   onOpenProfessionalCalendar,
   onOpenOwnerScheduleSettings,
   onOpenCreateService
 }) => {
   const [editingProf, setEditingProf] = useState<ProfessionalProfile | null>(null);
+  const [editingOwnerPhotoProf, setEditingOwnerPhotoProf] = useState<ProfessionalProfile | null>(null);
   const [isAddingNew, setIsAddingNew] = useState(false);
 
   // Form states for add/edit
   const [formName, setFormName] = useState('');
   const [formRole, setFormRole] = useState('Profissional do Espaço');
   const [formBio, setFormBio] = useState('');
+  const [formPhotoUrl, setFormPhotoUrl] = useState('');
   const [formActive, setFormActive] = useState(true);
   const [formAllServices, setFormAllServices] = useState(false);
   const [formServiceIds, setFormServiceIds] = useState<string[]>([]);
@@ -44,6 +113,13 @@ export const TeamTab: React.FC<TeamTabProps> = ({
   );
   const [formGoogleCalendarId, setFormGoogleCalendarId] = useState('');
   const [serviceSearch, setServiceSearch] = useState('');
+
+  // Photo upload & Drive picker states
+  const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
+  const [isDrivePickerOpen, setIsDrivePickerOpen] = useState(false);
+  const [drivePhotos, setDrivePhotos] = useState<DrivePhoto[]>([]);
+  const [isLoadingDrivePhotos, setIsLoadingDrivePhotos] = useState(false);
+  const [drivePhotoError, setDrivePhotoError] = useState<string | null>(null);
 
   const [isSaving, setIsSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -74,9 +150,11 @@ export const TeamTab: React.FC<TeamTabProps> = ({
     }
     setIsAddingNew(true);
     setEditingProf(null);
+    setEditingOwnerPhotoProf(null);
     setFormName('');
     setFormRole('Profissional do Espaço');
     setFormBio('');
+    setFormPhotoUrl('');
     setFormActive(true);
     setFormAllServices(false);
     setFormServiceIds([]);
@@ -87,12 +165,21 @@ export const TeamTab: React.FC<TeamTabProps> = ({
   };
 
   const openEditModal = (prof: ProfessionalProfile) => {
-    if (prof.isOwner || prof.id === OWNER_PROFESSIONAL_ID) return;
+    if (prof.isOwner || prof.id === OWNER_PROFESSIONAL_ID) {
+      setIsAddingNew(false);
+      setEditingProf(null);
+      setEditingOwnerPhotoProf(prof);
+      setFormPhotoUrl(prof.photoUrl || '');
+      setFormError(null);
+      return;
+    }
     setIsAddingNew(false);
+    setEditingOwnerPhotoProf(null);
     setEditingProf(prof);
     setFormName(prof.name);
     setFormRole(prof.role || 'Profissional do Espaço');
     setFormBio(prof.bio || '');
+    setFormPhotoUrl(prof.photoUrl || '');
     setFormActive(prof.active !== false);
     setFormAllServices(prof.allServices === true);
     setFormServiceIds(Array.isArray(prof.serviceIds) ? prof.serviceIds : []);
@@ -107,10 +194,88 @@ export const TeamTab: React.FC<TeamTabProps> = ({
   };
 
   const closeModal = () => {
-    if (isSaving) return;
+    if (isSaving || isUploadingPhoto) return;
     setIsAddingNew(false);
     setEditingProf(null);
+    setEditingOwnerPhotoProf(null);
+    setIsDrivePickerOpen(false);
     setFormError(null);
+  };
+
+  const handlePhotoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 8 * 1024 * 1024) {
+      setFormError('A foto deve ter no máximo 8MB.');
+      e.target.value = '';
+      return;
+    }
+    try {
+      setIsUploadingPhoto(true);
+      setFormError(null);
+      const { uploadFile, compactDataUrl } = await processAvatarImageFile(file);
+      const uploadRes = await uploadServicePhoto(uploadFile, adminSessionToken);
+      if (uploadRes.success && uploadRes.url) {
+        setFormPhotoUrl(uploadRes.url);
+        showNotice('Foto enviada para o Google Drive! Clique em salvar para aplicar.', 'success');
+      } else {
+        // Fallback compacto garante que a foto funcione imediatamente mesmo sem permissão no Drive
+        setFormPhotoUrl(compactDataUrl);
+        showNotice('Foto preparada em modo compacto! Clique em salvar para aplicar no perfil.', 'info');
+      }
+    } catch (err: any) {
+      setFormError(err?.message || 'Não foi possível processar a imagem selecionada.');
+    } finally {
+      setIsUploadingPhoto(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleOpenDrivePicker = async () => {
+    setIsDrivePickerOpen(true);
+    setIsLoadingDrivePhotos(true);
+    setDrivePhotoError(null);
+    try {
+      const result = await listDrivePhotos(adminSessionToken);
+      if (result.success) setDrivePhotos(result.photos || []);
+      else setDrivePhotoError(result.error || 'Não foi possível carregar as fotos do Google Drive.');
+    } catch (err: any) {
+      setDrivePhotoError(err?.message || 'Erro ao consultar pasta do Google Drive.');
+    } finally {
+      setIsLoadingDrivePhotos(false);
+    }
+  };
+
+  const handleSaveOwnerPhoto = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingOwnerPhotoProf) return;
+    setIsSaving(true);
+    setFormError(null);
+    try {
+      const nextList = professionals.map(p =>
+        p.id === editingOwnerPhotoProf.id
+          ? {
+              ...p,
+              photoUrl: formPhotoUrl.trim() || undefined,
+              updatedAt: new Date().toISOString()
+            }
+          : p
+      );
+      const res = await onSaveProfessionals(nextList);
+      if (!res.success) {
+        setFormError(res.error || 'Não foi possível salvar a foto.');
+        return;
+      }
+      showNotice(
+        res.localOnly
+          ? 'Foto da Angélica atualizada no modo preview!'
+          : 'Foto da Angélica atualizada com sucesso!',
+        res.localOnly ? 'info' : 'success'
+      );
+      setEditingOwnerPhotoProf(null);
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const toggleServiceId = (serviceId: string) => {
@@ -165,6 +330,7 @@ export const TeamTab: React.FC<TeamTabProps> = ({
           name: formName,
           role: formRole,
           bio: formBio,
+          photoUrl: formPhotoUrl,
           allServices: formAllServices,
           serviceIds: formServiceIds,
           daySchedules: formDaySchedules,
@@ -189,6 +355,7 @@ export const TeamTab: React.FC<TeamTabProps> = ({
         shortName: cleanName.split(/\s+/)[0] || cleanName,
         role: formRole.trim() || 'Profissional do Espaço',
         bio: formBio.trim(),
+        photoUrl: formPhotoUrl.trim() || undefined,
         active: formActive,
         allServices: formAllServices,
         serviceIds: formAllServices ? [] : formServiceIds,
@@ -343,12 +510,21 @@ export const TeamTab: React.FC<TeamTabProps> = ({
               <div className="space-y-3.5">
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-center gap-3 min-w-0">
-                    <div
-                      className="w-12 h-12 rounded-2xl flex items-center justify-center font-syne text-lg font-bold text-white shadow-xs shrink-0"
-                      style={{ backgroundColor: prof.avatarColor || '#D4AF37' }}
-                    >
-                      {prof.name.charAt(0).toUpperCase()}
-                    </div>
+                    {prof.photoUrl ? (
+                      <img
+                        src={prof.photoUrl}
+                        alt={prof.name}
+                        referrerPolicy="no-referrer"
+                        className="w-12 h-12 rounded-2xl object-cover border border-[#E8D9B5] shadow-xs shrink-0 bg-[#F7EFEA]"
+                      />
+                    ) : (
+                      <div
+                        className="w-12 h-12 rounded-2xl flex items-center justify-center font-syne text-lg font-bold text-white shadow-xs shrink-0"
+                        style={{ backgroundColor: prof.avatarColor || '#D4AF37' }}
+                      >
+                        {prof.name.charAt(0).toUpperCase()}
+                      </div>
+                    )}
                     <div className="min-w-0">
                       <h3 className="font-syne text-base font-bold text-[#49382E] truncate">{prof.name}</h3>
                       <p className="font-jakarta text-[11px] text-[#786C63] truncate">{prof.role}</p>
@@ -435,14 +611,24 @@ export const TeamTab: React.FC<TeamTabProps> = ({
                 </button>
 
                 {isOwner ? (
-                  <button
-                    type="button"
-                    onClick={onOpenOwnerScheduleSettings}
-                    className="w-full py-2 rounded-xl bg-[#F7EFEA] hover:bg-[#E8D3C7] text-[#49382E] font-semibold border border-[#E8D9B5] flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <span className="material-symbols-outlined text-[15px] text-[#9A7410]">schedule</span>
-                    <span>Horário Geral da Angélica (Intocado)</span>
-                  </button>
+                  <div className="space-y-2">
+                    <button
+                      type="button"
+                      onClick={() => openEditModal(prof)}
+                      className="w-full py-2 rounded-xl bg-white hover:bg-[#FBF2D5] text-[#49382E] font-bold border border-[#D4AF37] flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <span className="material-symbols-outlined text-[15px] text-[#9A7410]">photo_camera</span>
+                      <span>{prof.photoUrl ? 'Alterar Foto de Perfil' : 'Adicionar Foto de Perfil'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onOpenOwnerScheduleSettings}
+                      className="w-full py-2 rounded-xl bg-[#F7EFEA] hover:bg-[#E8D3C7] text-[#49382E] font-semibold border border-[#E8D9B5] flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <span className="material-symbols-outlined text-[15px] text-[#9A7410]">schedule</span>
+                      <span>Horário Geral da Angélica (Intocado)</span>
+                    </button>
+                  </div>
                 ) : (
                   <div className="grid grid-cols-2 gap-2">
                     <button
@@ -525,6 +711,72 @@ export const TeamTab: React.FC<TeamTabProps> = ({
             )}
 
             <form onSubmit={handleSaveForm} className="space-y-5 font-jakarta text-xs">
+              {/* Foto da Profissional */}
+              <div className="p-4 rounded-2xl bg-white border border-[#E8D9B5] space-y-3">
+                <span className="block font-bold text-[#49382E]">Foto da Profissional (exibida para a cliente)</span>
+                <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4">
+                  <div className="w-16 h-16 rounded-full overflow-hidden bg-[#F7EFEA] border-2 border-[#E8D9B5] shrink-0 relative flex items-center justify-center">
+                    {formPhotoUrl ? (
+                      <img
+                        src={formPhotoUrl}
+                        alt="Pré-visualização da profissional"
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <span className="material-symbols-outlined text-3xl text-[#A89A8C]">account_circle</span>
+                    )}
+                    {isUploadingPhoto && (
+                      <div className="absolute inset-0 bg-black/45 flex items-center justify-center">
+                        <span className="material-symbols-outlined text-white text-[20px] animate-spin">progress_activity</span>
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex-1 w-full space-y-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className={`px-3 py-1.5 rounded-lg bg-[#F7EFEA] hover:bg-[#E8D3C7] text-[#49382E] font-semibold inline-flex items-center gap-1.5 border border-[#E8D9B5] transition-colors ${isUploadingPhoto ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}>
+                        <span className={`material-symbols-outlined text-[15px] text-[#D4AF37] ${isUploadingPhoto ? 'animate-spin' : ''}`}>
+                          {isUploadingPhoto ? 'progress_activity' : 'upload'}
+                        </span>
+                        <span>{isUploadingPhoto ? 'Enviando foto...' : 'Carregar do celular / PC'}</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          onChange={handlePhotoFileChange}
+                          disabled={isUploadingPhoto}
+                          className="hidden"
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        onClick={handleOpenDrivePicker}
+                        disabled={isUploadingPhoto}
+                        className="px-3 py-1.5 rounded-lg bg-[#FBF2D5] hover:bg-[#F3E4A8] text-[#49382E] font-semibold inline-flex items-center gap-1.5 border border-[#E8D9B5] cursor-pointer disabled:opacity-60"
+                      >
+                        <span className="material-symbols-outlined text-[15px] text-[#D4AF37]">add_to_drive</span>
+                        <span>Escolher do Drive</span>
+                      </button>
+                      {formPhotoUrl && (
+                        <button
+                          type="button"
+                          onClick={() => setFormPhotoUrl('')}
+                          className="px-2.5 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 text-[11px] font-semibold border border-red-200 cursor-pointer"
+                        >
+                          Remover foto
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      type="url"
+                      value={formPhotoUrl.startsWith('data:') ? '' : formPhotoUrl}
+                      onChange={e => setFormPhotoUrl(e.target.value)}
+                      placeholder="Ou cole o link HTTPS da foto (opcional)"
+                      className="w-full px-3 py-1.5 rounded-lg bg-[#FDFBF9] text-[#49382E] border border-[#E8D9B5] outline-none focus:border-[#D4AF37]"
+                    />
+                  </div>
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <label className="block font-bold">
                   Nome da Profissional *
@@ -735,7 +987,7 @@ export const TeamTab: React.FC<TeamTabProps> = ({
                 </button>
                 <button
                   type="submit"
-                  disabled={isSaving}
+                  disabled={isSaving || isUploadingPhoto}
                   className="px-6 py-2.5 rounded-full bg-[#D4AF37] hover:bg-[#E5C158] text-[#3C2F00] font-bold shadow-sm cursor-pointer disabled:opacity-50"
                 >
                   {isSaving
@@ -746,6 +998,173 @@ export const TeamTab: React.FC<TeamTabProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Owner (Angélica) Profile Photo Modal — keeps official calendar & schedule 100% untouched */}
+      {editingOwnerPhotoProf && (
+        <div className="fixed inset-0 z-50 bg-[#49382E]/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
+          <div className="bg-[#FAF8F5] border border-[#E8D9B5] rounded-3xl max-w-lg w-full p-5 sm:p-7 shadow-2xl space-y-5">
+            <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#E8D9B5]">
+              <div>
+                <span className="font-jakarta text-[10px] uppercase tracking-widest font-bold text-[#D4AF37]">
+                  Foto de Perfil • Titular
+                </span>
+                <h3 className="font-syne text-xl font-bold text-[#49382E]">
+                  Foto da {editingOwnerPhotoProf.name}
+                </h3>
+                <p className="font-jakarta text-[11px] text-[#786C63] mt-0.5">
+                  Apenas a foto de exibição no agendamento é alterada. Sua agenda oficial e Google Agenda continuam 100% intocados.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={closeModal}
+                className="w-8 h-8 rounded-full bg-white border border-[#E8D9B5] flex items-center justify-center text-[#786C63] hover:text-[#49382E] cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-[18px]">close</span>
+              </button>
+            </div>
+
+            {formError && (
+              <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 font-jakarta text-xs font-semibold">
+                {formError}
+              </div>
+            )}
+
+            <form onSubmit={handleSaveOwnerPhoto} className="space-y-4 font-jakarta text-xs">
+              <div className="flex flex-col sm:flex-row items-center gap-4 p-4 rounded-2xl bg-white border border-[#E8D9B5]">
+                <div className="w-20 h-20 rounded-full overflow-hidden bg-[#F7EFEA] border-2 border-[#D4AF37] shrink-0 relative flex items-center justify-center">
+                  {formPhotoUrl ? (
+                    <img
+                      src={formPhotoUrl}
+                      alt={editingOwnerPhotoProf.name}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <span
+                      className="w-full h-full flex items-center justify-center text-white font-syne text-2xl font-bold"
+                      style={{ backgroundColor: editingOwnerPhotoProf.avatarColor || '#D4AF37' }}
+                    >
+                      {editingOwnerPhotoProf.name.charAt(0).toUpperCase()}
+                    </span>
+                  )}
+                  {isUploadingPhoto && (
+                    <div className="absolute inset-0 bg-black/45 flex items-center justify-center">
+                      <span className="material-symbols-outlined text-white text-[20px] animate-spin">progress_activity</span>
+                    </div>
+                  )}
+                </div>
+                <div className="flex-1 w-full space-y-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className={`px-3 py-1.5 rounded-lg bg-[#F7EFEA] hover:bg-[#E8D3C7] text-[#49382E] font-semibold inline-flex items-center gap-1.5 border border-[#E8D9B5] ${isUploadingPhoto ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}>
+                      <span className={`material-symbols-outlined text-[15px] text-[#D4AF37] ${isUploadingPhoto ? 'animate-spin' : ''}`}>
+                        {isUploadingPhoto ? 'progress_activity' : 'upload'}
+                      </span>
+                      <span>{isUploadingPhoto ? 'Enviando...' : 'Carregar do celular / PC'}</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={handlePhotoFileChange}
+                        disabled={isUploadingPhoto}
+                        className="hidden"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      onClick={handleOpenDrivePicker}
+                      disabled={isUploadingPhoto}
+                      className="px-3 py-1.5 rounded-lg bg-[#FBF2D5] hover:bg-[#F3E4A8] text-[#49382E] font-semibold inline-flex items-center gap-1.5 border border-[#E8D9B5] cursor-pointer disabled:opacity-60"
+                    >
+                      <span className="material-symbols-outlined text-[15px] text-[#D4AF37]">add_to_drive</span>
+                      <span>Escolher do Drive</span>
+                    </button>
+                    {formPhotoUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setFormPhotoUrl('')}
+                        className="px-2.5 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 text-[11px] font-semibold border border-red-200 cursor-pointer"
+                      >
+                        Remover foto
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="url"
+                    value={formPhotoUrl.startsWith('data:') ? '' : formPhotoUrl}
+                    onChange={e => setFormPhotoUrl(e.target.value)}
+                    placeholder="Ou cole o link HTTPS da foto (opcional)"
+                    className="w-full px-3 py-1.5 rounded-lg bg-[#FDFBF9] text-[#49382E] border border-[#E8D9B5] outline-none focus:border-[#D4AF37]"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-3 pt-2 border-t border-[#E8D9B5]">
+                <button
+                  type="button"
+                  disabled={isSaving}
+                  onClick={closeModal}
+                  className="px-4 py-2 rounded-full bg-[#F7EFEA] hover:bg-[#E8D3C7] text-[#49382E] font-semibold cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSaving || isUploadingPhoto}
+                  className="px-6 py-2.5 rounded-full bg-[#D4AF37] hover:bg-[#E5C158] text-[#3C2F00] font-bold shadow-sm cursor-pointer disabled:opacity-50"
+                >
+                  {isSaving ? 'Salvando...' : 'Salvar Foto'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Google Drive Photo Picker Modal */}
+      {isDrivePickerOpen && (
+        <div className="fixed inset-0 z-[80] bg-black/60 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="Escolher foto do Google Drive">
+          <div className="w-full max-w-3xl max-h-[85vh] overflow-hidden rounded-2xl bg-white border border-[#E8D9B5] shadow-2xl flex flex-col">
+            <div className="p-4 border-b border-[#E8D9B5] flex items-center justify-between gap-3">
+              <div>
+                <h3 className="font-syne text-lg font-bold text-[#49382E]">Escolher Foto do Google Drive</h3>
+                <p className="font-jakarta text-xs text-[#786C63]">Selecione uma foto da pasta oficial do Espaço</p>
+              </div>
+              <button type="button" onClick={() => setIsDrivePickerOpen(false)} className="rounded-lg p-2 hover:bg-[#F7EFEA] cursor-pointer" aria-label="Fechar seletor">✕</button>
+            </div>
+            <div className="p-4 overflow-y-auto">
+              {isLoadingDrivePhotos && <p className="text-sm text-[#786C63]">Carregando fotografias...</p>}
+              {drivePhotoError && <p className="p-3 rounded-lg bg-red-50 text-red-700 text-sm">{drivePhotoError}</p>}
+              {!isLoadingDrivePhotos && !drivePhotoError && drivePhotos.length === 0 && (
+                <p className="text-sm text-[#786C63]">Nenhuma foto encontrada na pasta oficial.</p>
+              )}
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+                {drivePhotos.map(photo => (
+                  <button
+                    key={photo.id}
+                    type="button"
+                    onClick={() => {
+                      setFormPhotoUrl(photo.url);
+                      setIsDrivePickerOpen(false);
+                    }}
+                    className="text-left rounded-xl overflow-hidden border border-[#E8D9B5] hover:border-[#D4AF37] hover:ring-2 hover:ring-[#D4AF37]/40 cursor-pointer"
+                  >
+                    <img
+                      src={photo.thumbnailUrl || photo.url}
+                      alt={photo.name}
+                      loading="lazy"
+                      referrerPolicy="no-referrer"
+                      className="w-full aspect-square object-cover bg-[#F7EFEA]"
+                    />
+                    <span className="block p-2 text-[11px] text-[#49382E] truncate" title={photo.name}>
+                      {photo.name}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
         </div>
       )}

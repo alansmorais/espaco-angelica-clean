@@ -110,6 +110,7 @@ export interface ProfessionalProfile {
   role: string;
   bio?: string;
   avatarColor: string;
+  photoUrl?: string;
   isOwner?: boolean;
   active: boolean;
   /** true = realiza todos os procedimentos ativos do catálogo; false = apenas os listados em serviceIds */

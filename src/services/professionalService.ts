@@ -172,6 +172,7 @@ export function normalizeProfessionalsList(rawList?: unknown): ProfessionalProfi
         role: String(raw.role || ownerBase.role).trim() || ownerBase.role,
         bio: typeof raw.bio === 'string' ? raw.bio.trim() : ownerBase.bio,
         avatarColor: String(raw.avatarColor || ownerBase.avatarColor).trim() || ownerBase.avatarColor,
+        photoUrl: typeof raw.photoUrl === 'string' && raw.photoUrl.trim() ? raw.photoUrl.trim() : undefined,
         isOwner: true,
         active: true,
         allServices: raw.allServices !== false,
@@ -193,6 +194,7 @@ export function normalizeProfessionalsList(rawList?: unknown): ProfessionalProfi
       role: String(raw.role || 'Profissional do Espaço').trim() || 'Profissional do Espaço',
       bio: typeof raw.bio === 'string' ? raw.bio.trim() : '',
       avatarColor: String(raw.avatarColor || AVATAR_PALETTE[byId.size % AVATAR_PALETTE.length]),
+      photoUrl: typeof raw.photoUrl === 'string' && raw.photoUrl.trim() ? raw.photoUrl.trim() : undefined,
       isOwner: false,
       active: raw.active !== false,
       allServices: raw.allServices === true,
@@ -227,6 +229,7 @@ export function createNewProfessionalProfile(
     name: string;
     role?: string;
     bio?: string;
+    photoUrl?: string;
     allServices?: boolean;
     serviceIds?: string[];
     googleCalendarId?: string;
@@ -272,6 +275,7 @@ export function createNewProfessionalProfile(
       role: String(input.role || 'Profissional do Espaço').trim() || 'Profissional do Espaço',
       bio: String(input.bio || '').trim(),
       avatarColor: color,
+      photoUrl: String(input.photoUrl || '').trim() || undefined,
       isOwner: false,
       active: true,
       allServices: input.allServices === true,

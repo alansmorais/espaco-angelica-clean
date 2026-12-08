@@ -261,17 +261,19 @@ test('1. Limite máximo de 3 profissionais no total (incluindo Angélica), prote
   assert.equal(defaults[1].id, DEFAULT_SECOND_PROFESSIONAL_ID);
   assert.equal(canAddAnotherProfessional(defaults), true);
 
-  // Add 3rd professional
+  // Add 3rd professional with profile photo
   const third = createNewProfessionalProfile(
     {
       name: 'Camila Souza',
       role: 'Manicure & Pedicure',
+      photoUrl: 'https://drive.google.com/thumbnail?id=camila123&sz=w1000',
       allServices: false,
       serviceIds: ['manicure-pedicure-trad']
     },
     defaults
   );
   assert.equal(third.ok, true);
+  assert.equal(third.profile.photoUrl, 'https://drive.google.com/thumbnail?id=camila123&sz=w1000');
   const threeProfs = [...defaults, third.profile];
   assert.equal(threeProfs.length, 3);
   assert.equal(canAddAnotherProfessional(threeProfs), false);
@@ -359,6 +361,7 @@ test('3. Apps Script: calendários independentes — Angélica e Angelina atende
       {
         id: 'angelina',
         name: 'Angelina',
+        photoUrl: 'https://drive.google.com/thumbnail?id=angelina456&sz=w1000',
         active: true,
         allServices: false,
         serviceIds: ['manicure-pedicure-trad']
@@ -389,11 +392,15 @@ test('3. Apps Script: calendários independentes — Angélica e Angelina atende
   assert.equal(saveFour.status, 'error');
   assert.match(String(saveFour.message || saveFour.error || ''), /3/);
 
-  // 3b. Public getPublicProfessionals returns all 3 professionals
+  // 3b. Public getPublicProfessionals returns all 3 professionals (including photoUrl)
   const pubProfs = post({ action: 'getPublicProfessionals' });
   assert.equal(pubProfs.status, 'success');
   assert.equal(pubProfs.professionals.length, 3);
   assert.equal(pubProfs.maxProfessionals, 3);
+  assert.equal(
+    pubProfs.professionals.find(p => p.id === 'angelina')?.photoUrl,
+    'https://drive.google.com/thumbnail?id=angelina456&sz=w1000'
+  );
 
   // 3c. Legacy row with blank Column W defaults to 'angelica'
   const fetched = post({ action: 'getAppointments', token: 'valid-admin-token', syncCalendar: false });
@@ -704,5 +711,9 @@ test('5. Wiring: UI multi-profissional conectada em App, CalendarTab, TeamTab, S
   assert.ok(teamSource.includes('MAX_PROFESSIONALS'), 'TeamTab aplica limite de 3 profissionais no total');
   assert.ok(catalogSource.includes('Escolha a Profissional'), 'Vitrine pública exibe filtro de profissionais');
   assert.ok(wizardSource.includes('Escolha a Profissional'), 'BookingWizard permite escolher entre Angélica, Angelina e 3ª profissional');
+  assert.equal(wizardSource.includes('setShowAdditionalServices(true)'), false, 'Menu de adicionais deve iniciar fechado para a cliente abrir se interessada');
+  assert.ok(teamSource.includes('Foto da Profissional'), 'TeamTab permite adicionar/alterar foto das profissionais');
+  assert.ok(wizardSource.includes('prof.photoUrl'), 'BookingWizard exibe foto da profissional quando cadastrada');
+  assert.ok(catalogSource.includes('prof.photoUrl'), 'ServiceCatalog exibe foto da profissional quando cadastrada');
   assert.ok(financialSource.includes('Profissionais que realizam este procedimento'), 'FinancialTab permite marcar quais profissionais realizam ao criar/editar procedimento');
 });

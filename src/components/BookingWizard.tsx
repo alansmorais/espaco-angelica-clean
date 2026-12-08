@@ -321,8 +321,8 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
   const selectedIsGel = !selectedIsExtension && isServiceInCategory(selectedService, 'gel');
   const supportsAddons = selectedIsGel || selectedIsExtension;
   useEffect(() => {
-    if (bookingStep === 1 && supportsAddons) setShowAdditionalServices(true);
-  }, [bookingStep, supportsAddons]);
+    setShowAdditionalServices(false);
+  }, [selectedService.id]);
 
   // Official finishing add-ons come exclusively from the server catalogue (`getServices.addons`).
   // Prices, canonical IDs, +30 min duration, and active status come from the server catalogue.
@@ -1127,12 +1127,21 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                               : 'bg-[#FFFFFF]/70 border-[#E8D9B5] hover:border-[#D4AF37]/60'
                           }`}
                         >
-                          <span
-                            className="w-9 h-9 rounded-full shrink-0 flex items-center justify-center text-white font-syne font-bold text-xs shadow-xs"
-                            style={{ backgroundColor: prof.avatarColor || '#D4AF37' }}
-                          >
-                            {getProfessionalShortName(prof).slice(0, 2).toUpperCase()}
-                          </span>
+                          {prof.photoUrl ? (
+                            <img
+                              src={prof.photoUrl}
+                              alt={prof.name}
+                              referrerPolicy="no-referrer"
+                              className="w-11 h-11 rounded-full shrink-0 object-cover border-2 border-[#E8D9B5] shadow-xs bg-[#F7EFEA]"
+                            />
+                          ) : (
+                            <span
+                              className="w-11 h-11 rounded-full shrink-0 flex items-center justify-center text-white font-syne font-bold text-xs shadow-xs"
+                              style={{ backgroundColor: prof.avatarColor || '#D4AF37' }}
+                            >
+                              {getProfessionalShortName(prof).slice(0, 2).toUpperCase()}
+                            </span>
+                          )}
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center justify-between gap-1.5">
                               <strong className="font-syne text-sm text-[#49382E] truncate">{prof.name}</strong>
@@ -1157,8 +1166,8 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                       <p className="mt-1 text-xs text-[#786C63]">Selecione um ou mais adicionais no menu abaixo. Os valores são somados automaticamente.</p>
                     </div>
                     <div className="relative">
-                      <button type="button" aria-expanded={showAdditionalServices} onClick={() => setShowAdditionalServices(value => !value)} className="flex w-full items-center justify-between gap-3 rounded-xl border border-[#D4AF37] bg-white px-4 py-3 text-left text-sm font-semibold text-[#49382E]">
-                        <span>{additionalServices.length ? `${additionalServices.length} adicional(is) selecionado(s)` : 'Selecionar adicionais'}</span>
+                      <button type="button" aria-expanded={showAdditionalServices} onClick={() => setShowAdditionalServices(value => !value)} className="flex w-full items-center justify-between gap-3 rounded-xl border border-[#D4AF37] bg-white px-4 py-3 text-left text-sm font-semibold text-[#49382E] cursor-pointer">
+                        <span>{additionalServices.length ? `${additionalServices.length} adicional(is) selecionado(s)` : 'Selecionar adicionais (opcional)'}</span>
                         <span className={`transition-transform ${showAdditionalServices ? 'rotate-180' : ''}`}>▾</span>
                       </button>
                       {showAdditionalServices && (
@@ -1217,7 +1226,16 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                 </div>
                 <div className="flex items-center gap-2 flex-wrap justify-end">
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#FDFBF9] border border-[#E8D9B5] font-jakarta text-[11px] font-semibold text-[#49382E]">
-                    <span className="w-2 h-2 rounded-full" style={{ backgroundColor: selectedProfessional.avatarColor || '#D4AF37' }} />
+                    {selectedProfessional.photoUrl ? (
+                      <img
+                        src={selectedProfessional.photoUrl}
+                        alt={selectedProfessional.name}
+                        referrerPolicy="no-referrer"
+                        className="w-4 h-4 rounded-full object-cover shrink-0"
+                      />
+                    ) : (
+                      <span className="w-2 h-2 rounded-full" style={{ backgroundColor: selectedProfessional.avatarColor || '#D4AF37' }} />
+                    )}
                     Agenda: {getProfessionalShortName(selectedProfessional)}
                   </span>
                 </div>
@@ -1682,10 +1700,19 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
 
               {/* Booking Specifications */}
               <div className="py-4 space-y-2.5 font-jakarta text-xs">
-                <div className="flex justify-between text-[#786C63]">
+                <div className="flex justify-between items-center text-[#786C63]">
                   <span>Profissional:</span>
                   <span className="text-[#49382E] font-semibold inline-flex items-center gap-1.5">
-                    <span className="w-2 h-2 rounded-full" style={{ backgroundColor: selectedProfessional.avatarColor || '#D4AF37' }} />
+                    {selectedProfessional.photoUrl ? (
+                      <img
+                        src={selectedProfessional.photoUrl}
+                        alt={selectedProfessional.name}
+                        referrerPolicy="no-referrer"
+                        className="w-5 h-5 rounded-full object-cover border border-[#E8D9B5] shrink-0"
+                      />
+                    ) : (
+                      <span className="w-2 h-2 rounded-full" style={{ backgroundColor: selectedProfessional.avatarColor || '#D4AF37' }} />
+                    )}
                     {selectedProfessional.name}
                   </span>
                 </div>

@@ -148,10 +148,19 @@ export const ServiceCatalog: React.FC<ServiceCatalogProps> = ({
                         : 'bg-[#FFFFFF] text-[#49382E] hover:border-[#D4AF37] border border-[#E8D9B5]'
                     }`}
                   >
-                    <span
-                      className="w-2.5 h-2.5 rounded-full shrink-0"
-                      style={{ backgroundColor: prof.avatarColor || '#D4AF37' }}
-                    />
+                    {prof.photoUrl ? (
+                      <img
+                        src={prof.photoUrl}
+                        alt={prof.name}
+                        referrerPolicy="no-referrer"
+                        className="w-5 h-5 rounded-full object-cover shrink-0 border border-white/80"
+                      />
+                    ) : (
+                      <span
+                        className="w-2.5 h-2.5 rounded-full shrink-0"
+                        style={{ backgroundColor: prof.avatarColor || '#D4AF37' }}
+                      />
+                    )}
                     <span>{getProfessionalShortName(prof)}</span>
                     <span className="text-[10px] opacity-80">({count})</span>
                   </button>
@@ -291,10 +300,19 @@ export const ServiceCatalog: React.FC<ServiceCatalogProps> = ({
                               key={prof.id}
                               className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FDFBF9] border border-[#E8D9B5] text-[#49382E] font-jakarta text-[10px] font-semibold"
                             >
-                              <span
-                                className="w-2 h-2 rounded-full shrink-0"
-                                style={{ backgroundColor: prof.avatarColor || '#D4AF37' }}
-                              />
+                              {prof.photoUrl ? (
+                                <img
+                                  src={prof.photoUrl}
+                                  alt={prof.name}
+                                  referrerPolicy="no-referrer"
+                                  className="w-3.5 h-3.5 rounded-full object-cover shrink-0"
+                                />
+                              ) : (
+                                <span
+                                  className="w-2 h-2 rounded-full shrink-0"
+                                  style={{ backgroundColor: prof.avatarColor || '#D4AF37' }}
+                                />
+                              )}
                               {getProfessionalShortName(prof)}
                             </span>
                           ))}

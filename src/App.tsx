@@ -1764,6 +1764,7 @@ export default function App() {
                   professionals={professionals}
                   services={services}
                   appointments={appointments}
+                  adminSessionToken={adminSessionToken}
                   onSaveProfessionals={handleSaveProfessionals}
                   onOpenProfessionalCalendar={(professionalId) => {
                     setSelectedCalendarProfessionalId(professionalId);

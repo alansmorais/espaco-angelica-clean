@@ -316,10 +316,19 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                     : 'bg-[#FDFBF9] border-[#E8D9B5] text-[#786C63] hover:bg-[#F7EFEA] hover:text-[#49382E]'
                 }`}
               >
-                <span
-                  className="w-2.5 h-2.5 rounded-full shrink-0"
-                  style={{ backgroundColor: prof.avatarColor || '#D4AF37' }}
-                />
+                {prof.photoUrl ? (
+                  <img
+                    src={prof.photoUrl}
+                    alt={prof.name}
+                    referrerPolicy="no-referrer"
+                    className="w-6 h-6 rounded-full object-cover shrink-0 border border-[#E8D9B5]"
+                  />
+                ) : (
+                  <span
+                    className="w-2.5 h-2.5 rounded-full shrink-0"
+                    style={{ backgroundColor: prof.avatarColor || '#D4AF37' }}
+                  />
+                )}
                 <span>{prof.name}</span>
                 {prof.isOwner && (
                   <span className="text-[9px] uppercase tracking-wider px-1.5 py-0.5 rounded-full bg-[#D4AF37]/25 text-[#3C2F00] font-bold">

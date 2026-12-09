@@ -14,7 +14,7 @@ import {
 export function normalizeToISODate(dateVal: unknown): string {
   if (!dateVal) return '';
   if (dateVal instanceof Date && !isNaN(dateVal.getTime())) {
-    return dateVal.toISOString().split('T')[0];
+    return dateVal.toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
   }
   const str = String(dateVal).trim();
   // Se já for AAAA-MM-DD

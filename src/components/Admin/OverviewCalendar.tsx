@@ -10,6 +10,7 @@ import {
 } from '../../services/calendarBlockFormatting';
 import { resolveAppointmentFinancialSummary } from '../../services/appointmentPriceService';
 import { groupAppointmentsIntoCombos } from '../../services/appointmentComboService';
+import { getTodaySaoPauloIso } from '../../services/manualBookingFormService';
 
 interface OverviewCalendarProps {
   appointments: Appointment[];
@@ -52,8 +53,9 @@ export const OverviewCalendar: React.FC<OverviewCalendarProps> = ({
 }) => {
   const [monthOffset, setMonthOffset] = useState(0);
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
-  const base = new Date();
-  const displayedMonth = new Date(base.getFullYear(), base.getMonth() + monthOffset, 1);
+  const todayKey = getTodaySaoPauloIso();
+  const [todayYear, todayMonth] = todayKey.split('-').map(Number);
+  const displayedMonth = new Date(todayYear, (todayMonth - 1) + monthOffset, 1);
   const year = displayedMonth.getFullYear();
   const month = displayedMonth.getMonth();
 
@@ -113,7 +115,8 @@ export const OverviewCalendar: React.FC<OverviewCalendarProps> = ({
           const allDayBlocked = dayItems.some(apt => isAllDayCalendarBlock(apt));
           const partialBlocked = !allDayBlocked && dayItems.some(apt => isPartialCalendarBlock(apt));
           const selected = selectedDate === key;
-          return <button key={key} type="button" disabled={!day} onClick={() => day && setSelectedDate(key)} className={`min-h-12 sm:min-h-14 rounded-lg border text-sm flex flex-col items-center justify-center gap-1 ${!day ? 'border-transparent' : selected ? 'border-[#D4AF37] bg-[#FBF2D5]' : 'border-[#F0E6D7] hover:bg-[#FBF7F2]'} ${count ? 'font-bold text-[#49382E]' : 'text-[#786C63]'}`}>
+          const isToday = Boolean(day && key === todayKey);
+          return <button key={key} type="button" disabled={!day} onClick={() => day && setSelectedDate(key)} className={`min-h-12 sm:min-h-14 rounded-lg border text-sm flex flex-col items-center justify-center gap-1 ${!day ? 'border-transparent' : selected ? 'border-[#D4AF37] bg-[#FBF2D5]' : isToday ? 'border-emerald-400 bg-emerald-50 font-bold text-emerald-900' : 'border-[#F0E6D7] hover:bg-[#FBF7F2]'} ${count ? 'font-bold text-[#49382E]' : 'text-[#786C63]'}`}>
             {day || ''}
             {count > 0 && <span className={`rounded-full min-w-4 px-1 text-[9px] leading-4 ${allDayBlocked ? 'bg-red-100 text-red-800' : partialBlocked ? 'bg-amber-100 text-amber-900' : 'bg-[#D4AF37] text-[#3C2F00]'}`}>{count}{allDayBlocked ? ' 🔒' : ''}</span>}
           </button>;

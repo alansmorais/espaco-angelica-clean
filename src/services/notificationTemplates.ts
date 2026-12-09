@@ -183,15 +183,30 @@ export function normalizeDateKey(rawDate?: string): string {
   return clean.replace(/[,\.\-\/]/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
+function extractExplicitYear(rawDate?: string): string {
+  const clean = String(rawDate || '').trim();
+  if (!clean) return '';
+  const iso = clean.match(/^(\d{4})-\d{1,2}-\d{1,2}/);
+  if (iso) return iso[1];
+  const dmy = clean.match(/^\d{1,2}[/.]\d{1,2}[/.](\d{4})/);
+  if (dmy) return dmy[1];
+  const anyYear = clean.match(/\b((?:19|20)\d{2})\b/);
+  return anyYear ? anyYear[1] : '';
+}
+
 /**
  * Compara se duas representações de data se referem exatamente ao mesmo dia calendário,
- * sem falsos positivos causados por substrings ou dias da semana parciais.
+ * sem falsos positivos causados por substrings, dias da semana parciais ou anos diferentes.
  */
 export function areDatesEqual(dateA?: string, dateB?: string): boolean {
   if (!dateA || !dateB) return false;
   const aTrim = dateA.trim().toLowerCase();
   const bTrim = dateB.trim().toLowerCase();
   if (aTrim === bTrim) return true;
+
+  const yearA = extractExplicitYear(aTrim);
+  const yearB = extractExplicitYear(bTrim);
+  if (yearA && yearB && yearA !== yearB) return false;
 
   const keyA = normalizeDateKey(aTrim);
   const keyB = normalizeDateKey(bTrim);

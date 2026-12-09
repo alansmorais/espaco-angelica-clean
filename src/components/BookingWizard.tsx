@@ -30,6 +30,7 @@ import {
   formatBookingDateBR,
   saveLocalClientBookingReceipt
 } from '../services/clientBookingLookupService';
+import { getSaoPauloNowParts } from '../services/agendaAvailabilityService';
 
 interface BookingWizardProps {
   selectedService: Service;
@@ -274,6 +275,11 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
     const start = timeToMinutes(slotTime);
     if (start === null) return true;
     if (!isDurationValid || !procedureDuration.totalMinutes) return true;
+
+    const spNow = getSaoPauloNowParts();
+    if (dateKey === spNow.dateIso && start <= spNow.minutesOfDay) {
+      return true;
+    }
 
     // Only reserve the actual time occupied by this procedure (plus any
     // explicitly selected additional procedures).
@@ -1513,7 +1519,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
               <div className="py-4 space-y-2.5 font-jakarta text-xs">
                 <div className="flex justify-between text-[#786C63]">
                   <span>Data Selecionada:</span>
-                  <span className="text-[#49382E] font-medium">{selectedDate}</span>
+                  <span className="text-[#49382E] font-medium">{formatBookingDateBR(selectedDate)}</span>
                 </div>
 
                 <div className="flex justify-between text-[#786C63]">

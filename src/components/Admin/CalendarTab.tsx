@@ -248,25 +248,27 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
   };
 
   const [visibleMonth, setVisibleMonth] = useState(() => {
-    const initial = /^\d{4}-\d{2}-\d{2}$/.test(String(selectedDateKey || '').trim())
-      ? new Date(`${String(selectedDateKey).trim()}T12:00:00`)
-      : new Date();
-    return new Date(initial.getFullYear(), initial.getMonth(), 1);
+    const initialIso = /^\d{4}-\d{2}-\d{2}$/.test(String(selectedDateKey || '').trim())
+      ? String(selectedDateKey).trim()
+      : getTodaySaoPauloIso();
+    const [y, m] = initialIso.split('-').map(Number);
+    return new Date(y, m - 1, 1);
   });
 
   useEffect(() => {
     const incoming = String(selectedDateKey || '').trim();
     if (/^\d{4}-\d{2}-\d{2}$/.test(incoming) && incoming !== selectedDayLabel) {
       setSelectedDayLabel(incoming);
-      const parsed = new Date(`${incoming}T12:00:00`);
-      if (!Number.isNaN(parsed.getTime())) {
-        setVisibleMonth(new Date(parsed.getFullYear(), parsed.getMonth(), 1));
+      const [y, m] = incoming.split('-').map(Number);
+      if (y && m) {
+        setVisibleMonth(new Date(y, m - 1, 1));
       }
     }
   }, [selectedDateKey]);
 
   const formatDate = (date: Date) => date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0') + '-' + String(date.getDate()).padStart(2, '0');
-  const selectedDate = new Date(selectedDayLabel + 'T12:00:00');
+  const [selY, selM, selD] = selectedDayLabel.split('-').map(Number);
+  const selectedDate = new Date(selY, (selM || 1) - 1, selD || 1, 12, 0, 0);
   const daysHeader = Array.from({ length: 5 }, (_, i) => {
     const date = new Date(selectedDate);
     date.setDate(date.getDate() + i - 2);

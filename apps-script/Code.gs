@@ -9,6 +9,7 @@
 var TARGET_SPREADSHEET_ID = "1dB23gq_EiQtCT-TQcdEK1yHV0lk5X0TkkIZKbnqTRs0";
 // Use the same existing Drive folder that feeds the official portfolio gallery.
 var PHOTO_FOLDER_ID = "1JGypjL9OqGL5i2OUrjiGMKxkWD11YuAw";
+var STUDIO_TIMEZONE = "America/Sao_Paulo";
 
 function buildDriveImageUrl_(fileId, size) {
   var id = String(fileId || "").trim();
@@ -1214,7 +1215,8 @@ function buildServiceDurationLookup_() {
 }
 
 function getCalendarBusySlotsForPublic_() {
-  var tz = Session.getScriptTimeZone() || "America/Sao_Paulo";  var now = new Date();
+  var tz = STUDIO_TIMEZONE;
+  var now = new Date();
   var rangeStartKey = Utilities.formatDate(now, tz, "yyyy-MM-dd");
   var rangeEndKey = addDaysToIsoDateKey_(rangeStartKey, 366);
   var rangeStart = new Date(rangeStartKey + "T00:00:00-03:00");
@@ -2514,6 +2516,72 @@ function saveClientProfile(profile) {
   return { status: "success", saved: true, clientId: id };
   } finally {
     lock.releaseLock();
+  }
+}
+
+/**
+ * Garante que o telefone, nome, e-mail e data de nascimento da cliente sejam salvos
+ * permanentemente na aba 'Perfis de Clientes' assim que uma reserva real é concluída,
+ * preservando eventuais campos administrativos/anamnese já preenchidos.
+ * Deve ser chamada apenas dentro de um fluxo que já detenha o ScriptLock.
+ */
+function upsertClientProfileFromBooking_(bookingInfo) {
+  try {
+    if (!bookingInfo || typeof bookingInfo !== "object") return;
+    var name = String(bookingInfo.clientName || "").trim();
+    var phone = String(bookingInfo.clientPhone || "").trim();
+    var phoneKey = normalizeClientPhoneKey(phone);
+    if (!name || !phoneKey || phoneKey.length < 8) return;
+
+    var email = String(bookingInfo.clientEmail || "").trim();
+    var birthDate = bookingInfo.clientBirthDate ? normalizeBirthDateToISO(bookingInfo.clientBirthDate) : "";
+    var initials = name.split(/\s+/).map(function(part) { return part.charAt(0); }).slice(0, 2).join("").toUpperCase();
+
+    var sheet = getOrCreateClientsSheet();
+    var rows = sheet.getDataRange().getValues();
+    for (var i = 1; i < rows.length; i++) {
+      if (normalizeClientPhoneKey(rows[i][1]) === phoneKey || phonesMatch(rows[i][1], phoneKey)) {
+        var existing = {};
+        try {
+          existing = JSON.parse(String(rows[i][2] || "{}"));
+        } catch (parseErr) {
+          existing = {};
+        }
+        if (!existing || typeof existing !== "object" || Array.isArray(existing)) existing = {};
+        var existingId = String(rows[i][0] || existing.id || ("client-" + phoneKey)).trim();
+        var merged = {};
+        Object.keys(existing).forEach(function(k) { merged[k] = existing[k]; });
+        merged.id = existingId;
+        if (!merged.updatedManually || !String(merged.name || "").trim()) {
+          merged.name = name;
+          merged.initials = initials;
+        }
+        if (!merged.updatedManually || !String(merged.phone || "").trim()) {
+          merged.phone = phone;
+        }
+        if (email && isValidEmail(email) && (!merged.updatedManually || !String(merged.email || "").trim())) {
+          merged.email = email;
+        }
+        if (birthDate && (!merged.updatedManually || !String(merged.birthDate || "").trim())) {
+          merged.birthDate = birthDate;
+        }
+        sheet.getRange(i + 1, 1, 1, 4).setValues([[existingId, phoneKey, JSON.stringify(merged), new Date()]]);
+        return;
+      }
+    }
+
+    var newId = "client-" + phoneKey;
+    var created = {
+      id: newId,
+      name: name,
+      initials: initials,
+      phone: phone,
+      email: email && isValidEmail(email) ? email : "",
+      birthDate: birthDate || ""
+    };
+    sheet.getRange(sheet.getLastRow() + 1, 1, 1, 4).setValues([[newId, phoneKey, JSON.stringify(created), new Date()]]);
+  } catch (clientUpsertErr) {
+    console.error("Failed to upsert client profile from booking: " + clientUpsertErr);
   }
 }
 
@@ -4393,6 +4461,14 @@ function doPost(e) {
       var errorsList = [];
 
       if (!isE2EExecution) {
+        // 10.5 Salva automaticamente o telefone e dados cadastrais na aba 'Perfis de Clientes'
+        upsertClientProfileFromBooking_({
+          clientName: clientName,
+          clientPhone: clientPhone,
+          clientEmail: data.clientEmail ? String(data.clientEmail).trim() : "",
+          clientBirthDate: data.clientBirthDate ? String(data.clientBirthDate).trim() : ""
+        });
+
         // 11.0 Alarme repetitivo no iPhone via Pushover Emergency Priority (não bloqueia a gravação se falhar)
         pushoverResult = sendPushoverNewBookingAlarm_({
           clientName: clientName,
@@ -4769,7 +4845,7 @@ function fetchAppointmentsFromSheet(calendarSyncMeta) {
   var durationLookup = buildServiceDurationLookup_();
   var priceLookup = buildServicePriceLookup_();
   var appointments = [];
-  var tz = Session.getScriptTimeZone() || "America/Sao_Paulo";
+  var tz = STUDIO_TIMEZONE;
 
   for (var i = 1; i < values.length; i++) {
     var row = values[i];

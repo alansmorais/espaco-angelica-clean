@@ -75,18 +75,20 @@ export function buildOfficialPreBookingWhatsAppMessage(data: PreBookingTemplateD
  * Modelo padrão oficial de confirmação enviada pelo painel administrativo para a cliente.
  */
 export const OFFICIAL_ADMIN_CONFIRMATION_WHATSAPP_TEMPLATE = [
-  'Olá, {cliente}! 💕',
+  'Olá, {cliente}!',
   '',
-  'Seu agendamento está confirmado!',
+  'Seu agendamento está *confirmado!*',
   '',
-  '📅 Data: {data}',
-  '⏰ Horário: {horario}',
-  '💅 Procedimento: {servico}',
+  '*Data:* {data}',
+  '*Horário:* {horario}',
+  '*Procedimento:* {servico}',
   '',
-  'Até breve! ✨',
+  '*Valor podendo surgir alterações caso necessite adicionais.*',
   '',
-  'Espaço Angelica do Carmo',
-  'Felicidade é fazer as unhas. 💖'
+  'Até breve!',
+  '',
+  '*Espaço Angelica do Carmo*',
+  '_Felicidade é fazer as unhas !_'
 ].join('\n');
 
 export function buildAdminConfirmationWhatsAppMessage(

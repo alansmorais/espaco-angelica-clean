@@ -3,6 +3,7 @@ import { BRAND_ASSETS } from '../data/mockData';
 
 interface HeaderPublicProps {
   onOpenBooking: () => void;
+  onOpenMyBookings?: () => void;
   onOpenAdmin: () => void;
   onOpenAbout: () => void;
   onOpenFAQ: () => void;
@@ -13,6 +14,7 @@ interface HeaderPublicProps {
 
 export const HeaderPublic: React.FC<HeaderPublicProps> = ({
   onOpenBooking,
+  onOpenMyBookings,
   onOpenAdmin,
   onOpenAbout,
   onOpenFAQ,
@@ -73,6 +75,14 @@ export const HeaderPublic: React.FC<HeaderPublicProps> = ({
             >
               Agendamento Online
             </button>
+            {onOpenMyBookings && (
+              <button
+                onClick={onOpenMyBookings}
+                className="px-3 py-1.5 rounded-full font-jakarta text-[13px] text-[#49382E] font-semibold hover:bg-[#FFFFFF] transition-all cursor-pointer"
+              >
+                Meus Agendamentos
+              </button>
+            )}
             <button
               onClick={onOpenAbout}
               className="px-3 py-1.5 rounded-full font-jakarta text-[13px] text-[#786C63] hover:text-[#49382E] hover:bg-[#FFFFFF] transition-all cursor-pointer"
@@ -163,6 +173,19 @@ export const HeaderPublic: React.FC<HeaderPublicProps> = ({
                 </div>
                 <span className="material-symbols-outlined text-[18px]">chevron_right</span>
               </button>
+
+              {onOpenMyBookings && (
+                <button
+                  onClick={() => handleNavClick(onOpenMyBookings)}
+                  className="w-full min-h-[48px] flex items-center justify-between p-3.5 rounded-xl bg-[#FDFBF9] hover:bg-[#F7EFEA] border border-[#D4AF37]/60 text-[#49382E] font-jakarta text-sm font-semibold cursor-pointer text-left active:scale-[0.99] transition-transform"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <span className="material-symbols-outlined text-[#D4AF37] text-[20px]">fact_check</span>
+                    <span>Consultar Meu Agendamento</span>
+                  </div>
+                  <span className="material-symbols-outlined text-[18px] text-[#786C63]">chevron_right</span>
+                </button>
+              )}
 
               <button
                 onClick={() => handleNavClick(onOpenServices)}

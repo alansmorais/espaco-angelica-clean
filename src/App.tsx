@@ -100,6 +100,7 @@ import { ManualBookingModal } from './components/Modals/ManualBookingModal';
 import { BlockScheduleModal, BlockScheduleData } from './components/Modals/BlockScheduleModal';
 import { NewClientModal } from './components/Modals/NewClientModal';
 import { NewBookingBellModal } from './components/Modals/NewBookingBellModal';
+import { MyBookingsModal } from './components/Modals/MyBookingsModal';
 import { PublicAnamnesePage } from './components/Public/PublicAnamnesePage';
 import { AnamneseType } from './types';
 import { parseBlockTimeRange } from './services/calendarBlockFormatting';
@@ -889,6 +890,7 @@ export default function App() {
     }
   });
   const [faqModalOpen, setFaqModalOpen] = useState<boolean>(false);
+  const [myBookingsModalOpen, setMyBookingsModalOpen] = useState<boolean>(false);
   const [manualBookingModalOpen, setManualBookingModalOpen] = useState<boolean>(false);
   const [manualBookingInitialDate, setManualBookingInitialDate] = useState<string | undefined>(undefined);
   const [manualBookingInitialTime, setManualBookingInitialTime] = useState<string | undefined>(undefined);
@@ -1292,6 +1294,7 @@ export default function App() {
             studioWhatsApp={String(whatsappConfig?.phone || '')}
             studioCityLabel={studioAddress.city ? [studioAddress.city, studioAddress.state].filter(Boolean).join(' • ') : ''}
             onOpenBooking={handleOpenBookingFromCta}
+            onOpenMyBookings={() => setMyBookingsModalOpen(true)}
             onOpenAdmin={handleOpenAdminAccess}
             onOpenAbout={() => setAboutModalOpen(true)}
             onOpenFAQ={() => setFaqModalOpen(true)}
@@ -1306,6 +1309,7 @@ export default function App() {
             {/* Hero Section with Official Gold Logo and Badges */}
             <HeroSection
               onStartBooking={handleOpenBookingFromCta}
+              onOpenMyBookings={() => setMyBookingsModalOpen(true)}
               onViewServices={() => {
                 const el = document.getElementById('catalogo-vitrine');
                 el?.scrollIntoView({ behavior: 'smooth' });
@@ -1331,6 +1335,7 @@ export default function App() {
                 timeSlots={timeSlots}
                 blacklist={blacklist}
                 studioAddress={studioAddress}
+                studioWhatsApp={String(whatsappConfig?.phone || '')}
                 paymentConfig={paymentConfig}
                 services={activeServices}
                 addons={finishingAddons}
@@ -1723,6 +1728,15 @@ export default function App() {
           const el = document.getElementById('wizard-agendamento');
           el?.scrollIntoView({ behavior: 'smooth' });
         }}
+      />
+
+      <MyBookingsModal
+        isOpen={myBookingsModalOpen}
+        onClose={() => setMyBookingsModalOpen(false)}
+        services={services}
+        addons={finishingAddons}
+        paymentConfig={paymentConfig}
+        studioWhatsApp={String(whatsappConfig?.phone || '')}
       />
 
       {manualBookingModalOpen && (

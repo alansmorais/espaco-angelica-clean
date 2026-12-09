@@ -26,6 +26,10 @@ import {
   doesIntervalFitOperatingHours,
   formatDateOverrideIntervals
 } from '../services/scheduleOverrideService';
+import {
+  formatBookingDateBR,
+  saveLocalClientBookingReceipt
+} from '../services/clientBookingLookupService';
 
 interface BookingWizardProps {
   selectedService: Service;
@@ -34,6 +38,7 @@ interface BookingWizardProps {
   timeSlots?: TimeSlotConfig[];
   blacklist?: BlacklistEntry[];
   studioAddress?: StudioAddressConfig;
+  studioWhatsApp?: string;
   paymentConfig?: PaymentConfig;
   services?: Service[];
   addons?: FinishingAddon[];
@@ -51,6 +56,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
   timeSlots = [],
   blacklist = [],
   studioAddress = { street: '', number: '', neighborhood: '', city: '', state: '', fullAddress: '', mapsUrl: '', wazeUrl: '' },
+  studioWhatsApp,
   paymentConfig = { pixKey: '', pixBeneficiary: '', depositAmount: 40 },
   services = [],
   addons = [],
@@ -197,6 +203,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
   const [pixCopyError, setPixCopyError] = useState<boolean>(false);
   const [receiptFileName, setReceiptFileName] = useState<string | null>(null);
   const [bookingWhatsAppModal, setBookingWhatsAppModal] = useState<boolean>(false);
+  const [hasClickedWhatsApp, setHasClickedWhatsApp] = useState<boolean>(false);
   const [confirmedAppointment, setConfirmedAppointment] = useState<Appointment | null>(null);
   const [isSubmittingBooking, setIsSubmittingBooking] = useState<boolean>(false);
   const [submissionError, setSubmissionError] = useState<string | null>(null);
@@ -611,9 +618,11 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
       const dispatchResult = await triggerNewPreBookingEmailNotification(newAppointment);
 
       if (dispatchResult.success && dispatchResult.persisted === true) {
+        saveLocalClientBookingReceipt(newAppointment);
         onBookingConfirmed(newAppointment);
         setConfirmedAppointment(newAppointment);
         setSubmissionError(null);
+        setHasClickedWhatsApp(false);
         setBookingWhatsAppModal(true);
       } else {
         if (dispatchResult.conflict || dispatchResult.code === 'SLOT_UNAVAILABLE') {
@@ -1656,55 +1665,117 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
         </div>
       </div>
 
-      {/* Booking Success Modal */}
-      {bookingWhatsAppModal && (
-        <div className="fixed inset-0 z-50 bg-[#49382E]/60 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="bg-[#FFFFFF] p-6 sm:p-8 rounded-3xl max-w-md w-full border border-[#E8D9B5] shadow-2xl text-center space-y-4">
-            <div className="w-16 h-16 rounded-full bg-emerald-100 text-emerald-700 mx-auto flex items-center justify-center border border-emerald-300">
-              <span className="material-symbols-outlined text-[36px]">check_circle</span>
+      {/* Booking Success Modal — Comprovante de Registro + Passo Final Obrigatório no WhatsApp */}
+      {bookingWhatsAppModal && (() => {
+        const displayDateBR = formatBookingDateBR(confirmedAppointment?.date || selectedDate);
+        const displayTime = confirmedAppointment?.time || selectedTime;
+        const displayEndTime = procedureDuration.totalMinutes
+          ? calculateEndTime(displayTime, procedureDuration.totalMinutes)
+          : null;
+        const displayServiceTitle = confirmedAppointment?.serviceTitle || selectedService.title;
+        const displayProtocol = confirmedAppointment?.id || persistedAppointmentId || '';
+        const isSystemTestBooking = Boolean(
+          confirmedAppointment?.status === 'teste_sistema' ||
+          (confirmedAppointment?.id && confirmedAppointment.id.startsWith('test-')) ||
+          (confirmedAppointment?.clientName && confirmedAppointment.clientName.toLowerCase().includes('teste_sistema')) ||
+          (clientName && clientName.toLowerCase().includes('teste_sistema'))
+        );
+        const officialWaHref = buildOfficialWhatsAppUrl(
+          {
+            clientName: confirmedAppointment?.clientName || clientName,
+            serviceTitle: displayServiceTitle,
+            servicePrice: confirmedAppointment?.servicePrice || selectedService.priceFormatted,
+            date: displayDateBR,
+            time: displayTime,
+            depositAmount: confirmedAppointment?.depositAmount || depositValue,
+            remainingBalance: balanceRemaining,
+            paymentMode: confirmedAppointment?.paymentMode || effectivePaymentMode,
+            pixKey: paymentConfig.pixKey,
+            pixBeneficiary: paymentConfig.pixBeneficiary,
+            depositPercent: paymentConfig.depositAmount,
+            notes: [confirmedAppointment?.notes || clientNotes, confirmedAppointment?.customRequest || customRequest]
+              .map(value => String(value || '').trim())
+              .filter(Boolean)
+              .join(' • ') || undefined
+          },
+          studioWhatsApp || '5512974062241'
+        );
+
+        return (
+        <div className="fixed inset-0 z-50 bg-[#49382E]/70 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-[#FFFFFF] p-5 sm:p-7 rounded-3xl max-w-md w-full border-2 border-[#D4AF37] shadow-2xl text-center space-y-4 my-auto">
+            <div className="flex flex-col items-center gap-2">
+              <div className="w-16 h-16 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center border-2 border-emerald-300 shadow-xs">
+                <span className="material-symbols-outlined text-[38px]">verified</span>
+              </div>
+              <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-300 text-emerald-800 font-jakarta text-[10px] uppercase tracking-wider font-extrabold">
+                <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                Agendamento Registrado no Sistema
+              </span>
             </div>
 
             <div>
-              <h3 className="font-syne text-2xl text-[#49382E] font-bold">Pré-Agendamento Registrado!</h3>
-              <p className="font-jakarta text-xs sm:text-sm text-[#786C63] mt-1.5 leading-relaxed">
-                Sua solicitação para <strong>{selectedDate} às {selectedTime}</strong> ({selectedService.title}) foi salva no sistema.
+              <h3 className="font-syne text-xl sm:text-2xl text-[#49382E] font-bold leading-tight">
+                Pré-Agendamento Registrado!
+              </h3>
+              <p className="font-jakarta text-xs text-[#786C63] mt-1 leading-relaxed">
+                Seu horário já está salvo na agenda oficial do Espaço Angélica do Carmo.
               </p>
+              {displayProtocol && (
+                <span className="inline-block mt-1.5 px-2.5 py-0.5 rounded-md bg-[#FDFBF9] border border-[#E8D9B5] font-mono text-[11px] font-bold text-[#49382E]">
+                  Protocolo: {displayProtocol}
+                </span>
+              )}
             </div>
 
-            <div className="py-2.5 px-3.5 rounded-xl bg-[#F7EFEA] border border-[#E8D9B5] text-xs text-[#49382E] text-left space-y-1">
-              <div className="font-bold flex items-center justify-between">
-                <span>Status: Pendente de Conferência</span>
-                <span className="text-[#D4AF37]">
-                  {(confirmedAppointment?.paymentMode || effectivePaymentMode) === 'pre_pagamento_100'
-                    ? 'Pré-pagamento (100%)'
-                    : 'Sinal (40%)'}
-                  : R$ {formatBRL(depositValue)}
+            {/* Structured Registration Receipt */}
+            <div className="p-3.5 rounded-2xl bg-[#FDFBF9] border border-[#E8D9B5] text-xs text-[#49382E] text-left space-y-1.5">
+              <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-[#E8D9B5]/80">
+                <span className="text-[10px] uppercase tracking-wider font-bold text-[#9A7410]">
+                  Comprovante do Registro
                 </span>
+                <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold">
+                  Aguardando Pix
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-[#786C63]">Cliente:</span>
+                <strong className="text-right">{confirmedAppointment?.clientName || clientName}</strong>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-[#786C63]">Procedimento:</span>
+                <strong className="text-right">{displayServiceTitle}</strong>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-[#786C63]">Data:</span>
+                <strong>{displayDateBR}</strong>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-[#786C63]">Horário:</span>
+                <strong>
+                  {displayTime}{displayEndTime ? ` às ${displayEndTime}` : ''}
+                  {procedureDuration.formatted ? ` (${procedureDuration.formatted})` : ''}
+                </strong>
+              </div>
+              <div className="pt-1.5 mt-1 border-t border-[#E8D9B5]/80 flex items-center justify-between text-[11px]">
+                <span className="text-[#786C63]">
+                  {(confirmedAppointment?.paymentMode || effectivePaymentMode) === 'pre_pagamento_100'
+                    ? 'Pré-pagamento (100%):'
+                    : 'Sinal (40%):'}
+                </span>
+                <strong className="text-[#D4AF37] text-xs">R$ {formatBRL(depositValue)}</strong>
               </div>
               <div className="text-[11px] text-[#786C63] flex items-center justify-between">
                 <span>Total: R$ {formatBRL(servicePrice)}</span>
                 <span>Saldo no dia: R$ {formatBRL(balanceRemaining)}</span>
               </div>
               <div className="text-[11px] text-[#786C63] pt-0.5">
-                Chave PIX: <strong>12974062241</strong> • Titular: <strong>Angelica do Carmo Costa Santos</strong>
+                Chave PIX: <strong>{paymentConfig.pixKey || '12974062241'}</strong> • Titular: <strong>{paymentConfig.pixBeneficiary || 'Angelica do Carmo Costa Santos'}</strong>
               </div>
             </div>
 
-            <p className="font-jakarta text-[11px] text-[#786C63] text-left leading-relaxed">
-              Obrigada, <strong>{clientName}</strong>! Seu horário está reservado mediante{' '}
-              {(confirmedAppointment?.paymentMode || effectivePaymentMode) === 'pre_pagamento_100'
-                ? 'o pré-pagamento integral'
-                : 'o sinal de 40%'}
-              . Envie seu comprovante para que possamos confirmar seu atendimento.
-            </p>
-
-            {/* Optional WhatsApp Button or Safe Test Indicator */}
-            {Boolean(
-              confirmedAppointment?.status === 'teste_sistema' ||
-              (confirmedAppointment?.id && confirmedAppointment.id.startsWith('test-')) ||
-              (confirmedAppointment?.clientName && confirmedAppointment.clientName.toLowerCase().includes('teste_sistema')) ||
-              (clientName && clientName.toLowerCase().includes('teste_sistema'))
-            ) ? (
+            {/* Mandatory-feeling WhatsApp Final Step or Safe Test Indicator */}
+            {isSystemTestBooking ? (
               <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs font-semibold space-y-1">
                 <div className="flex items-center justify-center gap-1.5 text-amber-800">
                   <span className="material-symbols-outlined text-[18px]">security</span>
@@ -1715,52 +1786,75 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                 </p>
               </div>
             ) : (
-              <div className="pt-2 space-y-2">
+              <div className="p-4 rounded-2xl bg-emerald-50/90 border-2 border-[#25D366] text-left space-y-3">
+                <div className="space-y-1">
+                  <span className="inline-flex items-center gap-1 font-jakarta text-[10px] uppercase tracking-wider font-extrabold text-emerald-900">
+                    <span className="material-symbols-outlined text-[15px] text-[#25D366]">priority_high</span>
+                    Último passo para confirmar sua vaga
+                  </span>
+                  <p className="font-jakarta text-xs text-[#2F3E35] leading-relaxed">
+                    Toque no botão verde abaixo para <strong>enviar sua confirmação pronta no WhatsApp da Angélica</strong> junto com o comprovante do Pix.
+                  </p>
+                </div>
+
                 <a
-                  href={buildOfficialWhatsAppUrl({
-                    clientName: confirmedAppointment?.clientName || clientName,
-                    serviceTitle: confirmedAppointment?.serviceTitle || selectedService.title,
-                    servicePrice: confirmedAppointment?.servicePrice || selectedService.priceFormatted,
-                    date: confirmedAppointment?.date || selectedDate,
-                    time: confirmedAppointment?.time || selectedTime,
-                    depositAmount: confirmedAppointment?.depositAmount || depositValue,
-                    remainingBalance: balanceRemaining,
-                    paymentMode: confirmedAppointment?.paymentMode || effectivePaymentMode,
-                    pixKey: paymentConfig.pixKey,
-                    pixBeneficiary: paymentConfig.pixBeneficiary,
-                    depositPercent: paymentConfig.depositAmount,
-                    notes: [confirmedAppointment?.notes || clientNotes, confirmedAppointment?.customRequest || customRequest]
-                      .map(value => String(value || '').trim())
-                      .filter(Boolean)
-                      .join(' • ') || undefined
-                  })}
+                  href={officialWaHref}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="w-full py-3 px-4 rounded-full bg-[#25D366] hover:bg-[#20bd5a] text-white font-jakarta text-xs sm:text-sm font-bold transition-all shadow-md flex items-center justify-center gap-2 cursor-pointer active:scale-95 min-h-[46px]"
+                  onClick={() => setHasClickedWhatsApp(true)}
+                  className="w-full py-3.5 px-4 rounded-full bg-[#25D366] hover:bg-[#1ebe5d] text-white font-jakarta text-sm font-extrabold transition-all shadow-[0_10px_24px_rgba(37,211,102,0.4)] flex items-center justify-center gap-2 cursor-pointer active:scale-95 min-h-[52px]"
                 >
-                  <span className="material-symbols-outlined text-[20px]">chat</span>
-                  <span>Enviar mensagem pelo WhatsApp</span>
+                  <span className="material-symbols-outlined text-[22px]">chat</span>
+                  <span>Enviar Confirmação no WhatsApp Agora</span>
                 </a>
 
-                <p className="text-[10px] text-[#786C63] text-center leading-tight">
-                  Abre o WhatsApp com a mensagem oficial e política do Espaço pronta para você revisar e enviar.
-                </p>
+                {hasClickedWhatsApp ? (
+                  <p className="text-[11px] text-emerald-800 font-semibold text-center flex items-center justify-center gap-1">
+                    <span className="material-symbols-outlined text-[15px]">check_circle</span>
+                    <span>WhatsApp aberto! Envie a mensagem e o comprovante para concluir.</span>
+                  </p>
+                ) : (
+                  <p className="text-[10px] text-emerald-900/80 text-center leading-tight">
+                    A mensagem já vai preenchida com sua data, horário e procedimento — basta tocar em enviar no WhatsApp.
+                  </p>
+                )}
               </div>
             )}
 
-            <button
-              type="button"
-              onClick={() => {
-                setBookingWhatsAppModal(false);
-                setIsSubmittingBooking(false);
-              }}
-              className="w-full py-2.5 rounded-full bg-[#F7EFEA] hover:bg-[#E8D9B5] text-[#49382E] font-jakarta text-xs font-semibold transition-all cursor-pointer border border-[#E8D9B5]"
-            >
-              Continuar Navegando no Site
-            </button>
+            {hasClickedWhatsApp || isSystemTestBooking ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setBookingWhatsAppModal(false);
+                  setIsSubmittingBooking(false);
+                  onClose?.();
+                }}
+                className="w-full py-2.5 rounded-full bg-[#49382E] hover:bg-[#362921] text-white font-jakarta text-xs font-bold transition-all cursor-pointer"
+              >
+                Concluir e Voltar ao Site
+              </button>
+            ) : (
+              <div className="pt-1 space-y-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBookingWhatsAppModal(false);
+                    setIsSubmittingBooking(false);
+                    onClose?.();
+                  }}
+                  className="text-[11px] text-[#786C63] hover:text-[#49382E] underline underline-offset-2 font-jakarta cursor-pointer"
+                >
+                  Já enviei no WhatsApp / Fechar
+                </button>
+                <p className="text-[10px] text-[#A39A90] font-jakarta">
+                  Você também pode conferir este agendamento a qualquer momento em “Consultar meu agendamento”.
+                </p>
+              </div>
+            )}
           </div>
         </div>
-      )}
+        );
+      })()}
     </section>
   );
 };

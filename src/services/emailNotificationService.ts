@@ -1047,6 +1047,41 @@ export async function lookupPublicClientByPhone(phone: string): Promise<{ succes
   }
 }
 
+export async function lookupPublicAppointmentsByPhone(phone: string): Promise<{
+  success: boolean;
+  found: boolean;
+  clientName?: string;
+  appointments: Appointment[];
+  error?: string;
+}> {
+  const url = getNotificationWebhookUrl();
+  if (!url) {
+    return {
+      success: false,
+      found: false,
+      appointments: [],
+      error: 'Consulta de agendamentos indisponível neste ambiente.'
+    };
+  }
+  try {
+    const data = await postAppsScriptAction(url, 'lookupPublicAppointmentsByPhone', { phone });
+    const rawList = Array.isArray(data.appointments) ? (data.appointments as Appointment[]) : [];
+    return {
+      success: true,
+      found: data.found === true || rawList.length > 0,
+      clientName: data.clientName ? String(data.clientName) : undefined,
+      appointments: rawList
+    };
+  } catch (error: any) {
+    return {
+      success: false,
+      found: false,
+      appointments: [],
+      error: error?.message || 'Não foi possível consultar seus agendamentos no momento.'
+    };
+  }
+}
+
 export async function fetchRemoteClients(authToken?: string): Promise<{ success: boolean; clients: ClientProfile[]; error?: string }> {
   try {
     const data = await callScheduleAction('getClients', {}, authToken);

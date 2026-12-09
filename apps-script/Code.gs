@@ -1800,14 +1800,15 @@ function buildWhatsAppConfirmationText(data) {
       .replace(/{sinal}/g, deposit);
   }
 
-  return "Olá, " + String(data.clientName || "") + "! 💕\n\n" +
-    "Seu agendamento está confirmado!\n\n" +
-    "📅 Data: " + formattedDate + "\n" +
-    "⏰ Horário: " + String(data.time || "Horário agendado") + "\n" +
-    "💅 Procedimento: " + String(data.serviceTitle || "Procedimento") + "\n\n" +
-    "Até breve! ✨\n\n" +
-    "Espaço Angelica do Carmo\n" +
-    "Felicidade é fazer as unhas. 💖";
+  return "Olá, " + String(data.clientName || "") + "!\n\n" +
+    "Seu agendamento está *confirmado!*\n\n" +
+    "*Data:* " + formattedDate + "\n" +
+    "*Horário:* " + String(data.time || "Horário agendado") + "\n" +
+    "*Procedimento:* " + String(data.serviceTitle || "Procedimento") + "\n\n" +
+    "*Valor podendo surgir alterações caso necessite adicionais.*\n\n" +
+    "Até breve!\n\n" +
+    "*Espaço Angelica do Carmo*\n" +
+    "_Felicidade é fazer as unhas !_";
 }
 
 /**
@@ -2248,6 +2249,106 @@ function lookupPublicClientByPhone(phoneValue) {
   };
 }
 
+/**
+ * Consulta pública segura de "Meus Agendamentos" pelo WhatsApp da cliente.
+ * Retorna apenas os agendamentos ativos (hoje e futuros) pertencentes exatamente ao telefone informado,
+ * sem expor dados de terceiros, anamnese ou observações privadas.
+ */
+function lookupPublicAppointmentsByPhone(phoneValue) {
+  var phoneKey = normalizeClientPhoneKey(phoneValue);
+  if (phoneKey.length < 8 || phoneKey.length > 15) {
+    return { status: "error", success: false, message: "Informe um número de WhatsApp válido com DDD." };
+  }
+
+  var sheet = getOfficialSheet();
+  if (!sheet) {
+    return { status: "error", success: false, message: "Agenda oficial indisponível no momento." };
+  }
+
+  var rows = sheet.getDataRange().getValues();
+  var todayIso = Utilities.formatDate(new Date(), STUDIO_TIMEZONE, "yyyy-MM-dd");
+  var results = [];
+  var resolvedName = "";
+
+  for (var i = 1; i < rows.length; i++) {
+    var row = rows[i];
+    if (!phonesMatch(row[2], phoneKey)) continue;
+
+    var rawStatus = String(row[8] || "pendente_pix").trim().toLowerCase();
+    if (rawStatus === "bloqueado" || rawStatus === "cancelado" || rawStatus === "teste_sistema") continue;
+
+    var dateIso = normalizeBookingDate(row[5]);
+    if (!dateIso || dateIso < todayIso) continue;
+
+    var timeStr = normalizeBookingTime(row[6]);
+    var clientName = String(row[1] || "").trim();
+    if (!resolvedName && clientName) resolvedName = clientName;
+
+    var serviceId = String(row[15] || "").trim();
+    var serviceTitle = String(row[4] || "").trim();
+    var addServiceIds = [];
+    try {
+      addServiceIds = row[13] ? JSON.parse(String(row[13])) : [];
+      if (!Array.isArray(addServiceIds)) addServiceIds = [];
+    } catch (e) {
+      addServiceIds = [];
+    }
+
+    var totalDur = 0;
+    try {
+      var mainDur = serviceId
+        ? getServiceDurationMinutes(serviceId, "")
+        : getServiceDurationMinutes("", serviceTitle);
+      if (mainDur && mainDur > 0) totalDur += mainDur;
+      for (var ai = 0; ai < addServiceIds.length; ai++) {
+        var addId = String(addServiceIds[ai] || "").trim();
+        var finishingAddon = resolveOfficialFinishingAddon_(addId, true);
+        if (finishingAddon) {
+          totalDur += Number(finishingAddon.durationMinutes || FINISHING_ADDON_DURATION_MINUTES);
+        } else {
+          var addDur = getServiceDurationMinutes(addId, "");
+          if (addDur && addDur > 0) totalDur += addDur;
+        }
+      }
+    } catch (durErr) {}
+
+    var dateParts = dateIso.split("-");
+    var dateBR = dateParts.length === 3 ? (dateParts[2] + "/" + dateParts[1] + "/" + dateParts[0]) : dateIso;
+    var depositAmount = Number(row[7] || 0);
+    var depositStatus = (rawStatus === "confirmado" || rawStatus === "concluido") ? "liquidado" : "pendente";
+
+    results.push({
+      id: String(row[9] || ("apt-sheet-" + i)),
+      clientName: clientName,
+      clientPhone: String(row[2] || "").trim(),
+      serviceId: serviceId || undefined,
+      additionalServiceIds: addServiceIds,
+      serviceTitle: serviceTitle,
+      serviceDuration: totalDur > 0 ? (totalDur + " min") : "",
+      date: dateBR,
+      dateIso: dateIso,
+      time: timeStr || String(row[6] || "").trim(),
+      status: rawStatus || "pendente_pix",
+      depositAmount: isFinite(depositAmount) ? depositAmount : 0,
+      depositStatus: depositStatus
+    });
+  }
+
+  results.sort(function(a, b) {
+    var dCmp = String(a.dateIso || "").localeCompare(String(b.dateIso || ""));
+    if (dCmp !== 0) return dCmp;
+    return String(a.time || "").localeCompare(String(b.time || ""));
+  });
+
+  return {
+    status: "success",
+    success: true,
+    found: results.length > 0,
+    clientName: resolvedName,
+    appointments: results
+  };
+}
+
 function normalizeClientPhoneKey(value) {
   var digits = String(value || "").replace(/\D/g, "");
   // Trata prefixo internacional brasileiro +55
@@ -2624,7 +2725,7 @@ function doPost(e) {
 
     // Agendamento público: usa validações de cliente, catálogo, data, horário,
     // concorrência e duplicidade abaixo. Ações administrativas continuam exigindo token.
-    var isPublicBooking = data.action === "createBooking" || data.action === "getPublicSchedule" || data.action === "getPublicAvailability" || data.action === "getPublicStudioAddress" || data.action === "getPublicPaymentConfig" || data.action === "getPublicGalleryPhotos" || data.action === "getServices" || data.action === "lookupPublicClientByPhone" || data.action === "createAdminSession" || data.action === "submitPublicAnamnese";
+    var isPublicBooking = data.action === "createBooking" || data.action === "getPublicSchedule" || data.action === "getPublicAvailability" || data.action === "getPublicStudioAddress" || data.action === "getPublicPaymentConfig" || data.action === "getPublicGalleryPhotos" || data.action === "getServices" || data.action === "lookupPublicClientByPhone" || data.action === "lookupPublicAppointmentsByPhone" || data.action === "createAdminSession" || data.action === "submitPublicAnamnese";
     if (!isPublicBooking) {
       var tokenProvided = data.token || data.authToken || data.key || (e.parameter && e.parameter.token);
       var auth = validateAuthorization(tokenProvided);
@@ -2653,6 +2754,7 @@ function doPost(e) {
     if (data.action === "getPublicPaymentConfig") return responseJSON(getPublicPaymentConfigData());
     if (data.action === "getPublicGalleryPhotos") return responseJSON(getPublicGalleryPhotosData());
     if (data.action === "lookupPublicClientByPhone") return responseJSON(lookupPublicClientByPhone(data.phone));
+    if (data.action === "lookupPublicAppointmentsByPhone") return responseJSON(lookupPublicAppointmentsByPhone(data.phone));
     if (data.action === "submitPublicAnamnese") return responseJSON(submitPublicAnamnese(data));
 
     if (data.action === "getPublicSchedule") {    return responseJSON(getPublicScheduleData());  }    // Persistent weekly schedule and date/time blocks.

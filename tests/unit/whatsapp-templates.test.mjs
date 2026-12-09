@@ -65,29 +65,34 @@ test('buildOfficialWhatsAppUrl creates properly encoded wa.me URL', () => {
 test('admin confirmation WhatsApp template matches exact approved message with real line breaks', () => {
   // Verify real newlines and no literal \n
   assert.strictEqual(OFFICIAL_ADMIN_CONFIRMATION_WHATSAPP_TEMPLATE.includes('\\n'), false, 'Must not contain escaped \\n');
-  assert.strictEqual(OFFICIAL_ADMIN_CONFIRMATION_WHATSAPP_TEMPLATE.split('\n').length, 12, 'Must have 12 lines');
+  assert.strictEqual(OFFICIAL_ADMIN_CONFIRMATION_WHATSAPP_TEMPLATE.split('\n').length, 14, 'Must have 14 lines');
 
   const filled = buildAdminConfirmationWhatsAppMessage({
-    clientName: 'Ana Santos',
-    serviceTitle: 'Blindagem em Gel',
-    date: '2026-11-22',
-    time: '10:30'
+    clientName: 'Maria de Fátima',
+    serviceTitle: 'Manicure e Pedicure Tradicional',
+    date: '2026-12-08',
+    time: '14:15',
+    servicePrice: 'R$ 70,00',
+    depositAmount: 28
   });
 
   const expected = [
-    'Olá, Ana Santos! 💕',
+    'Olá, Maria de Fátima!',
     '',
-    'Seu agendamento está confirmado!',
+    'Seu agendamento está *confirmado!*',
     '',
-    '📅 Data: 22/11/2026',
-    '⏰ Horário: 10:30',
-    '💅 Procedimento: Blindagem em Gel',
+    '*Data:* 08/12/2026',
+    '*Horário:* 14:15',
+    '*Procedimento:* Manicure e Pedicure Tradicional',
     '',
-    'Até breve! ✨',
+    '*Valor podendo surgir alterações caso necessite adicionais.*',
     '',
-    'Espaço Angelica do Carmo',
-    'Felicidade é fazer as unhas. 💖'
+    'Até breve!',
+    '',
+    '*Espaço Angelica do Carmo*',
+    '_Felicidade é fazer as unhas !_'
   ].join('\n');
 
   assert.strictEqual(filled, expected);
+  assert.strictEqual(filled.includes('R$'), false, 'Confirmation message must not include price/value');
 });

@@ -3,11 +3,13 @@ import React from 'react';
 interface HeroSectionProps {
   onStartBooking: () => void;
   onViewServices: () => void;
+  onOpenMyBookings?: () => void;
 }
 
 export const HeroSection: React.FC<HeroSectionProps> = ({
   onStartBooking,
-  onViewServices
+  onViewServices,
+  onOpenMyBookings
 }) => {
   return (
     <section className="relative w-full px-4 sm:px-8 lg:px-12 pt-12 sm:pt-16 pb-10 sm:pb-16 overflow-hidden bg-gradient-to-b from-[#FBF7F2] via-[#FDFBF9] to-[#F7EFEA]/40">
@@ -59,6 +61,17 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
             <span>Ver Procedimentos &amp; Valores</span>
           </button>
         </div>
+
+        {onOpenMyBookings && (
+          <button
+            type="button"
+            onClick={onOpenMyBookings}
+            className="mt-3.5 inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#FBF2D5]/80 hover:bg-[#FBF2D5] border border-[#E8D9B5] text-[#49382E] font-jakarta text-xs font-semibold transition-all cursor-pointer active:scale-95"
+          >
+            <span className="material-symbols-outlined text-[16px] text-[#D4AF37]">fact_check</span>
+            <span>Já agendou? Consultar meu agendamento</span>
+          </button>
+        )}
 
         {/* Trust Badges Strip */}
         <div className="w-full grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-3 mt-8 sm:mt-12 pt-6 sm:pt-8 border-t border-[#E8D9B5] text-left">

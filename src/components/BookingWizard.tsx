@@ -201,7 +201,6 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
   const [clientNotes, setClientNotes] = useState<string>('');
   const [copiedPix, setCopiedPix] = useState<boolean>(false);
   const [pixCopyError, setPixCopyError] = useState<boolean>(false);
-  const [receiptFileName, setReceiptFileName] = useState<string | null>(null);
   const [bookingWhatsAppModal, setBookingWhatsAppModal] = useState<boolean>(false);
   const [hasClickedWhatsApp, setHasClickedWhatsApp] = useState<boolean>(false);
   const [confirmedAppointment, setConfirmedAppointment] = useState<Appointment | null>(null);
@@ -462,13 +461,6 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
     setTimeout(() => setPixCopyError(false), 4000);
   };
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      setReceiptFileName(file.name);
-    }
-  };
-
 
 
   const handleConfirmBooking = async () => {
@@ -605,7 +597,6 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
       requiresFullPrepayment: isInadimplente,
       isBlacklisted: isInadimplente,
       recurrence: recurrenceConfig,
-      receiptFileName: receiptFileName || undefined,
       clientInitials: finalName
         .split(' ')
         .map(n => n[0])
@@ -1420,32 +1411,13 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                           : 'Copiar Chave Pix'}
                       </span>
                     </button>
-
-                    <label className={`w-full sm:w-auto px-4 py-2.5 sm:py-3 rounded-full border text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer min-h-[46px] active:scale-95 ${
-                      receiptFileName
-                        ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
-                        : 'bg-[#FFFFFF] text-[#49382E] border-[#E8D9B5] hover:bg-[#FDFBF9]'
-                    }`}>
-                      <span className="material-symbols-outlined text-[18px] text-[#D4AF37]">
-                        {receiptFileName ? 'check_circle' : 'attach_file'}
-                      </span>
-                      <span className="truncate max-w-[150px]">
-                        {receiptFileName ? receiptFileName : 'Selecionar Comprovante'}
-                      </span>
-                      <input
-                        type="file"
-                        accept="image/*,application/pdf"
-                        onChange={handleFileUpload}
-                        className="hidden"
-                      />
-                    </label>
                   </div>
                 </div>
 
                 <div className="p-2.5 rounded-lg bg-[#FFFFFF] border border-[#E8D9B5] text-[11px] text-[#786C63] flex items-center gap-2">
                   <span className="material-symbols-outlined text-[#D4AF37] text-[16px] shrink-0">info</span>
                   <span>
-                    O pagamento é conferido manualmente pela profissional no extrato bancário. Ao abrir o WhatsApp, você também pode compartilhar a imagem do comprovante.
+                    O pagamento é conferido manualmente pela profissional no extrato bancário. Após confirmar o agendamento, envie o comprovante do Pix diretamente no WhatsApp da Angélica.
                   </span>
                 </div>
               </div>

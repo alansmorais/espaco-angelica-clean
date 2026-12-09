@@ -19,20 +19,21 @@ test('buildOfficialPreBookingWhatsAppMessage generates approved client booking t
   });
 
   const expected = [
-    'Olá! 😊 Tudo bem?',
+    'Olá! Tudo bem?',
     '',
     'Meu nome é Maria Silva e acabei de realizar um agendamento pelo site do Espaço Angélica do Carmo Unhas',
     '',
-    '💅 Procedimento: Alongamento em Fibra Slim',
-    '📅 Data: 20/11/2026',
-    '🕒 Horário: 14:00',
+    'Procedimento: Alongamento em Fibra Slim',
+    'Data: 20/11/2026',
+    'Horário: 14:00',
     '',
     'Observação: ',
     '',
-    'Aguardo a confirmação do espaço. Desde já, agradeço pela atenção! ❤️'
+    'Aguardo a confirmação do espaço. Desde já, agradeço pela atenção!'
   ].join('\n');
 
   assert.strictEqual(msg, expected);
+  assert.strictEqual(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(msg), false, 'Pre-booking confirmation message must not contain emojis');
 
   const msgWithNotes = buildOfficialPreBookingWhatsAppMessage({
     clientName: 'Maria Silva',
@@ -43,7 +44,7 @@ test('buildOfficialPreBookingWhatsAppMessage generates approved client booking t
     notes: 'Prefiro formato amendoado'
   });
   assert.ok(msgWithNotes.includes('Observação: Prefiro formato amendoado'));
-  assert.ok(msgWithNotes.includes('📅 Data: 20/11/2026'));
+  assert.ok(msgWithNotes.includes('Data: 20/11/2026'));
 });
 
 test('buildOfficialWhatsAppUrl creates properly encoded wa.me URL', () => {

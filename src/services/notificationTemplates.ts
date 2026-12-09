@@ -57,17 +57,17 @@ export function buildOfficialPreBookingWhatsAppMessage(data: PreBookingTemplateD
   const observation = String(data.notes || '').trim();
 
   return [
-    'Olá! 😊 Tudo bem?',
+    'Olá! Tudo bem?',
     '',
     `Meu nome é ${data.clientName} e acabei de realizar um agendamento pelo site do Espaço Angélica do Carmo Unhas`,
     '',
-    `💅 Procedimento: ${data.serviceTitle}`,
-    `📅 Data: ${formattedDate}`,
-    `🕒 Horário: ${data.time}`,
+    `Procedimento: ${data.serviceTitle}`,
+    `Data: ${formattedDate}`,
+    `Horário: ${data.time}`,
     '',
     `Observação: ${observation}`,
     '',
-    'Aguardo a confirmação do espaço. Desde já, agradeço pela atenção! ❤️'
+    'Aguardo a confirmação do espaço. Desde já, agradeço pela atenção!'
   ].join('\n');
 }
 

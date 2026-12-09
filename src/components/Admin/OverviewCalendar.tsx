@@ -9,6 +9,7 @@ import {
   formatCalendarBlockExplanation
 } from '../../services/calendarBlockFormatting';
 import { resolveAppointmentFinancialSummary } from '../../services/appointmentPriceService';
+import { groupAppointmentsIntoCombos } from '../../services/appointmentComboService';
 
 interface OverviewCalendarProps {
   appointments: Appointment[];
@@ -76,6 +77,10 @@ export const OverviewCalendar: React.FC<OverviewCalendarProps> = ({
   const selectedAppointments = selectedDate ? (byDay.get(Number(selectedDate.split('-')[2])) || []) : [];
   const selectedBlocks = selectedAppointments.filter(apt => apt.status === 'bloqueado');
   const selectedBookings = selectedAppointments.filter(apt => apt.status !== 'bloqueado');
+  const selectedBookingGroups = useMemo(
+    () => groupAppointmentsIntoCombos(selectedBookings, services, addons),
+    [selectedBookings, services, addons]
+  );
 
   return (
     <section className="rounded-2xl bg-white border border-[#E8D9B5] p-4 sm:p-6 shadow-xs">
@@ -98,7 +103,13 @@ export const OverviewCalendar: React.FC<OverviewCalendarProps> = ({
         {cells.map((day, index) => {
           const key = day ? `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}` : `empty-${index}`;
           const dayItems = day ? (byDay.get(day) || []) : [];
-          const count = dayItems.length;
+          const dayBlocksCount = dayItems.filter(apt => apt.status === 'bloqueado').length;
+          const dayBookingsCount = groupAppointmentsIntoCombos(
+            dayItems.filter(apt => apt.status !== 'bloqueado'),
+            services,
+            addons
+          ).length;
+          const count = dayBlocksCount + dayBookingsCount;
           const allDayBlocked = dayItems.some(apt => isAllDayCalendarBlock(apt));
           const partialBlocked = !allDayBlocked && dayItems.some(apt => isPartialCalendarBlock(apt));
           const selected = selectedDate === key;
@@ -139,22 +150,38 @@ export const OverviewCalendar: React.FC<OverviewCalendarProps> = ({
             </div>
           </div>;
         })}
-        {selectedBookings.map(apt => {
-          const financial = resolveAppointmentFinancialSummary(apt, services, addons);
+        {selectedBookingGroups.map(group => {
+          const singleFinancial = !group.isCombo ? resolveAppointmentFinancialSummary(group.primary, services, addons) : null;
+          const totalFormatted = group.isCombo ? group.totalPriceFormatted : singleFinancial?.totalFormatted;
+          const hasDiscount = group.isCombo ? group.hasDiscount : Boolean(singleFinancial?.hasDiscount);
+          const discountFormatted = group.isCombo ? group.discountFormatted : singleFinancial?.discountFormatted;
+          const depositAmount = group.isCombo ? group.totalDepositAmount : (singleFinancial?.depositAmount || 0);
+          const depositFormatted = group.isCombo ? group.totalDepositFormatted : (singleFinancial?.depositFormatted || '');
           return (
-            <div key={apt.id} className="w-full flex flex-wrap items-center justify-between gap-3 text-left rounded-xl p-3 mb-2 bg-[#FBF7F2] border border-[#E8D9B5]">
+            <div key={group.id} className="w-full flex flex-wrap items-center justify-between gap-3 text-left rounded-xl p-3 mb-2 bg-[#FBF7F2] border border-[#E8D9B5]">
               <span className="min-w-0 flex-1">
-                <span className="block font-jakarta text-xs font-bold text-[#49382E] truncate">{apt.clientName} · {apt.serviceTitle}</span>
-                <span className="block font-jakarta text-[11px] text-[#786C63]">
-                  {apt.time} · {apt.status}
-                  {financial.totalFormatted && (
+                <span className="flex flex-wrap items-center gap-1.5 font-jakarta text-xs font-bold text-[#49382E]">
+                  <span className="truncate">{group.clientName}</span>
+                  {group.isCombo && (
+                    <span className="px-2 py-0.5 rounded-full bg-[#FBF2D5] border border-[#D4AF37]/60 text-[#6B5000] text-[10px] font-bold shrink-0">
+                      Combo • {group.procedureCount} proc.
+                    </span>
+                  )}
+                  <span className="font-semibold text-[#5C4B3E]">· {group.combinedServiceTitle}</span>
+                </span>
+                <span className="block font-jakarta text-[11px] text-[#786C63] mt-0.5">
+                  {group.timeRangeLabel}
+                  {group.totalDurationFormatted ? ` (${group.totalDurationFormatted})` : ''} · {group.status}
+                  {totalFormatted && (
                     <strong className="text-[#49382E]">
-                      {' '}· Total: {financial.totalFormatted}
-                      {financial.hasDiscount && financial.discountFormatted ? ` (Desc. -${financial.discountFormatted})` : ''}
+                      {' '}· Total: {totalFormatted}
+                      {hasDiscount && discountFormatted ? ` (Desc. -${discountFormatted})` : ''}
                     </strong>
                   )}
-                  {financial.depositAmount > 0 && (
-                    <span className="text-[#9A7410]"> (Sinal: {financial.depositFormatted})</span>
+                  {depositAmount > 0 && (
+                    <span className="text-[#9A7410]">
+                      {' '}({group.paymentMode === 'pre_pagamento_100' ? 'Pix 100%' : 'Sinal'}: {depositFormatted})
+                    </span>
                   )}
                 </span>
               </span>
@@ -162,7 +189,7 @@ export const OverviewCalendar: React.FC<OverviewCalendarProps> = ({
                 {onEditAppointment && (
                   <button
                     type="button"
-                    onClick={() => onEditAppointment(apt)}
+                    onClick={() => onEditAppointment(group.primary)}
                     className="inline-flex items-center gap-1 rounded-full bg-white border border-[#D4AF37] px-3 py-1 text-xs font-bold text-[#3C2F00] hover:bg-[#FBF2D5] cursor-pointer"
                   >
                     <span className="material-symbols-outlined text-[14px] text-[#9A7410]">edit</span>

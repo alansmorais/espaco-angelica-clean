@@ -16,6 +16,10 @@ import { EditBlockModal } from '../Modals/EditBlockModal';
 import { getTodaySaoPauloIso } from '../../services/manualBookingFormService';
 import { resolveAppointmentFinancialSummary } from '../../services/appointmentPriceService';
 import {
+  AppointmentComboGroup,
+  groupAppointmentsIntoCombos
+} from '../../services/appointmentComboService';
+import {
   computeDayAvailabilitySummary,
   computeNextUpcomingAppointmentCountdown,
   formatMinutesDurationPtBr
@@ -35,9 +39,9 @@ interface CalendarTabProps {
   dateOverrides?: DateScheduleOverride[];
   services?: Service[];
   addons?: FinishingAddon[];
-  onUpdateAppointment?: (apt: Appointment, options?: EditAppointmentSaveOptions) => Promise<void> | void;
+  onUpdateAppointment?: (apt: Appointment, options?: EditAppointmentSaveOptions & { skipRefresh?: boolean }) => Promise<void> | void;
   onSaveEditedBlock?: (updatedBlock: Appointment) => Promise<void> | void;
-  onDeleteAppointment?: (apt: Appointment) => Promise<void>;
+  onDeleteAppointment?: (apt: Appointment, options?: { skipRefresh?: boolean }) => Promise<void>;
   onSyncCalendar?: () => Promise<void> | void;
   isSyncingCalendar?: boolean;
 }
@@ -84,23 +88,49 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
     setTimeout(() => setActionNotice(null), 4000);
   };
 
-  // Find selected appointment if any
-  const selectedAppointment = appointments.find(a => a.id === selectedSlotKey) || null;
+  // Group active bookings into combos across all dates
+  const allBookingCombos = useMemo(
+    () =>
+      groupAppointmentsIntoCombos(
+        appointments.filter(a => a.status !== 'cancelado' && a.status !== 'bloqueado'),
+        services,
+        addons
+      ),
+    [appointments, services, addons]
+  );
 
-  // Real counts derived from actual data
-  const confirmedCount = appointments.filter(a => a.status === 'confirmado').length;
-  const pendingCount = appointments.filter(a => a.status === 'pendente_pix').length;
-  const completedCount = appointments.filter(a => a.status === 'concluido').length;
+  // Find selected block or selected combo group if any
+  const selectedBlock = appointments.find(a => a.status === 'bloqueado' && a.id === selectedSlotKey) || null;
+  const selectedComboGroup: AppointmentComboGroup | null =
+    !selectedBlock && selectedSlotKey
+      ? allBookingCombos.find(
+          g => g.id === selectedSlotKey || g.appointments.some(a => a.id === selectedSlotKey)
+        ) || null
+      : null;
+  const selectedAppointment = selectedBlock || selectedComboGroup?.primary || null;
 
-  const handleFinalizeAppointment = (apt: Appointment) => {
-    if (onUpdateAppointment) {
-      onUpdateAppointment({
-        ...apt,
-        status: 'concluido',
-        depositStatus: 'liquidado'
-      });
-      showNotice(`Atendimento de ${apt.clientName} finalizado e marcado como concluído.`);
+  // Real counts derived from actual data (combos counted once)
+  const confirmedCount = allBookingCombos.filter(g => g.status === 'confirmado').length;
+  const pendingCount = allBookingCombos.filter(g => g.status === 'pendente_pix').length;
+  const completedCount = allBookingCombos.filter(g => g.status === 'concluido').length;
+
+  const handleFinalizeCombo = async (group: AppointmentComboGroup) => {
+    if (!onUpdateAppointment) return;
+    for (let i = 0; i < group.appointments.length; i++) {
+      await onUpdateAppointment(
+        {
+          ...group.appointments[i],
+          status: 'concluido',
+          depositStatus: 'liquidado'
+        },
+        { skipRefresh: i < group.appointments.length - 1 }
+      );
     }
+    showNotice(
+      group.isCombo
+        ? `Combo de ${group.clientName} (${group.procedureCount} procedimentos) finalizado e marcado como concluído.`
+        : `Atendimento de ${group.clientName} finalizado e marcado como concluído.`
+    );
   };
 
   const handleSaveEditedAppointment = async (updated: Appointment, options?: EditAppointmentSaveOptions) => {
@@ -146,24 +176,50 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
     }
   };
 
+  const handleDeleteCombo = async (group: AppointmentComboGroup) => {
+    if (!group.isCombo) {
+      await handleDeleteAppointment(group.primary);
+      return;
+    }
+    const confirmMsg = `Deseja excluir permanentemente o combo de ${group.clientName} (${group.procedureCount} procedimentos: ${group.combinedServiceTitle}) em ${group.date} (${group.timeRangeLabel})?`;
+    if (!onDeleteAppointment || !confirm(confirmMsg)) {
+      return;
+    }
+    try {
+      for (let i = 0; i < group.appointments.length; i++) {
+        await onDeleteAppointment(group.appointments[i], { skipRefresh: i < group.appointments.length - 1 });
+      }
+      setSelectedSlotKey(null);
+      showNotice(`Combo de ${group.clientName} (${group.appointments.length} procedimentos) excluído.`);
+    } catch (err: any) {
+      showNotice(err.message || 'Não foi possível excluir o combo.');
+    }
+  };
+
   const [isDispatchingWa, setIsDispatchingWa] = useState(false);
 
-  const handleDispatchConfirmationWhatsApp = async (apt: Appointment) => {
+  const handleDispatchConfirmationWhatsApp = async (group: AppointmentComboGroup) => {
     setIsDispatchingWa(true);
     try {
-      const res = await sendAppointmentWhatsAppConfirmation(apt);
+      const res = await sendAppointmentWhatsAppConfirmation(group.syntheticAppointment);
       if (onUpdateAppointment) {
-        onUpdateAppointment({
-          ...apt,
-          whatsappStatus: res.status === 'sent' ? 'enviado' : res.status === 'simulated' ? 'simulado' : 'falha',
-          whatsappSentAt: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }),
-          whatsappLastMessage: res.previewText || res.message
-        });
+        const sentAt = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+        for (let i = 0; i < group.appointments.length; i++) {
+          await onUpdateAppointment(
+            {
+              ...group.appointments[i],
+              whatsappStatus: res.status === 'sent' ? 'enviado' : res.status === 'simulated' ? 'simulado' : 'falha',
+              whatsappSentAt: sentAt,
+              whatsappLastMessage: res.previewText || res.message
+            },
+            { skipRefresh: i < group.appointments.length - 1 }
+          );
+        }
       }
       if (res.status !== 'sent' && res.fallbackUrl && typeof window !== 'undefined') {
         window.open(res.fallbackUrl, '_blank');
       }
-      showNotice(res.message || `Confirmação de agendamento disparada via WhatsApp para ${apt.clientName}!`);
+      showNotice(res.message || `Confirmação de agendamento disparada via WhatsApp para ${group.clientName}!`);
     } catch {
       showNotice('Erro ao disparar confirmação via WhatsApp.');
     } finally {
@@ -171,8 +227,8 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
     }
   };
 
-  const handleSendReminderWhatsApp = (apt: Appointment) => {
-    const phoneDigits = apt.clientPhone.replace(/\D/g, '');
+  const handleSendReminderWhatsApp = (group: AppointmentComboGroup) => {
+    const phoneDigits = group.clientPhone.replace(/\D/g, '');
     if (!phoneDigits) {
       alert('Número de telefone não informado para esta cliente.');
       return;
@@ -180,12 +236,12 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
     const cleanPhone = phoneDigits.startsWith('55') ? phoneDigits : `55${phoneDigits}`;
     const msg = encodeURIComponent(
       buildAdminConfirmationWhatsAppMessage({
-        clientName: apt.clientName,
-        serviceTitle: apt.serviceTitle,
-        date: apt.date,
-        time: apt.time,
-        servicePrice: apt.servicePrice,
-        depositAmount: apt.depositAmount
+        clientName: group.clientName,
+        serviceTitle: group.combinedServiceTitle,
+        date: group.date,
+        time: group.startTime,
+        servicePrice: group.totalPriceFormatted || group.primary.servicePrice,
+        depositAmount: group.totalDepositAmount
       })
     );
     window.open(`https://wa.me/${cleanPhone}?text=${msg}`, '_blank');
@@ -225,6 +281,33 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
     .filter(a => a.status !== 'cancelado' && areDatesEqual(a.date, selectedDayLabel))
     .sort((a, b) => String(a.time || '').localeCompare(String(b.time || '')));
   const selectedDayBlocks = dayAppointments.filter(a => a.status === 'bloqueado');
+  const dayBookingGroups = useMemo(
+    () =>
+      groupAppointmentsIntoCombos(
+        dayAppointments.filter(a => a.status !== 'bloqueado'),
+        services,
+        addons
+      ),
+    [dayAppointments, services, addons]
+  );
+  const dayTimelineEntries = useMemo(() => {
+    const entries: Array<
+      | { kind: 'block'; sortKey: string; block: Appointment }
+      | { kind: 'booking'; sortKey: string; group: AppointmentComboGroup }
+    > = [
+      ...selectedDayBlocks.map(block => ({
+        kind: 'block' as const,
+        sortKey: String(block.time || '00:00'),
+        block
+      })),
+      ...dayBookingGroups.map(group => ({
+        kind: 'booking' as const,
+        sortKey: String(group.startTime || '00:00'),
+        group
+      }))
+    ];
+    return entries.sort((a, b) => a.sortKey.localeCompare(b.sortKey));
+  }, [selectedDayBlocks, dayBookingGroups]);
 
   const dayAvailability = useMemo(
     () =>
@@ -387,10 +470,17 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                   const date = day ? formatDate(new Date(visibleMonth.getFullYear(), visibleMonth.getMonth(), day)) : '';
                   const isPastDay = Boolean(date && date < todayKey);
                   const items = day ? appointments.filter(a => a.status !== 'cancelado' && areDatesEqual(a.date, date)) : [];
+                  const dayBlocksCount = items.filter(a => a.status === 'bloqueado').length;
+                  const dayCombosCount = groupAppointmentsIntoCombos(
+                    items.filter(a => a.status !== 'bloqueado'),
+                    services,
+                    addons
+                  ).length;
+                  const badgeCount = dayBlocksCount + dayCombosCount;
                   const allDayBlocked = items.some(a => isAllDayCalendarBlock(a));
                   const partialBlocked = !allDayBlocked && items.some(a => isPartialCalendarBlock(a));
                   return <button key={i} type="button" disabled={!day} onClick={() => { if (day) { handleSelectDay(date); } }} title={isPastDay ? 'Dia anterior — clique para visualizar ou editar' : undefined} className={`min-h-14 rounded-lg border flex flex-col items-center justify-center gap-1 transition-colors ${!day ? 'border-transparent' : date === selectedDayLabel ? 'bg-[#FBF2D5] border-[#D4AF37] font-bold text-[#3C2F00] cursor-pointer' : date === todayKey ? 'bg-emerald-50 border-emerald-400 font-bold cursor-pointer' : isPastDay ? 'bg-[#F9F6F2] text-[#786C63] border-[#E8DFD3] hover:bg-[#F3EBE0] cursor-pointer' : 'border-[#E8D9B5] hover:bg-[#F7EFEA] cursor-pointer'}`}>
-                    {day || ''}{items.length > 0 && <span className={`text-[10px] rounded-full px-1.5 ${allDayBlocked ? 'bg-red-100 text-red-800' : partialBlocked ? 'bg-amber-100 text-amber-900' : 'bg-[#D4AF37] text-[#3C2F00]'}`}>{items.length}{allDayBlocked ? ' 🔒' : ''}</span>}
+                    {day || ''}{badgeCount > 0 && <span className={`text-[10px] rounded-full px-1.5 ${allDayBlocked ? 'bg-red-100 text-red-800' : partialBlocked ? 'bg-amber-100 text-amber-900' : 'bg-[#D4AF37] text-[#3C2F00]'}`}>{badgeCount}{allDayBlocked ? ' 🔒' : ''}</span>}
                   </button>;
                 })}
               </div>
@@ -426,79 +516,109 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                     )}
                   </div>
                 </div>
-                {dayAppointments.length === 0 ? <p className="text-xs text-[#786C63]">Nenhum agendamento nesta data.</p> : dayAppointments.map(a => {
-                  const isBlock = a.status === 'bloqueado';
-                  const unclassified = isUnclassifiedCalendarBlock(a);
-                  const editableBlock = canEditBlockInPanel(a);
-                  const financial = !isBlock ? resolveAppointmentFinancialSummary(a, services, addons) : null;
-                  return (
-                    <div
-                      key={a.id}
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => setSelectedSlotKey(a.id)}
-                      onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSelectedSlotKey(a.id); } }}
-                      className={`w-full text-left p-3 mb-1.5 rounded-lg border text-xs transition-colors cursor-pointer ${
-                        selectedSlotKey === a.id
-                          ? 'border-[#D4AF37] bg-[#FBF2D5]'
-                          : isBlock
-                          ? unclassified
+                {dayTimelineEntries.length === 0 ? <p className="text-xs text-[#786C63]">Nenhum agendamento nesta data.</p> : dayTimelineEntries.map(entry => {
+                  if (entry.kind === 'block') {
+                    const a = entry.block;
+                    const unclassified = isUnclassifiedCalendarBlock(a);
+                    const editableBlock = canEditBlockInPanel(a);
+                    return (
+                      <div
+                        key={a.id}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => setSelectedSlotKey(a.id)}
+                        onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSelectedSlotKey(a.id); } }}
+                        className={`w-full text-left p-3 mb-1.5 rounded-lg border text-xs transition-colors cursor-pointer ${
+                          selectedSlotKey === a.id
+                            ? 'border-[#D4AF37] bg-[#FBF2D5]'
+                            : unclassified
                             ? 'border-amber-300 bg-amber-50/70 hover:bg-amber-50'
                             : 'border-red-200 bg-red-50/60 hover:bg-red-50'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span>
+                            <strong>{a.time || 'Dia inteiro'} · {a.clientName}</strong> — {a.serviceTitle}
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                              unclassified ? 'bg-amber-100 text-amber-900' : 'bg-red-100 text-red-800'
+                            }`}>
+                              {formatCalendarBlockBadge(a)}
+                            </span>
+                            {editableBlock && (
+                              <button
+                                type="button"
+                                onClick={e => {
+                                  e.stopPropagation();
+                                  setEditingBlock(a);
+                                }}
+                                className="rounded-full bg-white border border-[#D4AF37] px-2 py-0.5 text-[10px] font-bold text-[#49382E] hover:bg-[#FBF2D5] cursor-pointer"
+                              >
+                                Editar
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        <p className="mt-1 text-[11px] text-[#786C63]">
+                          {formatCalendarBlockExplanation(a)}
+                        </p>
+                      </div>
+                    );
+                  }
+
+                  const group = entry.group;
+                  const singleFinancial = !group.isCombo ? resolveAppointmentFinancialSummary(group.primary, services, addons) : null;
+                  const totalFormatted = group.isCombo ? group.totalPriceFormatted : singleFinancial?.totalFormatted;
+                  const hasDiscount = group.isCombo ? group.hasDiscount : Boolean(singleFinancial?.hasDiscount);
+                  const discountFormatted = group.isCombo ? group.discountFormatted : singleFinancial?.discountFormatted;
+                  const isSelected = selectedComboGroup?.id === group.id;
+
+                  return (
+                    <div
+                      key={group.id}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => setSelectedSlotKey(group.id)}
+                      onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSelectedSlotKey(group.id); } }}
+                      className={`w-full text-left p-3 mb-1.5 rounded-lg border text-xs transition-colors cursor-pointer ${
+                        isSelected
+                          ? 'border-[#D4AF37] bg-[#FBF2D5]'
                           : 'border-[#E8D9B5] hover:bg-[#FBF2D5]'
                       }`}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span>
-                          <strong>{a.time || 'Dia inteiro'} · {a.clientName}</strong> — {a.serviceTitle}
-                          {!isBlock && financial?.totalFormatted && (
-                            <strong className="ml-1.5 text-[#9A7410]">
-                              • Total: {financial.totalFormatted}
-                              {financial.hasDiscount && financial.discountFormatted ? ` (Desc. -${financial.discountFormatted})` : ''}
+                        <span className="flex flex-wrap items-center gap-1.5">
+                          <strong>{group.timeRangeLabel}{group.totalDurationFormatted ? ` (${group.totalDurationFormatted})` : ''} · {group.clientName}</strong>
+                          {group.isCombo && (
+                            <span className="rounded-full bg-[#FBF2D5] border border-[#D4AF37]/60 px-2 py-0.5 text-[10px] font-bold text-[#6B5000]">
+                              Combo • {group.procedureCount} proc.
+                            </span>
+                          )}
+                          <span>— {group.combinedServiceTitle}</span>
+                          {totalFormatted && (
+                            <strong className="text-[#9A7410]">
+                              • Total: {totalFormatted}
+                              {hasDiscount && discountFormatted ? ` (Desc. -${discountFormatted})` : ''}
                             </strong>
                           )}
                         </span>
                         <div className="flex items-center gap-1.5">
-                          <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                            isBlock
-                              ? unclassified
-                                ? 'bg-amber-100 text-amber-900'
-                                : 'bg-red-100 text-red-800'
-                              : 'bg-[#F7EFEA] text-[#49382E]'
-                          }`}>
-                            {isBlock ? formatCalendarBlockBadge(a) : a.status}
+                          <span className="rounded-full px-2 py-0.5 text-[10px] font-bold bg-[#F7EFEA] text-[#49382E]">
+                            {group.status}
                           </span>
-                          {isBlock && editableBlock && (
-                            <button
-                              type="button"
-                              onClick={e => {
-                                e.stopPropagation();
-                                setEditingBlock(a);
-                              }}
-                              className="rounded-full bg-white border border-[#D4AF37] px-2 py-0.5 text-[10px] font-bold text-[#49382E] hover:bg-[#FBF2D5] cursor-pointer"
-                            >
-                              Editar
-                            </button>
-                          )}
-                          {!isBlock && (
-                            <button
-                              type="button"
-                              onClick={e => {
-                                e.stopPropagation();
-                                setEditingAppointment(a);
-                              }}
-                              className="rounded-full bg-white border border-[#E8D9B5] px-2 py-0.5 text-[10px] font-bold text-[#49382E] hover:border-[#D4AF37] cursor-pointer"
-                            >
-                              Editar
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            onClick={e => {
+                              e.stopPropagation();
+                              setEditingAppointment(group.primary);
+                            }}
+                            className="rounded-full bg-white border border-[#E8D9B5] px-2 py-0.5 text-[10px] font-bold text-[#49382E] hover:border-[#D4AF37] cursor-pointer"
+                          >
+                            Editar
+                          </button>
                         </div>
                       </div>
-                      {isBlock && (
-                        <p className="mt-1 text-[11px] text-[#786C63]">
-                          {formatCalendarBlockExplanation(a)}
-                        </p>
-                      )}
                     </div>
                   );
                 })}
@@ -757,11 +877,48 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                      (String(a.time || '').toLocaleLowerCase('pt-BR') === 'dia inteiro' || String(a.serviceDuration || '').toLocaleLowerCase('pt-BR') === 'dia inteiro') &&
                      areDatesEqual(a.date, selectedDayLabel)
               );
-              const matchingApt = appointments.find(
-                a => a.time === slot.time && areDatesEqual(a.date, selectedDayLabel)
-              ) || dayBlockApt;
-              const isBlocked = slot.status === 'bloqueado' || slot.status === 'autoclave' || slot.status === 'almoco' || (matchingApt?.status === 'bloqueado');
-              const isSelected = matchingApt && selectedSlotKey === matchingApt.id;
+              const matchingCombo = dayBookingGroups.find(g => g.startTime === slot.time) || null;
+              const continuationCombo = !matchingCombo
+                ? dayBookingGroups.find(
+                    g => g.isCombo && g.appointments.some((a, idx) => idx > 0 && a.time === slot.time)
+                  ) || null
+                : null;
+              const matchingBlock = !matchingCombo && !continuationCombo
+                ? appointments.find(a => a.status === 'bloqueado' && a.time === slot.time && areDatesEqual(a.date, selectedDayLabel)) || dayBlockApt
+                : null;
+              const matchingApt = matchingCombo?.primary || matchingBlock || null;
+              const isBlocked = slot.status === 'bloqueado' || slot.status === 'autoclave' || slot.status === 'almoco' || Boolean(matchingBlock);
+              const isSelected = Boolean(
+                (matchingCombo && selectedComboGroup?.id === matchingCombo.id) ||
+                (continuationCombo && selectedComboGroup?.id === continuationCombo.id) ||
+                (matchingBlock && selectedSlotKey === matchingBlock.id)
+              );
+
+              if (continuationCombo) {
+                return (
+                  <div
+                    key={slot.id}
+                    className={`px-3.5 py-2 rounded-xl border transition-all flex items-center justify-between gap-3 cursor-pointer ${
+                      isSelected
+                        ? 'bg-[#FBF2D5]/80 border-[#D4AF37]'
+                        : 'bg-[#FDFBF9] border-[#E8D9B5]/80 hover:border-[#D4AF37]'
+                    }`}
+                    onClick={() => setSelectedSlotKey(continuationCombo.id)}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-14 py-1 rounded-lg bg-[#F7EFEA] border border-[#E8D9B5] text-center font-syne text-xs font-bold text-[#786C63] shrink-0">
+                        {slot.time}
+                      </div>
+                      <span className="font-jakarta text-xs text-[#786C63] truncate">
+                        Continuação do combo de <strong className="text-[#49382E]">{continuationCombo.clientName}</strong> ({continuationCombo.timeRangeLabel})
+                      </span>
+                    </div>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#FBF2D5] text-[#6B5000] border border-[#D4AF37]/50 shrink-0">
+                      Combo
+                    </span>
+                  </div>
+                );
+              }
 
               return (
                 <div
@@ -778,7 +935,8 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                       : 'bg-[#FDFBF9] border-[#E8D9B5]'
                   }`}
                   onClick={() => {
-                    if (matchingApt) setSelectedSlotKey(matchingApt.id);
+                    if (matchingCombo) setSelectedSlotKey(matchingCombo.id);
+                    else if (matchingBlock) setSelectedSlotKey(matchingBlock.id);
                   }}
                 >
                   <div className="flex items-center gap-3">
@@ -787,60 +945,47 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                     </div>
 
                     <div className="flex flex-col min-w-0">
-                      {(() => {
-                        if (matchingApt && (matchingApt.clientName?.toLowerCase().includes('kristine') || matchingApt.clientName?.toLowerCase().includes('josefina'))) {
-                          console.log('[DIAGNOSTICO_PAINEL:CALENDAR_TAB_RENDER]', {
-                            id: matchingApt.id,
-                            nomeExibido: matchingApt.clientName,
-                            telefone: matchingApt.clientPhone,
-                            data: matchingApt.date,
-                            horario: matchingApt.time,
-                            procedimento: matchingApt.serviceTitle,
-                            origem: matchingApt.id.includes('-rec-') ? 'Série Recorrente Gerada' : 'Planilha Oficial Google Sheets (Agendamentos)'
-                          });
-                        }
-                        return null;
-                      })()}
-                      {matchingApt ? (
-                        matchingApt.status === 'bloqueado' ? (
-                          <>
-                            <div className="flex items-center gap-2">
-                              <span className="font-syne text-sm font-bold text-red-900 truncate">
-                                {matchingApt.clientName || 'Bloqueio de Agenda'}
-                              </span>
-                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-100 text-red-800 border border-red-300">
-                                Bloqueado
-                              </span>
-                            </div>
-                            <span className="font-jakarta text-xs text-red-700">
-                              {matchingApt.notes || matchingApt.blockReason || 'Horário indisponível pela administração'}
+                      {matchingBlock ? (
+                        <>
+                          <div className="flex items-center gap-2">
+                            <span className="font-syne text-sm font-bold text-red-900 truncate">
+                              {matchingBlock.clientName || 'Bloqueio de Agenda'}
                             </span>
-                          </>
-                        ) : (
-                          <>
-                            <div className="flex items-center gap-2">
-                              <span className="font-syne text-sm font-bold text-[#49382E] truncate">
-                                {matchingApt.clientName}
-                              </span>
-                              <span
-                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                  matchingApt.status === 'confirmado'
-                                    ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
-                                    : 'bg-amber-100 text-amber-800 border border-amber-300'
-                                }`}
-                              >
-                                {matchingApt.status === 'confirmado' ? 'Confirmado' : 'Aguardando Pix'}
-                              </span>
-                            </div>
-                            <span className="font-jakarta text-xs text-[#786C63]">
-                              {matchingApt.serviceTitle}
-                              {(() => {
-                                const financial = resolveAppointmentFinancialSummary(matchingApt, services, addons);
-                                return financial.totalFormatted ? ` • Total: ${financial.totalFormatted}` : '';
-                              })()}
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-100 text-red-800 border border-red-300">
+                              Bloqueado
                             </span>
-                          </>
-                        )
+                          </div>
+                          <span className="font-jakarta text-xs text-red-700">
+                            {matchingBlock.notes || matchingBlock.blockReason || 'Horário indisponível pela administração'}
+                          </span>
+                        </>
+                      ) : matchingCombo ? (
+                        <>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-syne text-sm font-bold text-[#49382E] truncate">
+                              {matchingCombo.clientName}
+                            </span>
+                            {matchingCombo.isCombo && (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#FBF2D5] text-[#6B5000] border border-[#D4AF37]/60">
+                                Combo • {matchingCombo.procedureCount} proc.
+                              </span>
+                            )}
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                matchingCombo.status === 'confirmado' || matchingCombo.status === 'concluido'
+                                  ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                                  : 'bg-amber-100 text-amber-800 border border-amber-300'
+                              }`}
+                            >
+                              {matchingCombo.status === 'confirmado' || matchingCombo.status === 'concluido' ? 'Confirmado' : 'Aguardando Pix'}
+                            </span>
+                          </div>
+                          <span className="font-jakarta text-xs text-[#786C63]">
+                            {matchingCombo.combinedServiceTitle}
+                            {matchingCombo.totalDurationFormatted ? ` • ${matchingCombo.timeRangeLabel} (${matchingCombo.totalDurationFormatted})` : ''}
+                            {matchingCombo.totalPriceFormatted ? ` • Total: ${matchingCombo.totalPriceFormatted}` : ''}
+                          </span>
+                        </>
                       ) : isBlocked ? (
                         <div className="flex items-center gap-1.5 text-xs text-red-700 font-medium">
                           <span className="material-symbols-outlined text-[16px]">block</span>
@@ -855,82 +1000,80 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                     </div>
                   </div>
 
-                  {matchingApt && (
-                    matchingApt.status === 'bloqueado' ? (
-                      onDeleteAppointment && (
-                        <div className="flex items-center gap-2 self-end sm:self-center">
-                          <button
-                            type="button"
-                            onClick={e => {
-                              e.stopPropagation();
-                              void handleDeleteAppointment(matchingApt);
-                            }}
-                            className="px-3 py-1 rounded-full bg-red-100 hover:bg-red-200 text-red-800 border border-red-300 text-xs font-bold transition-colors cursor-pointer flex items-center gap-1 shadow-xs"
-                            title="Desbloquear horário/data"
-                          >
-                            <span className="material-symbols-outlined text-[14px]">lock_open</span>
-                            <span>Desbloquear</span>
-                          </button>
-                        </div>
-                      )
-                    ) : (
+                  {matchingBlock ? (
+                    onDeleteAppointment && (
                       <div className="flex items-center gap-2 self-end sm:self-center">
                         <button
                           type="button"
                           onClick={e => {
                             e.stopPropagation();
-                            setEditingAppointment(matchingApt);
+                            void handleDeleteAppointment(matchingBlock);
                           }}
-                          className="px-3 py-1 rounded-full bg-[#FFFFFF] border border-[#E8D9B5] text-[#49382E] text-xs font-semibold hover:border-[#D4AF37] hover:text-[#D4AF37] transition-colors inline-flex items-center gap-1 shadow-xs cursor-pointer"
-                          title="Editar agendamento"
+                          className="px-3 py-1 rounded-full bg-red-100 hover:bg-red-200 text-red-800 border border-red-300 text-xs font-bold transition-colors cursor-pointer flex items-center gap-1 shadow-xs"
+                          title="Desbloquear horário/data"
                         >
-                          <span className="material-symbols-outlined text-[14px] text-[#D4AF37]">edit</span>
-                          <span>Editar</span>
+                          <span className="material-symbols-outlined text-[14px]">lock_open</span>
+                          <span>Desbloquear</span>
                         </button>
+                      </div>
+                    )
+                  ) : matchingCombo ? (
+                    <div className="flex items-center gap-2 self-end sm:self-center">
+                      <button
+                        type="button"
+                        onClick={e => {
+                          e.stopPropagation();
+                          setEditingAppointment(matchingCombo.primary);
+                        }}
+                        className="px-3 py-1 rounded-full bg-[#FFFFFF] border border-[#E8D9B5] text-[#49382E] text-xs font-semibold hover:border-[#D4AF37] hover:text-[#D4AF37] transition-colors inline-flex items-center gap-1 shadow-xs cursor-pointer"
+                        title="Editar agendamento"
+                      >
+                        <span className="material-symbols-outlined text-[14px] text-[#D4AF37]">edit</span>
+                        <span>Editar</span>
+                      </button>
 
+                      <button
+                        type="button"
+                        onClick={e => {
+                          e.stopPropagation();
+                          handleSendReminderWhatsApp(matchingCombo);
+                        }}
+                        className="px-3 py-1 rounded-full bg-[#FFFFFF] border border-[#E8D9B5] text-[#49382E] text-xs font-semibold hover:border-[#D4AF37] hover:text-[#D4AF37] transition-colors inline-flex items-center gap-1 shadow-xs cursor-pointer"
+                        title="Enviar lembrete pelo WhatsApp"
+                      >
+                        <span className="material-symbols-outlined text-[14px] text-[#D4AF37]">chat</span>
+                        <span>Lembrete</span>
+                      </button>
+
+                      {onDeleteAppointment && (
                         <button
                           type="button"
                           onClick={e => {
                             e.stopPropagation();
-                            handleSendReminderWhatsApp(matchingApt);
+                            void handleDeleteCombo(matchingCombo);
                           }}
-                          className="px-3 py-1 rounded-full bg-[#FFFFFF] border border-[#E8D9B5] text-[#49382E] text-xs font-semibold hover:border-[#D4AF37] hover:text-[#D4AF37] transition-colors inline-flex items-center gap-1 shadow-xs cursor-pointer"
-                          title="Enviar lembrete pelo WhatsApp"
+                          className="px-2.5 py-1 rounded-full bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 text-xs font-semibold transition-colors inline-flex items-center gap-1 shadow-xs cursor-pointer"
+                          title={matchingCombo.isCombo ? 'Excluir combo' : 'Excluir agendamento'}
                         >
-                          <span className="material-symbols-outlined text-[14px] text-[#D4AF37]">chat</span>
-                          <span>Lembrete</span>
+                          <span className="material-symbols-outlined text-[14px]">delete</span>
+                          <span>Excluir</span>
                         </button>
+                      )}
 
-                        {onDeleteAppointment && (
-                          <button
-                            type="button"
-                            onClick={e => {
-                              e.stopPropagation();
-                              void handleDeleteAppointment(matchingApt);
-                            }}
-                            className="px-2.5 py-1 rounded-full bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 text-xs font-semibold transition-colors inline-flex items-center gap-1 shadow-xs cursor-pointer"
-                            title="Excluir agendamento"
-                          >
-                            <span className="material-symbols-outlined text-[14px]">delete</span>
-                            <span>Excluir</span>
-                          </button>
-                        )}
-
-                        {matchingApt.status !== 'concluido' && (
-                          <button
-                            type="button"
-                            onClick={e => {
-                              e.stopPropagation();
-                              handleFinalizeAppointment(matchingApt);
-                            }}
-                            className="px-3 py-1 rounded-full bg-[#D4AF37] text-[#3C2F00] text-xs font-bold hover:bg-[#E5C158] transition-colors shadow-xs cursor-pointer"
-                          >
-                            Concluir
-                          </button>
-                        )}
-                      </div>
-                    )
-                  )}
+                      {matchingCombo.status !== 'concluido' && (
+                        <button
+                          type="button"
+                          onClick={e => {
+                            e.stopPropagation();
+                            void handleFinalizeCombo(matchingCombo);
+                          }}
+                          className="px-3 py-1 rounded-full bg-[#D4AF37] text-[#3C2F00] text-xs font-bold hover:bg-[#E5C158] transition-colors shadow-xs cursor-pointer"
+                        >
+                          Concluir
+                        </button>
+                      )}
+                    </div>
+                  ) : null}
                 </div>
               );
             })}
@@ -946,246 +1089,321 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
             </h3>
           </div>
 
-          {selectedAppointment ? (
-            selectedAppointment.status === 'bloqueado' ? (
-              <div className="space-y-4 font-jakarta text-xs">
-                <div className={`p-3.5 rounded-xl border space-y-1 ${isUnclassifiedCalendarBlock(selectedAppointment) ? 'bg-amber-50 border-amber-200' : 'bg-red-50 border-red-200'}`}>
-                  <span className={`text-[10px] uppercase tracking-wider font-bold ${isUnclassifiedCalendarBlock(selectedAppointment) ? 'text-amber-800' : 'text-red-600'}`}>
-                    {formatCalendarBlockBadge(selectedAppointment)}
-                  </span>
-                  <div className={`font-syne text-base font-bold ${isUnclassifiedCalendarBlock(selectedAppointment) ? 'text-amber-950' : 'text-red-900'}`}>
-                    {selectedAppointment.clientName || 'Bloqueio de Agenda'}
-                  </div>
-                  <div className={isUnclassifiedCalendarBlock(selectedAppointment) ? 'text-amber-900' : 'text-red-700'}>
-                    Data: <strong>{selectedAppointment.date}</strong> • Horário: <strong>{selectedAppointment.time || 'Dia inteiro'}</strong>
-                  </div>
+          {selectedBlock ? (
+            <div className="space-y-4 font-jakarta text-xs">
+              <div className={`p-3.5 rounded-xl border space-y-1 ${isUnclassifiedCalendarBlock(selectedBlock) ? 'bg-amber-50 border-amber-200' : 'bg-red-50 border-red-200'}`}>
+                <span className={`text-[10px] uppercase tracking-wider font-bold ${isUnclassifiedCalendarBlock(selectedBlock) ? 'text-amber-800' : 'text-red-600'}`}>
+                  {formatCalendarBlockBadge(selectedBlock)}
+                </span>
+                <div className={`font-syne text-base font-bold ${isUnclassifiedCalendarBlock(selectedBlock) ? 'text-amber-950' : 'text-red-900'}`}>
+                  {selectedBlock.clientName || 'Bloqueio de Agenda'}
                 </div>
-
-                <div className="p-3 rounded-lg bg-[#FDFBF9] border border-[#E8D9B5] text-[#786C63]">
-                  <strong className="text-[#49382E] block mb-0.5">Detalhes:</strong>
-                  {formatCalendarBlockExplanation(selectedAppointment)}
-                </div>
-
-                <div className="pt-3 border-t border-[#E8D9B5] flex flex-col gap-2">
-                  {canEditBlockInPanel(selectedAppointment) && (
-                    <button
-                      type="button"
-                      onClick={() => setEditingBlock(selectedAppointment)}
-                      className="w-full py-2.5 rounded-xl bg-[#D4AF37] hover:bg-[#E5C158] text-[#3C2F00] font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
-                    >
-                      <span className="material-symbols-outlined text-[16px]">edit</span>
-                      <span>Editar Horário / Motivo do Bloqueio</span>
-                    </button>
-                  )}
-                  {isGoogleCalendarImportedBlock(selectedAppointment) && (
-                    <p className="text-[11px] text-[#786C63] text-center px-2">
-                      Este bloqueio foi importado do Google Agenda. Você pode removê-lo abaixo ou editá-lo diretamente no Google Agenda.
-                    </p>
-                  )}
-                  {onDeleteAppointment && (
-                    <button
-                      type="button"
-                      onClick={() => void handleDeleteAppointment(selectedAppointment)}
-                      className="w-full py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
-                    >
-                      <span className="material-symbols-outlined text-[16px]">lock_open</span>
-                      <span>Desbloquear Data / Horário</span>
-                    </button>
-                  )}
+                <div className={isUnclassifiedCalendarBlock(selectedBlock) ? 'text-amber-900' : 'text-red-700'}>
+                  Data: <strong>{selectedBlock.date}</strong> • Horário: <strong>{selectedBlock.time || 'Dia inteiro'}</strong>
                 </div>
               </div>
-            ) : (
-              <div className="space-y-4 font-jakarta text-xs">
-                <div className="p-3.5 rounded-xl bg-[#FDFBF9] border border-[#E8D9B5] space-y-1">
-                  <span className="text-[10px] text-[#D4AF37] uppercase tracking-wider font-bold">
-                    Cliente
-                  </span>
-                  <div className="font-syne text-base text-[#49382E] font-bold">
-                    {selectedAppointment.clientName}
-                  </div>
-                  <div className="text-[#786C63]">
-                    WhatsApp: {selectedAppointment.clientPhone}
-                  </div>
-                  {selectedAppointment.clientInstagram && (
-                    <div className="text-[#D4AF37] font-semibold">
-                      Instagram: {selectedAppointment.clientInstagram}
-                    </div>
-                  )}
-                </div>
 
-                <div className="space-y-2">
-                  <div className="flex justify-between text-[#786C63]">
-                    <span>Procedimento:</span>
-                    <span className="text-[#49382E] font-semibold">{selectedAppointment.serviceTitle}</span>
-                  </div>
-                  <div className="flex justify-between text-[#786C63]">
-                    <span>Data &amp; Hora:</span>
-                    <span className="text-[#49382E] font-semibold">
-                      {selectedAppointment.date} às {selectedAppointment.time}
-                    </span>
-                  </div>
-                  {(() => {
-                    const selectedFinancial = resolveAppointmentFinancialSummary(selectedAppointment, services, addons);
-                    return (
-                      <>
-                        <div className="flex justify-between text-[#786C63]">
-                          <span>Valor Total do Procedimento:</span>
-                          <span className="text-[#49382E] font-bold">
-                            {selectedFinancial.totalFormatted || '—'}
-                          </span>
-                        </div>
-                        {selectedFinancial.hasDiscount && selectedFinancial.originalFormatted && (
-                          <div className="flex justify-between text-emerald-700">
-                            <span>Valor Tabela / Desconto Pacote:</span>
-                            <span className="font-semibold">
-                              <span className="line-through text-[#786C63] mr-1">{selectedFinancial.originalFormatted}</span>
-                              {selectedFinancial.discountFormatted ? `(-${selectedFinancial.discountFormatted})` : '(Pacote)'}
-                            </span>
-                          </div>
-                        )}
-                        <div className="flex justify-between text-[#786C63]">
-                          <span>
-                            {selectedAppointment.paymentMode === 'pre_pagamento_100'
-                              ? 'Pré-pagamento Pix (100%):'
-                              : 'Sinal Pix (40%):'}
-                          </span>
-                          <span className="text-[#D4AF37] font-bold">
-                            R$ {formatBRL(selectedAppointment.depositAmount)} ({selectedAppointment.depositStatus})
-                          </span>
-                        </div>
-                        {selectedFinancial.remainingFormatted && selectedFinancial.remainingAmount !== null && selectedFinancial.remainingAmount > 0 && (
-                          <div className="flex justify-between text-[#786C63]">
-                            <span>Saldo Restante:</span>
-                            <span className="text-[#49382E] font-semibold">
-                              {selectedFinancial.remainingFormatted}
-                            </span>
-                          </div>
-                        )}
-                      </>
-                    );
-                  })()}
-                </div>
+              <div className="p-3 rounded-lg bg-[#FDFBF9] border border-[#E8D9B5] text-[#786C63]">
+                <strong className="text-[#49382E] block mb-0.5">Detalhes:</strong>
+                {formatCalendarBlockExplanation(selectedBlock)}
+              </div>
 
-                {selectedAppointment.nailCondition && (
-                  <div className="p-3 rounded-lg bg-[#FDFBF9] border border-[#E8D9B5] text-[#786C63]">
-                    <strong className="text-[#49382E] block mb-0.5">Condição da Lâmina:</strong>
-                    {selectedAppointment.nailCondition}
-                  </div>
-                )}
-
-                {selectedAppointment.notes && (
-                  <div className="p-3 rounded-lg bg-[#FDFBF9] border border-[#E8D9B5] text-[#786C63]">
-                    <strong className="text-[#49382E] block mb-0.5">Observações:</strong>
-                    {selectedAppointment.notes}
-                  </div>
-                )}
-
-                {selectedAppointment.recurrence && (
-                  <div className="p-3.5 rounded-xl bg-[#FDFBF9] border border-[#E8D9B5] space-y-2 text-xs">
-                    <div className="flex items-center justify-between">
-                      <span className="font-semibold text-[#49382E] flex items-center gap-1.5">
-                        <span className="material-symbols-outlined text-[#D4AF37] text-[16px]">update</span>
-                        Série Recorrente
-                      </span>
-                      <span className="text-[10px] bg-[#E8D9B5]/40 text-[#49382E] font-bold px-2 py-0.5 rounded-full">
-                        Sessão {selectedAppointment.recurrence.currentSession || 1} de {selectedAppointment.recurrence.totalSessions || 2}
-                      </span>
-                    </div>
-                    <div className="text-[#786C63] text-[11px] space-y-0.5">
-                      <div>Frequência: <strong className="text-[#49382E]">{selectedAppointment.recurrence.frequencyLabel || 'Recorrente'}</strong></div>
-                      {selectedAppointment.recurrence.seriesId && (
-                        <div>Série: <code className="text-[#49382E] text-[10px]">{selectedAppointment.recurrence.seriesId}</code></div>
-                      )}
-                    </div>
-                    {Array.isArray(selectedAppointment.recurrence.upcomingDates) && selectedAppointment.recurrence.upcomingDates.length > 0 && (
-                      <div className="pt-1 border-t border-[#E8D9B5]/50">
-                        <span className="text-[10px] font-semibold text-[#786C63] uppercase block mb-1">Próximas Sessões:</span>
-                        <div className="flex flex-wrap gap-1">
-                          {selectedAppointment.recurrence.upcomingDates.map((upDate, uIdx) => (
-                            <span key={upDate} className="bg-white border border-[#E8D9B5] text-[#49382E] text-[10px] px-2 py-0.5 rounded-md font-medium">
-                              Sessão {uIdx + 2}: {upDate}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* WhatsApp Business Confirmation Status Badge */}
-                <div className="p-3 rounded-xl bg-[#F7EFEA] border border-[#E8D9B5] flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="material-symbols-outlined text-[#25D366] text-[18px]">
-                      {selectedAppointment.whatsappStatus === 'enviado' ? 'verified' : 'chat'}
-                    </span>
-                    <div className="truncate">
-                      <span className="font-bold text-[#49382E] block text-[11px]">
-                        WhatsApp Business API
-                      </span>
-                      <span className="text-[10px] text-[#786C63]">
-                        {selectedAppointment.whatsappStatus === 'enviado'
-                          ? `Enviado às ${selectedAppointment.whatsappSentAt || ''}`
-                          : selectedAppointment.whatsappStatus === 'simulado'
-                          ? 'Simulado com Sucesso'
-                          : selectedAppointment.whatsappStatus === 'falha'
-                          ? 'Falha no envio anterior'
-                          : 'Confirmação pendente'}
-                      </span>
-                    </div>
-                  </div>
-
+              <div className="pt-3 border-t border-[#E8D9B5] flex flex-col gap-2">
+                {canEditBlockInPanel(selectedBlock) && (
                   <button
                     type="button"
-                    disabled={isDispatchingWa}
-                    onClick={() => handleDispatchConfirmationWhatsApp(selectedAppointment)}
-                    className="px-2.5 py-1 rounded-full bg-[#D4AF37] hover:bg-[#E5C158] text-[#3C2F00] text-[10px] font-bold transition-all shadow-xs shrink-0 cursor-pointer flex items-center gap-1 disabled:opacity-50"
-                    title="Enviar mensagem oficial de confirmação com data, horário e endereço via WhatsApp"
-                  >
-                    <span className="material-symbols-outlined text-[13px]">
-                      {isDispatchingWa ? 'sync' : 'send'}
-                    </span>
-                    <span>{isDispatchingWa ? 'Enviando...' : 'Disparar Confirmação'}</span>
-                  </button>
-                </div>
-
-                <div className="pt-3 border-t border-[#E8D9B5] flex flex-col gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setEditingAppointment(selectedAppointment)}
+                    onClick={() => setEditingBlock(selectedBlock)}
                     className="w-full py-2.5 rounded-xl bg-[#D4AF37] hover:bg-[#E5C158] text-[#3C2F00] font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
                   >
                     <span className="material-symbols-outlined text-[16px]">edit</span>
-                    <span>Editar Agendamento</span>
+                    <span>Editar Horário / Motivo do Bloqueio</span>
                   </button>
-                  {onDeleteAppointment && (
-                    <button
-                      type="button"
-                      onClick={() => void handleDeleteAppointment(selectedAppointment)}
-                      className="w-full py-2.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer border border-red-200"
-                    >
-                      <span className="material-symbols-outlined text-[16px]">delete</span>
-                      <span>Excluir Agendamento</span>
-                    </button>
-                  )}
+                )}
+                {isGoogleCalendarImportedBlock(selectedBlock) && (
+                  <p className="text-[11px] text-[#786C63] text-center px-2">
+                    Este bloqueio foi importado do Google Agenda. Você pode removê-lo abaixo ou editá-lo diretamente no Google Agenda.
+                  </p>
+                )}
+                {onDeleteAppointment && (
                   <button
                     type="button"
-                    onClick={() => handleSendReminderWhatsApp(selectedAppointment)}
-                    className="w-full py-2.5 rounded-xl bg-[#FFFFFF] hover:bg-[#FDFBF9] text-[#49382E] hover:text-[#D4AF37] font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer border border-[#E8D9B5] shadow-xs"
+                    onClick={() => void handleDeleteAppointment(selectedBlock)}
+                    className="w-full py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
                   >
-                    <span className="material-symbols-outlined text-[16px] text-[#D4AF37]">chat</span>
-                    <span>Abrir Conversa Manual (wa.me)</span>
+                    <span className="material-symbols-outlined text-[16px]">lock_open</span>
+                    <span>Desbloquear Data / Horário</span>
                   </button>
-
-                  <button
-                    type="button"
-                    onClick={() => onSelectClientForDossier(selectedAppointment.clientName)}
-                    className="w-full py-2.5 rounded-xl bg-[#F7EFEA] hover:bg-[#E8D3C7] text-[#49382E] transition-all text-center cursor-pointer border border-[#E8D9B5] font-semibold"
-                  >
-                    Ver Perfil Completo na Gestão de Clientes
-                  </button>
-                </div>
+                )}
               </div>
-            )
+            </div>
+          ) : selectedComboGroup && selectedAppointment ? (
+            <div className="space-y-4 font-jakarta text-xs">
+              <div className="p-3.5 rounded-xl bg-[#FDFBF9] border border-[#E8D9B5] space-y-1">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[10px] text-[#D4AF37] uppercase tracking-wider font-bold">
+                    Cliente
+                  </span>
+                  {selectedComboGroup.isCombo && (
+                    <span className="px-2 py-0.5 rounded-full bg-[#FBF2D5] border border-[#D4AF37]/60 text-[#6B5000] text-[10px] font-bold">
+                      Combo • {selectedComboGroup.procedureCount} procedimentos
+                    </span>
+                  )}
+                </div>
+                <div className="font-syne text-base text-[#49382E] font-bold">
+                  {selectedComboGroup.clientName}
+                </div>
+                <div className="text-[#786C63]">
+                  WhatsApp: {selectedComboGroup.clientPhone}
+                </div>
+                {selectedAppointment.clientInstagram && (
+                  <div className="text-[#D4AF37] font-semibold">
+                    Instagram: {selectedAppointment.clientInstagram}
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex justify-between gap-3 text-[#786C63]">
+                  <span className="shrink-0">{selectedComboGroup.isCombo ? 'Procedimentos:' : 'Procedimento:'}</span>
+                  <span className="text-[#49382E] font-semibold text-right">{selectedComboGroup.combinedServiceTitle}</span>
+                </div>
+                <div className="flex justify-between gap-3 text-[#786C63]">
+                  <span>Data &amp; Hora:</span>
+                  <span className="text-[#49382E] font-semibold">
+                    {selectedComboGroup.date} • {selectedComboGroup.timeRangeLabel}
+                  </span>
+                </div>
+                {selectedComboGroup.totalDurationFormatted && (
+                  <div className="flex justify-between gap-3 text-[#786C63]">
+                    <span>Duração Total:</span>
+                    <span className="text-[#49382E] font-bold">
+                      {selectedComboGroup.totalDurationFormatted}
+                    </span>
+                  </div>
+                )}
+                {(() => {
+                  const singleFinancial = !selectedComboGroup.isCombo
+                    ? resolveAppointmentFinancialSummary(selectedAppointment, services, addons)
+                    : null;
+                  const totalFormatted = selectedComboGroup.isCombo
+                    ? selectedComboGroup.totalPriceFormatted
+                    : singleFinancial?.totalFormatted;
+                  const hasDiscount = selectedComboGroup.isCombo
+                    ? selectedComboGroup.hasDiscount
+                    : Boolean(singleFinancial?.hasDiscount);
+                  const originalFormatted = selectedComboGroup.isCombo
+                    ? selectedComboGroup.originalPriceFormatted
+                    : singleFinancial?.originalFormatted;
+                  const discountFormatted = selectedComboGroup.isCombo
+                    ? selectedComboGroup.discountFormatted
+                    : singleFinancial?.discountFormatted;
+                  const remainingFormatted = selectedComboGroup.isCombo
+                    ? selectedComboGroup.remainingFormatted
+                    : singleFinancial?.remainingFormatted;
+                  const remainingAmount = selectedComboGroup.isCombo
+                    ? selectedComboGroup.remainingAmount
+                    : singleFinancial?.remainingAmount;
+                  return (
+                    <>
+                      <div className="flex justify-between text-[#786C63]">
+                        <span>Valor Total do Procedimento:</span>
+                        <span className="text-[#49382E] font-bold">
+                          {totalFormatted || '—'}
+                        </span>
+                      </div>
+                      {hasDiscount && originalFormatted && (
+                        <div className="flex justify-between text-emerald-700">
+                          <span>Valor Tabela / Desconto Pacote:</span>
+                          <span className="font-semibold">
+                            <span className="line-through text-[#786C63] mr-1">{originalFormatted}</span>
+                            {discountFormatted ? `(-${discountFormatted})` : '(Pacote)'}
+                          </span>
+                        </div>
+                      )}
+                      <div className="flex justify-between text-[#786C63]">
+                        <span>
+                          {selectedComboGroup.paymentMode === 'pre_pagamento_100'
+                            ? 'Pré-pagamento Pix (100%):'
+                            : 'Sinal Pix (40%):'}
+                        </span>
+                        <span className="text-[#D4AF37] font-bold">
+                          R$ {formatBRL(selectedComboGroup.totalDepositAmount)} ({selectedComboGroup.depositStatus})
+                        </span>
+                      </div>
+                      {remainingFormatted && remainingAmount !== null && remainingAmount !== undefined && remainingAmount > 0 && (
+                        <div className="flex justify-between text-[#786C63]">
+                          <span>Saldo Restante:</span>
+                          <span className="text-[#49382E] font-semibold">
+                            {remainingFormatted}
+                          </span>
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
+              </div>
+
+              {selectedComboGroup.isCombo && (
+                <div className="p-3 rounded-xl bg-[#FDFBF9] border border-[#E8D9B5] space-y-2">
+                  <span className="text-[10px] uppercase tracking-wider font-bold text-[#9A7410] block">
+                    Itens do Combo ({selectedComboGroup.procedures.length})
+                  </span>
+                  <div className="space-y-1.5">
+                    {selectedComboGroup.procedures.map(proc => (
+                      <div
+                        key={proc.appointment.id}
+                        className="flex items-center justify-between gap-2 text-[11px] bg-white rounded-lg border border-[#E8D9B5]/80 px-2.5 py-1.5"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-semibold text-[#49382E] block truncate">{proc.title}</span>
+                          <span className="text-[#786C63]">
+                            {proc.startTime}{proc.endTime ? `–${proc.endTime}` : ''}
+                            {proc.durationFormatted ? ` • ${proc.durationFormatted}` : ''}
+                            {proc.totalPriceFormatted ? ` • ${proc.totalPriceFormatted}` : ''}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setEditingAppointment(proc.appointment)}
+                          className="shrink-0 rounded-full border border-[#E8D9B5] px-2 py-0.5 text-[10px] font-bold text-[#49382E] hover:border-[#D4AF37] cursor-pointer"
+                        >
+                          Editar
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {selectedAppointment.nailCondition && (
+                <div className="p-3 rounded-lg bg-[#FDFBF9] border border-[#E8D9B5] text-[#786C63]">
+                  <strong className="text-[#49382E] block mb-0.5">Condição da Lâmina:</strong>
+                  {selectedAppointment.nailCondition}
+                </div>
+              )}
+
+              {selectedComboGroup.syntheticAppointment.notes && (
+                <div className="p-3 rounded-lg bg-[#FDFBF9] border border-[#E8D9B5] text-[#786C63]">
+                  <strong className="text-[#49382E] block mb-0.5">Observações:</strong>
+                  {selectedComboGroup.syntheticAppointment.notes}
+                </div>
+              )}
+
+              {selectedAppointment.recurrence && (
+                <div className="p-3.5 rounded-xl bg-[#FDFBF9] border border-[#E8D9B5] space-y-2 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-[#49382E] flex items-center gap-1.5">
+                      <span className="material-symbols-outlined text-[#D4AF37] text-[16px]">update</span>
+                      Série Recorrente
+                    </span>
+                    <span className="text-[10px] bg-[#E8D9B5]/40 text-[#49382E] font-bold px-2 py-0.5 rounded-full">
+                      Sessão {selectedAppointment.recurrence.currentSession || 1} de {selectedAppointment.recurrence.totalSessions || 2}
+                    </span>
+                  </div>
+                  <div className="text-[#786C63] text-[11px] space-y-0.5">
+                    <div>Frequência: <strong className="text-[#49382E]">{selectedAppointment.recurrence.frequencyLabel || 'Recorrente'}</strong></div>
+                    {selectedAppointment.recurrence.seriesId && (
+                      <div>Série: <code className="text-[#49382E] text-[10px]">{selectedAppointment.recurrence.seriesId}</code></div>
+                    )}
+                  </div>
+                  {Array.isArray(selectedAppointment.recurrence.upcomingDates) && selectedAppointment.recurrence.upcomingDates.length > 0 && (
+                    <div className="pt-1 border-t border-[#E8D9B5]/50">
+                      <span className="text-[10px] font-semibold text-[#786C63] uppercase block mb-1">Próximas Sessões:</span>
+                      <div className="flex flex-wrap gap-1">
+                        {selectedAppointment.recurrence.upcomingDates.map((upDate, uIdx) => (
+                          <span key={upDate} className="bg-white border border-[#E8D9B5] text-[#49382E] text-[10px] px-2 py-0.5 rounded-md font-medium">
+                            Sessão {uIdx + 2}: {upDate}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* WhatsApp Business Confirmation Status Badge */}
+              <div className="p-3 rounded-xl bg-[#F7EFEA] border border-[#E8D9B5] flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="material-symbols-outlined text-[#25D366] text-[18px]">
+                    {selectedComboGroup.syntheticAppointment.whatsappStatus === 'enviado' ? 'verified' : 'chat'}
+                  </span>
+                  <div className="truncate">
+                    <span className="font-bold text-[#49382E] block text-[11px]">
+                      WhatsApp Business API
+                    </span>
+                    <span className="text-[10px] text-[#786C63]">
+                      {selectedComboGroup.syntheticAppointment.whatsappStatus === 'enviado'
+                        ? `Enviado às ${selectedComboGroup.syntheticAppointment.whatsappSentAt || ''}`
+                        : selectedComboGroup.syntheticAppointment.whatsappStatus === 'simulado'
+                        ? 'Simulado com Sucesso'
+                        : selectedComboGroup.syntheticAppointment.whatsappStatus === 'falha'
+                        ? 'Falha no envio anterior'
+                        : 'Confirmação pendente'}
+                    </span>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={isDispatchingWa}
+                  onClick={() => handleDispatchConfirmationWhatsApp(selectedComboGroup)}
+                  className="px-2.5 py-1 rounded-full bg-[#D4AF37] hover:bg-[#E5C158] text-[#3C2F00] text-[10px] font-bold transition-all shadow-xs shrink-0 cursor-pointer flex items-center gap-1 disabled:opacity-50"
+                  title="Enviar mensagem oficial de confirmação com data, horário e endereço via WhatsApp"
+                >
+                  <span className="material-symbols-outlined text-[13px]">
+                    {isDispatchingWa ? 'sync' : 'send'}
+                  </span>
+                  <span>{isDispatchingWa ? 'Enviando...' : 'Disparar Confirmação'}</span>
+                </button>
+              </div>
+
+              <div className="pt-3 border-t border-[#E8D9B5] flex flex-col gap-2">
+                {selectedComboGroup.status !== 'concluido' && (
+                  <button
+                    type="button"
+                    onClick={() => void handleFinalizeCombo(selectedComboGroup)}
+                    className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+                  >
+                    <span className="material-symbols-outlined text-[16px]">check_circle</span>
+                    <span>{selectedComboGroup.isCombo ? 'Concluir Combo' : 'Concluir Atendimento'}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setEditingAppointment(selectedAppointment)}
+                  className="w-full py-2.5 rounded-xl bg-[#D4AF37] hover:bg-[#E5C158] text-[#3C2F00] font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+                >
+                  <span className="material-symbols-outlined text-[16px]">edit</span>
+                  <span>{selectedComboGroup.isCombo ? 'Editar Procedimento Principal' : 'Editar Agendamento'}</span>
+                </button>
+                {onDeleteAppointment && (
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteCombo(selectedComboGroup)}
+                    className="w-full py-2.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer border border-red-200"
+                  >
+                    <span className="material-symbols-outlined text-[16px]">delete</span>
+                    <span>{selectedComboGroup.isCombo ? 'Excluir Combo Completo' : 'Excluir Agendamento'}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => handleSendReminderWhatsApp(selectedComboGroup)}
+                  className="w-full py-2.5 rounded-xl bg-[#FFFFFF] hover:bg-[#FDFBF9] text-[#49382E] hover:text-[#D4AF37] font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer border border-[#E8D9B5] shadow-xs"
+                >
+                  <span className="material-symbols-outlined text-[16px] text-[#D4AF37]">chat</span>
+                  <span>Abrir Conversa Manual (wa.me)</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onSelectClientForDossier(selectedComboGroup.clientName)}
+                  className="w-full py-2.5 rounded-xl bg-[#F7EFEA] hover:bg-[#E8D3C7] text-[#49382E] transition-all text-center cursor-pointer border border-[#E8D9B5] font-semibold"
+                >
+                  Ver Perfil Completo na Gestão de Clientes
+                </button>
+              </div>
+            </div>
           ) : (
             <div className="py-12 text-center text-xs text-[#786C63] space-y-2">
               <span className="material-symbols-outlined text-[36px] text-[#A39A90] block">

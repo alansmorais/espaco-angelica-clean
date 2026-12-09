@@ -104,6 +104,7 @@ import { PublicAnamnesePage } from './components/Public/PublicAnamnesePage';
 import { AnamneseType } from './types';
 import { parseBlockTimeRange } from './services/calendarBlockFormatting';
 import { isOnOrAfterAccountingCutoff } from './services/financialSummaryService';
+import { groupAppointmentsIntoCombos } from './services/appointmentComboService';
 import {
   expandRecurringAppointments,
   updateRecurringSeries,
@@ -989,7 +990,7 @@ export default function App() {
 
   const handleUpdateAppointment = async (
     updated: Appointment,
-    options?: { editScope?: 'single' | 'series'; originalDate?: string; allowClientOverlap?: boolean }
+    options?: { editScope?: 'single' | 'series'; originalDate?: string; allowClientOverlap?: boolean; skipRefresh?: boolean }
   ) => {
     if (READ_ONLY_PREVIEW) throw new Error('Alterações de agendamentos desativadas na pré-visualização.');
     const editScope = options?.editScope || 'single';
@@ -1028,12 +1029,17 @@ export default function App() {
       return expandRecurringAppointments(prev.map(a => (a.id === updated.id ? finalized : a)));
     });
 
-    await refreshRemoteAppointments();
+    if (!options?.skipRefresh) {
+      await refreshRemoteAppointments();
+    }
     // A confirmação por WhatsApp é exclusiva da criação manual no painel administrativo.
     // Alterar o estado de um agendamento existente nunca dispara esta mensagem.
   };
 
-  const handleDeleteAppointment = async (appointment: Appointment) => {
+  const handleDeleteAppointment = async (
+    appointment: Appointment,
+    options?: { skipRefresh?: boolean }
+  ) => {
     if (READ_ONLY_PREVIEW) throw new Error('Exclusão de agendamentos desativada na pré-visualização.');
     const token = getStoredAdminSessionToken(adminSessionToken);
     const isGoogleCalendarBlock = appointment.id.startsWith('gcal-busy-');
@@ -1053,7 +1059,7 @@ export default function App() {
     } else {
       setAppointments(prev => prev.filter(a => a.id !== appointment.id));
     }
-    if (isGoogleCalendarBlock) {
+    if (isGoogleCalendarBlock && !options?.skipRefresh) {
       await refreshRemoteAppointments(true);
     }
   };
@@ -1239,13 +1245,17 @@ export default function App() {
       .catch(() => {});
   };
 
-  const pendingPixCount = appointments.filter(
-    a =>
-      a.status !== 'cancelado' &&
-      a.status !== 'bloqueado' &&
-      a.status !== 'teste_sistema' &&
-      isOnOrAfterAccountingCutoff(a.date) &&
-      (a.status === 'pendente_pix' || a.depositStatus === 'pendente')
+  const pendingPixCount = groupAppointmentsIntoCombos(
+    appointments.filter(
+      a =>
+        a.status !== 'cancelado' &&
+        a.status !== 'bloqueado' &&
+        a.status !== 'teste_sistema' &&
+        isOnOrAfterAccountingCutoff(a.date) &&
+        (a.status === 'pendente_pix' || a.depositStatus === 'pendente')
+    ),
+    services,
+    finishingAddons
   ).length;
 
   if (publicAnamneseRoute) {
@@ -1637,6 +1647,8 @@ export default function App() {
               {adminTab === 'confirmacao-sinais-pix' && (
                 <PixReconciliationTab
                   appointments={appointments}
+                  services={services}
+                  addons={finishingAddons}
                   onUpdateAppointment={handleUpdateAppointment}
                   onDeleteAppointment={handleDeleteAppointment}
                 />

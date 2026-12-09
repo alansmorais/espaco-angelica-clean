@@ -13,6 +13,7 @@ import {
 } from './notificationTemplates.ts';
 import { isAllDayCalendarBlock, parseBlockTimeRange } from './calendarBlockFormatting.ts';
 import { calculateProcedureDuration, parseDurationMinutes } from './durationService.ts';
+import { groupAppointmentsIntoCombos } from './appointmentComboService.ts';
 
 export interface TimeWindowMinutes {
   startMinutes: number;
@@ -432,6 +433,11 @@ export function computeNextUpcomingAppointmentCountdown(params: {
   };
   const nowAbs = toAbsoluteMinutes(nowParts.dateIso, nowParts.minutesOfDay);
 
+  const activeBookings = appointments.filter(
+    apt => apt && apt.status !== 'cancelado' && apt.status !== 'bloqueado' && apt.status !== 'teste_sistema'
+  );
+  const grouped = groupAppointmentsIntoCombos(activeBookings, services, addons);
+
   let best: {
     appointment: Appointment;
     dateIso: string;
@@ -441,19 +447,21 @@ export function computeNextUpcomingAppointmentCountdown(params: {
     endAbs: number;
   } | null = null;
 
-  for (const apt of appointments) {
-    if (!apt || apt.status === 'cancelado' || apt.status === 'bloqueado' || apt.status === 'teste_sistema') continue;
-    const dateIso = normalizeCanonicalAppointmentDate(apt.date);
-    const startMins = timeStringToMinutes(apt.time);
+  for (const group of grouped) {
+    const dateIso = group.dateIso || normalizeCanonicalAppointmentDate(group.date);
+    const startMins = timeStringToMinutes(group.startTime);
     if (!dateIso || startMins === null) continue;
-    const duration = resolveAppointmentDurationMinutes(apt, services, addons);
+    const duration =
+      group.totalDurationMinutes && group.totalDurationMinutes > 0
+        ? group.totalDurationMinutes
+        : resolveAppointmentDurationMinutes(group.primary, services, addons);
     const endMins = Math.min(23 * 60 + 59, startMins + duration);
     const startAbs = toAbsoluteMinutes(dateIso, startMins);
     const endAbs = toAbsoluteMinutes(dateIso, endMins);
     if (endAbs <= nowAbs) continue;
     if (!best || startAbs < best.startAbs) {
       best = {
-        appointment: apt,
+        appointment: group.syntheticAppointment,
         dateIso,
         startTime: minutesToTimeString(startMins),
         endTime: minutesToTimeString(endMins),

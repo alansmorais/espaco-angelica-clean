@@ -1,6 +1,7 @@
 import type { Appointment, FinishingAddon, Service } from '../types.ts';
 import { normalizeCanonicalAppointmentDate } from './notificationTemplates.ts';
 import { resolveAppointmentFinancialSummary } from './appointmentPriceService.ts';
+import { groupAppointmentsIntoCombos } from './appointmentComboService.ts';
 
 /**
  * Data oficial de corte contábil aprovada pela Angélica.
@@ -121,7 +122,7 @@ export function computeFinancialSummary(
   );
 
   let excludedPreCutoffCount = 0;
-  const items: FinancialLedgerItem[] = [];
+  const periodBookings: Appointment[] = [];
 
   for (const apt of activeBookings) {
     const dateIso = extractAppointmentIsoDate(apt.date);
@@ -142,20 +143,34 @@ export function computeFinancialSummary(
     }
 
     if (!inPeriod) continue;
+    periodBookings.push(apt);
+  }
 
-    const fin = resolveAppointmentFinancialSummary(apt, services, addons);
-    const totalPrice = fin.totalPrice !== null && fin.totalPrice > 0 ? fin.totalPrice : fin.depositAmount;
-    const isConfirmedRevenue = apt.status === 'confirmado' || apt.status === 'concluido' || apt.depositStatus === 'liquidado';
-    const isPendingPix = !isConfirmedRevenue && (apt.status === 'pendente_pix' || apt.depositStatus === 'pendente');
+  const groupedCombos = groupAppointmentsIntoCombos(periodBookings, services, addons);
+  const items: FinancialLedgerItem[] = [];
+
+  for (const group of groupedCombos) {
+    const apt = group.syntheticAppointment;
+    const dateIso = group.dateIso || extractAppointmentIsoDate(apt.date);
+    const singleFin = !group.isCombo ? resolveAppointmentFinancialSummary(group.primary, services, addons) : null;
+    const resolvedTotal = group.isCombo ? group.totalPrice : singleFin?.totalPrice ?? null;
+    const depositAmount = group.isCombo ? group.totalDepositAmount : (singleFin?.depositAmount ?? 0);
+    const totalPrice = resolvedTotal !== null && resolvedTotal > 0 ? resolvedTotal : depositAmount;
+    const originalPrice = group.isCombo ? group.originalPrice : (singleFin?.originalPrice ?? null);
+    const discountAmount = group.isCombo ? group.discountAmount : (singleFin?.discountAmount ?? 0);
+    const isConfirmedRevenue =
+      group.status === 'confirmado' || group.status === 'concluido' || group.depositStatus === 'liquidado';
+    const isPendingPix =
+      !isConfirmedRevenue && (group.status === 'pendente_pix' || group.depositStatus === 'pendente');
 
     items.push({
       appointment: apt,
       dateIso,
       totalPrice: Math.round(totalPrice * 100) / 100,
-      originalPrice: fin.originalPrice,
-      discountAmount: fin.discountAmount,
-      depositAmount: fin.depositAmount,
-      remainingAmount: Math.max(0, Math.round((totalPrice - fin.depositAmount) * 100) / 100),
+      originalPrice,
+      discountAmount,
+      depositAmount,
+      remainingAmount: Math.max(0, Math.round((totalPrice - depositAmount) * 100) / 100),
       isConfirmedRevenue,
       isPendingPix
     });

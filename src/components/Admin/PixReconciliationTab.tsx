@@ -1,18 +1,27 @@
-import React, { useEffect, useState } from 'react';
-import { Appointment } from '../../types';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Appointment, FinishingAddon, Service } from '../../types';
 import { sendAppointmentWhatsAppConfirmation } from '../../services/whatsappService';
 import { sendGmailConfirmation } from '../../services/gmailService';
 import { formatBRL } from '../../services/notificationTemplates';
 import { isOnOrAfterAccountingCutoff } from '../../services/financialSummaryService';
+import {
+  AppointmentComboGroup,
+  buildRescheduledComboAppointments,
+  groupAppointmentsIntoCombos
+} from '../../services/appointmentComboService';
 
 interface PixReconciliationTabProps {
   appointments?: Appointment[];
-  onUpdateAppointment?: (apt: Appointment) => Promise<void> | void;
-  onDeleteAppointment?: (apt: Appointment) => Promise<void>;
+  services?: Service[];
+  addons?: FinishingAddon[];
+  onUpdateAppointment?: (apt: Appointment, options?: { skipRefresh?: boolean }) => Promise<void> | void;
+  onDeleteAppointment?: (apt: Appointment, options?: { skipRefresh?: boolean }) => Promise<void>;
 }
 
 export const PixReconciliationTab: React.FC<PixReconciliationTabProps> = ({
   appointments = [],
+  services = [],
+  addons = [],
   onUpdateAppointment,
   onDeleteAppointment
 }) => {
@@ -30,48 +39,77 @@ export const PixReconciliationTab: React.FC<PixReconciliationTabProps> = ({
   };
 
   // Derive pending and liquidated lists strictly from 01/12/2026 onward (excluding blocks/cancelled/test rows)
-  const countableAppointments = appointments.filter(
-    a =>
-      a.status !== 'cancelado' &&
-      a.status !== 'bloqueado' &&
-      a.status !== 'teste_sistema' &&
-      isOnOrAfterAccountingCutoff(a.date)
-  );
-  const pendingList = countableAppointments.filter(
-    a => a.status === 'pendente_pix' || a.depositStatus === 'pendente'
-  );
-  const liquidatedList = countableAppointments.filter(
-    a => a.depositStatus === 'liquidado' || a.status === 'confirmado' || a.status === 'concluido'
+  const countableAppointments = useMemo(
+    () =>
+      appointments.filter(
+        a =>
+          a.status !== 'cancelado' &&
+          a.status !== 'bloqueado' &&
+          a.status !== 'teste_sistema' &&
+          isOnOrAfterAccountingCutoff(a.date)
+      ),
+    [appointments]
   );
 
-  const [selectedAppointmentId, setSelectedAppointmentId] = useState<string | null>(
-    pendingList.length > 0 ? pendingList[0].id : null
+  const pendingList = useMemo(
+    () =>
+      countableAppointments.filter(
+        a => a.status === 'pendente_pix' || a.depositStatus === 'pendente'
+      ),
+    [countableAppointments]
   );
 
-  const selectedItem = pendingList.find(p => p.id === selectedAppointmentId) || pendingList[0] || null;
+  const liquidatedList = useMemo(
+    () =>
+      countableAppointments.filter(
+        a => a.depositStatus === 'liquidado' || a.status === 'confirmado' || a.status === 'concluido'
+      ),
+    [countableAppointments]
+  );
+
+  const pendingGroups = useMemo(
+    () => groupAppointmentsIntoCombos(pendingList, services, addons),
+    [pendingList, services, addons]
+  );
+
+  const liquidatedGroups = useMemo(
+    () => groupAppointmentsIntoCombos(liquidatedList, services, addons),
+    [liquidatedList, services, addons]
+  );
+
+  const [selectedGroupId, setSelectedGroupId] = useState<string | null>(
+    pendingGroups.length > 0 ? pendingGroups[0].id : null
+  );
+
+  const selectedGroup: AppointmentComboGroup | null =
+    pendingGroups.find(g => g.id === selectedGroupId) || pendingGroups[0] || null;
 
   useEffect(() => {
-    setDraftDate(selectedItem?.date || '');
-    setDraftTime(selectedItem?.time || '');
-  }, [selectedItem?.id, selectedItem?.date, selectedItem?.time]);
+    setDraftDate(selectedGroup?.date || '');
+    setDraftTime(selectedGroup?.startTime || '');
+  }, [selectedGroup?.id, selectedGroup?.date, selectedGroup?.startTime]);
 
-  const getEditedAppointment = (apt: Appointment): Appointment => ({
-    ...apt,
-    date: draftDate.trim() || apt.date,
-    time: draftTime.trim() || apt.time
-  });
-
-  const handleSaveAppointmentDetails = async (apt: Appointment) => {
+  const handleSaveAppointmentDetails = async (group: AppointmentComboGroup) => {
     if (!onUpdateAppointment) return;
-    const updated = getEditedAppointment(apt);
-    if (updated.date === apt.date && updated.time === apt.time) {
+    const rescheduled = buildRescheduledComboAppointments(group, draftDate, draftTime);
+    const hasChanges = rescheduled.some((item, idx) => {
+      const original = group.appointments[idx];
+      return item.date !== original.date || item.time !== original.time;
+    });
+    if (!hasChanges) {
       showToast('Data e horário já estão atualizados.');
       return;
     }
     setIsSavingAppointment(true);
     try {
-      await onUpdateAppointment(updated);
-      showToast('Data e horário atualizados no Google Agenda e na planilha.');
+      for (let i = 0; i < rescheduled.length; i++) {
+        await onUpdateAppointment(rescheduled[i], { skipRefresh: i < rescheduled.length - 1 });
+      }
+      showToast(
+        group.isCombo
+          ? `Data e horários dos ${group.appointments.length} procedimentos do combo atualizados no Google Agenda e na planilha.`
+          : 'Data e horário atualizados no Google Agenda e na planilha.'
+      );
     } catch (err: any) {
       showToast(err.message || 'Não foi possível salvar a alteração do agendamento.', true);
     } finally {
@@ -79,10 +117,10 @@ export const PixReconciliationTab: React.FC<PixReconciliationTabProps> = ({
     }
   };
 
-  const totalPendingAmount = pendingList.reduce((acc, a) => acc + (a.depositAmount || 0), 0);
-  const totalLiquidatedAmount = liquidatedList.reduce((acc, a) => acc + (a.depositAmount || 0), 0);
+  const totalPendingAmount = pendingGroups.reduce((acc, g) => acc + (g.totalDepositAmount || 0), 0);
+  const totalLiquidatedAmount = liquidatedGroups.reduce((acc, g) => acc + (g.totalDepositAmount || 0), 0);
 
-  const handleApprove = async (apt: Appointment) => {
+  const handleApprove = async (group: AppointmentComboGroup) => {
     setIsSendingWa(true);
     let waSent = false;
     const waSentAt = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
@@ -90,13 +128,25 @@ export const PixReconciliationTab: React.FC<PixReconciliationTabProps> = ({
     try {
       // Save any date/time correction first. The WhatsApp confirmation must use
       // the exact details the owner reviewed, never the stale pre-edit appointment.
-      const reviewedAppointment = getEditedAppointment(apt);
-      if (reviewedAppointment.date !== apt.date || reviewedAppointment.time !== apt.time) {
+      const rescheduled = buildRescheduledComboAppointments(group, draftDate, draftTime);
+      const hasDateOrTimeChange = rescheduled.some((item, idx) => {
+        const original = group.appointments[idx];
+        return item.date !== original.date || item.time !== original.time;
+      });
+      if (hasDateOrTimeChange) {
         if (!onUpdateAppointment) throw new Error('Não foi possível salvar a alteração do agendamento.');
-        await onUpdateAppointment(reviewedAppointment);
+        for (let i = 0; i < rescheduled.length; i++) {
+          await onUpdateAppointment(rescheduled[i], { skipRefresh: true });
+        }
       }
 
-      const waRes = await sendAppointmentWhatsAppConfirmation(reviewedAppointment);
+      const reviewedSynthetic: Appointment = {
+        ...group.syntheticAppointment,
+        date: rescheduled[0]?.date || group.date,
+        time: rescheduled[0]?.time || group.startTime
+      };
+
+      const waRes = await sendAppointmentWhatsAppConfirmation(reviewedSynthetic);
       waSent = waRes.status === 'sent';
       waMessage = waRes.previewText || waRes.message;
       if (waRes.status !== 'sent' && waRes.fallbackUrl && typeof window !== 'undefined') {
@@ -104,16 +154,23 @@ export const PixReconciliationTab: React.FC<PixReconciliationTabProps> = ({
       }
 
       if (onUpdateAppointment) {
-        await onUpdateAppointment({
-          ...reviewedAppointment,
-          status: 'confirmado',
-          depositStatus: 'liquidado',
-          whatsappStatus: waSent ? 'enviado' : 'falha',
-          whatsappSentAt: waSentAt,
-          whatsappLastMessage: waMessage
-        });
+        for (let i = 0; i < rescheduled.length; i++) {
+          await onUpdateAppointment(
+            {
+              ...rescheduled[i],
+              status: 'confirmado',
+              depositStatus: 'liquidado',
+              whatsappStatus: waSent ? 'enviado' : 'falha',
+              whatsappSentAt: waSentAt,
+              whatsappLastMessage: waMessage
+            },
+            { skipRefresh: i < rescheduled.length - 1 }
+          );
+        }
       }
-      showToast(`Pagamento de R$ ${formatBRL(apt.depositAmount)} APROVADO! Confirmação enviada para ${apt.clientName} com os dados revisados.`);
+      showToast(
+        `Pagamento de R$ ${formatBRL(group.totalDepositAmount)} APROVADO! Confirmação única enviada para ${group.clientName}${group.isCombo ? ` (combo com ${group.procedureCount} procedimentos)` : ''}.`
+      );
     } catch (err: any) {
       showToast(err.message || 'Não foi possível concluir a aprovação do sinal Pix.', true);
     } finally {
@@ -121,22 +178,28 @@ export const PixReconciliationTab: React.FC<PixReconciliationTabProps> = ({
     }
   };
 
-  const handleResendWhatsApp = async (apt: Appointment) => {
+  const handleResendWhatsApp = async (group: AppointmentComboGroup) => {
     setIsSendingWa(true);
     try {
-      const waRes = await sendAppointmentWhatsAppConfirmation(apt);
+      const waRes = await sendAppointmentWhatsAppConfirmation(group.syntheticAppointment);
       if (waRes.status !== 'sent' && waRes.fallbackUrl && typeof window !== 'undefined') {
         window.open(waRes.fallbackUrl, '_blank');
       }
       if (onUpdateAppointment) {
-        await onUpdateAppointment({
-          ...apt,
-          whatsappStatus: waRes.status === 'sent' ? 'enviado' : waRes.status === 'simulated' ? 'simulado' : 'falha',
-          whatsappSentAt: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }),
-          whatsappLastMessage: waRes.previewText || waRes.message
-        });
+        const waSentAt = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+        for (let i = 0; i < group.appointments.length; i++) {
+          await onUpdateAppointment(
+            {
+              ...group.appointments[i],
+              whatsappStatus: waRes.status === 'sent' ? 'enviado' : waRes.status === 'simulated' ? 'simulado' : 'falha',
+              whatsappSentAt: waSentAt,
+              whatsappLastMessage: waRes.previewText || waRes.message
+            },
+            { skipRefresh: i < group.appointments.length - 1 }
+          );
+        }
       }
-      showToast(waRes.message || `Confirmação WhatsApp reenviada para ${apt.clientName}!`);
+      showToast(waRes.message || `Confirmação WhatsApp reenviada para ${group.clientName}!`);
     } catch {
       showToast('Falha ao reenviar WhatsApp.', true);
     } finally {
@@ -144,8 +207,8 @@ export const PixReconciliationTab: React.FC<PixReconciliationTabProps> = ({
     }
   };
 
-  const handleSendGmailEmail = async (apt: Appointment) => {
-    let email = apt.clientEmail;
+  const handleSendGmailEmail = async (group: AppointmentComboGroup) => {
+    let email = group.clientEmail;
     if (!email) {
       email = prompt('Informe o e-mail da cliente para o envio da confirmação via Gmail:') || '';
       if (!email || !email.includes('@')) return;
@@ -153,26 +216,33 @@ export const PixReconciliationTab: React.FC<PixReconciliationTabProps> = ({
 
     setIsSendingGmail(true);
     try {
+      const synthetic = group.syntheticAppointment;
       const result = await sendGmailConfirmation(
         '',
         email,
-        apt.clientName,
-        apt.serviceTitle,
-        apt.date,
-        apt.time,
-        apt.servicePrice,
-        apt.depositAmount,
-        apt.notes
+        group.clientName,
+        group.combinedServiceTitle,
+        group.date,
+        group.startTime,
+        group.totalPriceFormatted || synthetic.servicePrice,
+        group.totalDepositAmount,
+        synthetic.notes
       );
       if (!result.success) throw new Error(result.message || 'O Apps Script não confirmou o envio do e-mail.');
 
       if (onUpdateAppointment) {
-        await onUpdateAppointment({
-          ...apt,
-          clientEmail: email,
-          gmailStatus: 'enviado',
-          gmailSentAt: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
-        });
+        const gmailSentAt = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+        for (let i = 0; i < group.appointments.length; i++) {
+          await onUpdateAppointment(
+            {
+              ...group.appointments[i],
+              clientEmail: email,
+              gmailStatus: 'enviado',
+              gmailSentAt
+            },
+            { skipRefresh: i < group.appointments.length - 1 }
+          );
+        }
       }
 
       showToast(`E-mail de confirmação enviado com sucesso via Gmail para ${email}!`);
@@ -183,33 +253,52 @@ export const PixReconciliationTab: React.FC<PixReconciliationTabProps> = ({
     }
   };
 
-  const handleReject = async (apt: Appointment) => {
-    if (confirm(`Deseja recusar a solicitação de ${apt.clientName} e liberar o horário na grade?`)) {
+  const handleReject = async (group: AppointmentComboGroup) => {
+    const confirmText = group.isCombo
+      ? `Deseja recusar o combo de ${group.clientName} (${group.procedureCount} procedimentos: ${group.combinedServiceTitle}) e liberar todos os horários (${group.timeRangeLabel}) na grade?`
+      : `Deseja recusar a solicitação de ${group.clientName} e liberar o horário na grade?`;
+
+    if (confirm(confirmText)) {
       if (onDeleteAppointment) {
         try {
-          await onDeleteAppointment(apt);
-          showToast(`Solicitação de ${apt.clientName} excluída da planilha.`, true);
+          for (let i = 0; i < group.appointments.length; i++) {
+            await onDeleteAppointment(group.appointments[i], { skipRefresh: i < group.appointments.length - 1 });
+          }
+          showToast(
+            group.isCombo
+              ? `Combo de ${group.clientName} (${group.appointments.length} registros) excluído da planilha.`
+              : `Solicitação de ${group.clientName} excluída da planilha.`,
+            true
+          );
         } catch (err: any) {
           showToast(err.message || 'Não foi possível excluir o agendamento.', true);
         }
       } else if (onUpdateAppointment) {
-        onUpdateAppointment({
-          ...apt,
-          status: 'cancelado',
-          depositStatus: 'recusado'
-        });
-        showToast(`Solicitação de ${apt.clientName} cancelada e vaga liberada.`, true);
+        for (let i = 0; i < group.appointments.length; i++) {
+          await onUpdateAppointment(
+            {
+              ...group.appointments[i],
+              status: 'cancelado',
+              depositStatus: 'recusado'
+            },
+            { skipRefresh: i < group.appointments.length - 1 }
+          );
+        }
+        showToast(`Solicitação de ${group.clientName} cancelada e vaga liberada.`, true);
       }
     }
   };
 
-  const handleRequestNewReceipt = (apt: Appointment) => {
-    const phoneDigits = apt.clientPhone.replace(/\D/g, '');
+  const handleRequestNewReceipt = (group: AppointmentComboGroup) => {
+    const phoneDigits = group.clientPhone.replace(/\D/g, '');
+    const comboDetail = group.isCombo
+      ? ` (${group.combinedServiceTitle}, duração total ${group.totalDurationFormatted || group.timeRangeLabel})`
+      : '';
     const msg = encodeURIComponent(
-      `Olá, ${apt.clientName}! Aqui é a Angélica do Carmo do Espaço. Identificamos sua solicitação de agendamento para ${apt.date} às ${apt.time}, mas precisamos da confirmação do comprovante da chave Pix (12) 97406-2241 para liberar sua vaga. Você poderia nos enviar o comprovante por aqui? Obrigada!`
+      `Olá, ${group.clientName}! Aqui é a Angélica do Carmo do Espaço. Identificamos sua solicitação de agendamento para ${group.date} às ${group.startTime}${comboDetail}, no valor de R$ ${formatBRL(group.totalDepositAmount)}, mas precisamos da confirmação do comprovante da chave Pix (12) 97406-2241 para liberar sua vaga. Você poderia nos enviar o comprovante por aqui? Obrigada!`
     );
     window.open(`https://wa.me/${phoneDigits || '5512974062241'}?text=${msg}`, '_blank');
-    showToast(`WhatsApp aberto para solicitar comprovante de ${apt.clientName}.`);
+    showToast(`WhatsApp aberto para solicitar comprovante de ${group.clientName}.`);
   };
 
   return (
@@ -257,7 +346,7 @@ export const PixReconciliationTab: React.FC<PixReconciliationTabProps> = ({
             </span>
             <div className="flex items-baseline gap-1 mt-1">
               <span className="font-syne text-xl text-[#D4AF37] font-bold">
-                {pendingList.length}
+                {pendingGroups.length}
               </span>
               <span className="font-jakarta text-[10px] text-[#786C63]">
                 (R$ {formatBRL(totalPendingAmount)})
@@ -271,7 +360,7 @@ export const PixReconciliationTab: React.FC<PixReconciliationTabProps> = ({
             </span>
             <div className="flex items-baseline gap-1 mt-1">
               <span className="font-syne text-xl text-[#49382E] font-bold">
-                {liquidatedList.length}
+                {liquidatedGroups.length}
               </span>
               <span className="font-jakarta text-[10px] text-emerald-600 font-semibold">
                 (R$ {formatBRL(totalLiquidatedAmount)})
@@ -360,12 +449,12 @@ export const PixReconciliationTab: React.FC<PixReconciliationTabProps> = ({
               Solicitações Aguardando Conferência
             </h3>
             <span className="font-jakarta text-xs text-[#D4AF37] font-bold">
-              {pendingList.length} registro(s)
+              {pendingGroups.length} registro(s)
             </span>
           </div>
 
           <div className="space-y-2.5 max-h-[550px] overflow-y-auto pr-1">
-            {pendingList.length === 0 ? (
+            {pendingGroups.length === 0 ? (
               <div className="py-12 text-center text-xs text-[#786C63]">
                 <span className="material-symbols-outlined text-[36px] text-[#A39A90] block mb-2">
                   check_circle
@@ -376,31 +465,42 @@ export const PixReconciliationTab: React.FC<PixReconciliationTabProps> = ({
                 </p>
               </div>
             ) : (
-              pendingList.map(item => {
-                const isSelected = selectedItem?.id === item.id;
+              pendingGroups.map(group => {
+                const isSelected = selectedGroup?.id === group.id;
                 const modeLabel =
-                  item.paymentMode === 'pre_pagamento_100'
+                  group.paymentMode === 'pre_pagamento_100'
                     ? 'Pré-pagamento (100%)'
                     : 'Sinal (40%)';
                 return (
                   <div
-                    key={item.id}
-                    onClick={() => setSelectedAppointmentId(item.id)}
-                    className={`p-3.5 rounded-xl border transition-all cursor-pointer flex items-center justify-between gap-3 ${
+                    key={group.id}
+                    onClick={() => setSelectedGroupId(group.id)}
+                    className={`p-3.5 rounded-xl border transition-all cursor-pointer flex items-start justify-between gap-3 ${
                       isSelected
                         ? 'bg-[#FBF2D5] border-[#D4AF37] shadow-xs'
                         : 'bg-[#FDFBF9] border-[#E8D9B5] hover:border-[#D4AF37]'
                     }`}
                   >
-                    <div className="flex flex-col min-w-0">
-                      <span className="font-syne text-sm font-bold text-[#49382E] truncate">
-                        {item.clientName}
+                    <div className="flex flex-col min-w-0 gap-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-syne text-sm font-bold text-[#49382E] truncate">
+                          {group.clientName}
+                        </span>
+                        {group.isCombo && (
+                          <span className="px-2 py-0.5 rounded-full bg-[#D4AF37]/20 text-[#6B5000] border border-[#D4AF37]/50 font-jakarta text-[10px] font-bold shrink-0">
+                            Combo • {group.procedureCount} procedimentos
+                          </span>
+                        )}
+                      </div>
+                      <span className="font-jakarta text-xs text-[#49382E] font-medium leading-snug">
+                        {group.combinedServiceTitle}
                       </span>
-                      <span className="font-jakarta text-xs text-[#786C63]">
-                        {item.serviceTitle} • {item.date} às {item.time}
+                      <span className="font-jakarta text-[11px] text-[#786C63]">
+                        {group.date} • {group.timeRangeLabel}
+                        {group.totalDurationFormatted ? ` • Duração total: ${group.totalDurationFormatted}` : ''}
                       </span>
                       <span className="font-jakarta text-[11px] text-[#D4AF37] font-bold mt-0.5">
-                        {modeLabel}: R$ {formatBRL(item.depositAmount)}
+                        {modeLabel}: R$ {formatBRL(group.totalDepositAmount)}
                       </span>
                     </div>
 
@@ -416,25 +516,32 @@ export const PixReconciliationTab: React.FC<PixReconciliationTabProps> = ({
 
         {/* Selected Item Inspection Panel (7 cols) */}
         <div className="xl:col-span-7 bg-[#FFFFFF] rounded-2xl p-6 border border-[#E8D9B5] shadow-xs">
-          {selectedItem ? (
+          {selectedGroup ? (
             <div className="space-y-5 font-jakarta text-xs">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[#E8D9B5]">
                 <div>
-                  <span className="text-[10px] text-[#D4AF37] uppercase tracking-wider font-bold block">
-                    Conferência de Sinal Pix
-                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[10px] text-[#D4AF37] uppercase tracking-wider font-bold">
+                      Conferência de Sinal Pix
+                    </span>
+                    {selectedGroup.isCombo && (
+                      <span className="px-2 py-0.5 rounded-full bg-[#FBF2D5] text-[#6B5000] border border-[#D4AF37]/60 text-[10px] font-bold">
+                        Combo • {selectedGroup.procedureCount} procedimentos
+                      </span>
+                    )}
+                  </div>
                   <h3 className="font-syne text-lg text-[#49382E] font-bold mt-0.5">
-                    {selectedItem.clientName}
+                    {selectedGroup.clientName}
                   </h3>
                   <span className="text-[#786C63]">
-                    WhatsApp: {selectedItem.clientPhone}
+                    WhatsApp: {selectedGroup.clientPhone}
                   </span>
                 </div>
 
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => handleRequestNewReceipt(selectedItem)}
+                    onClick={() => handleRequestNewReceipt(selectedGroup)}
                     className="px-3.5 py-1.5 rounded-full bg-[#F7EFEA] hover:bg-[#E8D3C7] text-[#49382E] border border-[#E8D9B5] transition-colors font-semibold shadow-xs cursor-pointer"
                   >
                     Abrir WhatsApp
@@ -444,39 +551,67 @@ export const PixReconciliationTab: React.FC<PixReconciliationTabProps> = ({
 
               {/* Transaction Specs */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <div className="p-3.5 rounded-xl bg-[#FDFBF9] border border-[#E8D9B5] space-y-1">
+                <div className="p-3.5 rounded-xl bg-[#FDFBF9] border border-[#E8D9B5] space-y-1.5">
                   <span className="text-[10px] text-[#786C63] uppercase font-bold block">
-                    Procedimento Solicitado ({selectedItem.servicePrice})
+                    {selectedGroup.isCombo
+                      ? `Combo (${selectedGroup.procedureCount} procedimentos)${selectedGroup.totalPriceFormatted ? ` • ${selectedGroup.totalPriceFormatted}` : ''}`
+                      : `Procedimento Solicitado${selectedGroup.totalPriceFormatted ? ` (${selectedGroup.totalPriceFormatted})` : selectedGroup.primary.servicePrice ? ` (${selectedGroup.primary.servicePrice})` : ''}`}
                   </span>
-                  <span className="font-syne text-sm text-[#49382E] font-bold block">
-                    {selectedItem.serviceTitle}
+                  <span className="font-syne text-sm text-[#49382E] font-bold block leading-snug">
+                    {selectedGroup.combinedServiceTitle}
                   </span>
-                  <span className="text-[#786C63]">
-                    {selectedItem.date} às {selectedItem.time}
+                  <span className="text-[#786C63] block">
+                    {selectedGroup.date} • {selectedGroup.timeRangeLabel}
                   </span>
+                  {selectedGroup.totalDurationFormatted && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FBF2D5] border border-[#E8D9B5] text-[11px] font-bold text-[#49382E]">
+                      <span className="material-symbols-outlined text-[13px] text-[#D4AF37]">schedule</span>
+                      Duração total: {selectedGroup.totalDurationFormatted}
+                    </span>
+                  )}
+                  {selectedGroup.isCombo && (
+                    <div className="pt-2 mt-1 border-t border-[#E8D9B5]/70 space-y-1">
+                      {selectedGroup.procedures.map(proc => (
+                        <div key={proc.appointment.id} className="flex items-center justify-between gap-2 text-[11px] text-[#786C63]">
+                          <span className="truncate">
+                            • <strong className="text-[#49382E]">{proc.title}</strong>
+                            {proc.durationFormatted ? ` (${proc.durationFormatted})` : ''}
+                          </span>
+                          <span className="shrink-0 font-semibold text-[#49382E]">
+                            {proc.totalPriceFormatted || proc.depositFormatted}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 <div className="p-3.5 rounded-xl bg-[#FDFBF9] border border-[#E8D9B5] space-y-1">
                   <span className="text-[10px] text-[#786C63] uppercase font-bold block">
                     Valor a Conferir na Conta (
-                    {selectedItem.paymentMode === 'pre_pagamento_100'
+                    {selectedGroup.paymentMode === 'pre_pagamento_100'
                       ? 'Pré-pagamento 100%'
                       : 'Sinal 40%'}
                     )
                   </span>
                   <span className="font-syne text-xl text-[#D4AF37] font-bold block">
-                    R$ {formatBRL(selectedItem.depositAmount)}
+                    R$ {formatBRL(selectedGroup.totalDepositAmount)}
                   </span>
-                  <span className="text-[#786C63]">
+                  <span className="text-[#786C63] block">
                     Chave Celular: (12) 97406-2241
                   </span>
+                  {selectedGroup.remainingFormatted && selectedGroup.remainingAmount !== null && selectedGroup.remainingAmount > 0 && (
+                    <span className="text-[11px] text-[#786C63] block">
+                      Saldo restante no atendimento: <strong className="text-[#49382E]">{selectedGroup.remainingFormatted}</strong>
+                    </span>
+                  )}
                 </div>
               </div>
 
-              {selectedItem.receiptFileName && (
+              {selectedGroup.syntheticAppointment.receiptFileName && (
                 <div className="p-3 rounded-xl bg-[#FDFBF9] border border-[#E8D9B5] flex items-center gap-2 text-[#49382E]">
                   <span className="material-symbols-outlined text-[18px] text-[#D4AF37]">attach_file</span>
-                  <span>Arquivo anexado pelo cliente: <strong>{selectedItem.receiptFileName}</strong></span>
+                  <span>Arquivo anexado pelo cliente: <strong>{selectedGroup.syntheticAppointment.receiptFileName}</strong></span>
                 </div>
               )}
 
@@ -484,7 +619,11 @@ export const PixReconciliationTab: React.FC<PixReconciliationTabProps> = ({
               <div className="p-4 rounded-xl bg-[#FBF2D5] border border-[#D4AF37] space-y-3">
                 <div>
                   <span className="font-bold text-[#49382E] block">Revisar agendamento antes de aprovar o Pix</span>
-                  <span className="text-[11px] text-[#786C63]">Se a cliente combinou outra data ou horário pelo WhatsApp, corrija aqui. A alteração será salva no Google Agenda e na planilha antes da confirmação.</span>
+                  <span className="text-[11px] text-[#786C63]">
+                    {selectedGroup.isCombo
+                      ? 'Se a cliente combinou outra data ou horário inicial pelo WhatsApp, corrija aqui. Todos os procedimentos do combo serão reagendados em sequência no Google Agenda e na planilha.'
+                      : 'Se a cliente combinou outra data ou horário pelo WhatsApp, corrija aqui. A alteração será salva no Google Agenda e na planilha antes da confirmação.'}
+                  </span>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <label className="flex flex-col gap-1 font-semibold text-[#49382E]">
@@ -492,11 +631,11 @@ export const PixReconciliationTab: React.FC<PixReconciliationTabProps> = ({
                     <input type="text" value={draftDate} onChange={e => setDraftDate(e.target.value)} placeholder="03/12/2026" className="w-full rounded-lg border border-[#D8C8A8] bg-white px-3 py-2 text-sm" />
                   </label>
                   <label className="flex flex-col gap-1 font-semibold text-[#49382E]">
-                    Horário
+                    {selectedGroup.isCombo ? 'Horário inicial do combo' : 'Horário'}
                     <input type="time" value={draftTime} onChange={e => setDraftTime(e.target.value)} className="w-full rounded-lg border border-[#D8C8A8] bg-white px-3 py-2 text-sm" />
                   </label>
                 </div>
-                <button type="button" disabled={isSavingAppointment || isSendingWa || !draftDate.trim() || !draftTime.trim()} onClick={() => handleSaveAppointmentDetails(selectedItem)} className="px-4 py-2 rounded-full bg-[#49382E] text-white text-xs font-bold disabled:opacity-50">
+                <button type="button" disabled={isSavingAppointment || isSendingWa || !draftDate.trim() || !draftTime.trim()} onClick={() => handleSaveAppointmentDetails(selectedGroup)} className="px-4 py-2 rounded-full bg-[#49382E] text-white text-xs font-bold disabled:opacity-50">
                   {isSavingAppointment ? 'Salvando alteração...' : 'Salvar data e horário'}
                 </button>
               </div>
@@ -510,8 +649,8 @@ export const PixReconciliationTab: React.FC<PixReconciliationTabProps> = ({
                       Confirmação por E-mail (Google Gmail)
                     </span>
                     <span className="text-[11px] text-[#786C63]">
-                      {selectedItem.clientEmail
-                        ? `E-mail: ${selectedItem.clientEmail} ${selectedItem.gmailStatus === 'enviado' ? '(✓ Enviado via Gmail)' : ''}`
+                      {selectedGroup.clientEmail
+                        ? `E-mail: ${selectedGroup.clientEmail} ${selectedGroup.syntheticAppointment.gmailStatus === 'enviado' ? '(✓ Enviado via Gmail)' : ''}`
                         : 'Nenhum e-mail cadastrado (será solicitado ao enviar)'}
                     </span>
                   </div>
@@ -520,7 +659,7 @@ export const PixReconciliationTab: React.FC<PixReconciliationTabProps> = ({
                 <button
                   type="button"
                   disabled={isSendingGmail}
-                  onClick={() => handleSendGmailEmail(selectedItem)}
+                  onClick={() => handleSendGmailEmail(selectedGroup)}
                   className="px-4 py-2 rounded-full bg-[#EA4335] hover:bg-[#D93825] text-white text-xs font-bold transition-all shadow-xs shrink-0 cursor-pointer flex items-center gap-1.5 active:scale-95 min-h-[38px]"
                 >
                   <span className="material-symbols-outlined text-[16px]">
@@ -539,18 +678,18 @@ export const PixReconciliationTab: React.FC<PixReconciliationTabProps> = ({
                       Confirmação Automática WhatsApp Business
                     </span>
                     <span className="text-[11px] text-[#786C63]">
-                      {selectedItem.whatsappStatus === 'enviado'
-                        ? `✓ Mensagem oficial entregue para ${selectedItem.clientPhone} às ${selectedItem.whatsappSentAt || ''}`
-                        : `O sistema enviará a confirmação com endereço e horário para ${selectedItem.clientPhone} no momento da aprovação.`}
+                      {selectedGroup.syntheticAppointment.whatsappStatus === 'enviado'
+                        ? `✓ Mensagem oficial entregue para ${selectedGroup.clientPhone} às ${selectedGroup.syntheticAppointment.whatsappSentAt || ''}`
+                        : `O sistema enviará uma única confirmação com endereço, procedimentos e horário para ${selectedGroup.clientPhone} no momento da aprovação.`}
                     </span>
                   </div>
                 </div>
 
-                {selectedItem.whatsappStatus === 'enviado' && (
+                {selectedGroup.syntheticAppointment.whatsappStatus === 'enviado' && (
                   <button
                     type="button"
                     disabled={isSendingWa}
-                    onClick={() => handleResendWhatsApp(selectedItem)}
+                    onClick={() => handleResendWhatsApp(selectedGroup)}
                     className="px-3 py-1.5 rounded-full bg-[#FFFFFF] border border-[#E8D9B5] text-[#49382E] hover:border-[#D4AF37] text-[11px] font-bold transition-all shadow-xs shrink-0 cursor-pointer flex items-center gap-1"
                   >
                     <span className="material-symbols-outlined text-[14px] text-[#D4AF37]">replay</span>
@@ -564,21 +703,27 @@ export const PixReconciliationTab: React.FC<PixReconciliationTabProps> = ({
                 <button
                   type="button"
                   disabled={isSendingWa}
-                  onClick={() => handleApprove(selectedItem)}
+                  onClick={() => handleApprove(selectedGroup)}
                   className="w-full sm:flex-1 py-3 rounded-full bg-[#D4AF37] text-[#3C2F00] font-jakarta text-xs font-bold hover:bg-[#E5C158] transition-all flex items-center justify-center gap-2 cursor-pointer shadow-md disabled:opacity-60"
                 >
                   <span className="material-symbols-outlined text-[18px]">
                     {isSendingWa ? 'sync' : 'check_circle'}
                   </span>
-                  <span>{isSendingWa ? 'Aprovando & Enviando WhatsApp...' : 'Aprovar Sinal & Disparar Confirmação WhatsApp'}</span>
+                  <span>
+                    {isSendingWa
+                      ? 'Aprovando & Enviando WhatsApp...'
+                      : selectedGroup.isCombo
+                      ? 'Aprovar Combo & Disparar Confirmação WhatsApp'
+                      : 'Aprovar Sinal & Disparar Confirmação WhatsApp'}
+                  </span>
                 </button>
 
                 <button
                   type="button"
-                  onClick={() => handleReject(selectedItem)}
+                  onClick={() => handleReject(selectedGroup)}
                   className="w-full sm:w-auto px-5 py-3 rounded-full bg-red-50 text-red-700 border border-red-200 hover:bg-red-100 transition-all text-xs font-semibold cursor-pointer"
                 >
-                  Recusar / Liberar Vaga
+                  {selectedGroup.isCombo ? 'Recusar Combo / Liberar Vagas' : 'Recusar / Liberar Vaga'}
                 </button>
               </div>
             </div>

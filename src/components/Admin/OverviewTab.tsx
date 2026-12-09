@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Appointment, FinishingAddon, Service } from '../../types';
 import { formatBRL } from '../../services/notificationTemplates';
 import { resolveAppointmentFinancialSummary } from '../../services/appointmentPriceService';
 import { computeFinancialSummary, DEFAULT_FINANCIAL_PERIOD } from '../../services/financialSummaryService';
+import { groupAppointmentsIntoCombos } from '../../services/appointmentComboService';
 import { OverviewCalendar } from './OverviewCalendar';
 import { EditAppointmentModal, EditAppointmentSaveOptions } from '../Modals/EditAppointmentModal';
 import { EditBlockModal } from '../Modals/EditBlockModal';
@@ -41,12 +42,24 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
     setEditingAppointment(apt);
   };
 
-  // Real dynamic metrics calculated from actual appointments
+  // Real dynamic metrics calculated from actual appointments (grouped into combos for display & counts)
+  const todayGroups = useMemo(
+    () => groupAppointmentsIntoCombos(todayAppointments, services, addons),
+    [todayAppointments, services, addons]
+  );
   const confirmedAppointments = todayAppointments.filter(
     a => a.status === 'confirmado' || a.status === 'concluido' || a.depositStatus === 'liquidado'
   );
   const pendingPixAppointments = todayAppointments.filter(
     a => a.status === 'pendente_pix' || a.depositStatus === 'pendente'
+  );
+  const confirmedGroups = useMemo(
+    () => groupAppointmentsIntoCombos(confirmedAppointments, services, addons),
+    [confirmedAppointments, services, addons]
+  );
+  const pendingPixGroups = useMemo(
+    () => groupAppointmentsIntoCombos(pendingPixAppointments, services, addons),
+    [pendingPixAppointments, services, addons]
   );
 
   const totalDayRealRevenue = confirmedAppointments.reduce((acc, a) => {
@@ -65,8 +78,8 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
     DEFAULT_FINANCIAL_PERIOD
   );
 
-  const pendingPixSum = pendingPixAppointments.reduce((acc, a) => {
-    return acc + (a.depositAmount || 0);
+  const pendingPixSum = pendingPixGroups.reduce((acc, g) => {
+    return acc + (g.totalDepositAmount || 0);
   }, 0);
 
   // Group appointments by procedure
@@ -96,9 +109,9 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
               Olá, Angélica
             </h1>
             <p className="font-jakarta text-xs sm:text-sm text-[#786C63] max-w-xl">
-              {todayAppointments.length === 0
+              {todayGroups.length === 0
                 ? 'Nenhum agendamento ativo na grade de hoje. Novos horários agendados pelo site aparecerão aqui.'
-                : `${todayAppointments.length} agendamento(s) registrado(s) hoje. ${confirmedAppointments.length} confirmado(s) e ${pendingPixAppointments.length} aguardando validação de sinal Pix.`}
+                : `${todayGroups.length} agendamento(s) registrado(s) hoje. ${confirmedGroups.length} confirmado(s) e ${pendingPixGroups.length} aguardando validação de sinal Pix.`}
             </p>
           </div>
 
@@ -157,7 +170,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
             </span>
             <div className="flex flex-col gap-0.5 font-jakarta text-xs min-w-0">
               <span className="text-[#786C63] truncate">
-                Sinais hoje: <strong className="text-[#D4AF37]">R$ {formatBRL(totalLiquidatedRevenue)}</strong> ({confirmedAppointments.length} conf.)
+                Sinais hoje: <strong className="text-[#D4AF37]">R$ {formatBRL(totalLiquidatedRevenue)}</strong> ({confirmedGroups.length} conf.)
               </span>
               <span className="text-[11px] text-[#786C63] truncate">
                 Dez/2026 (desde 01/12): <strong className="text-[#49382E]">R$ {formatBRL(monthAccountingSummary.confirmedTotalRevenue)}</strong>
@@ -178,16 +191,16 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
           </div>
           <div className="mt-4 flex flex-col gap-1 min-w-0">
             <span className="font-syne text-2xl sm:text-3xl text-[#49382E] font-bold truncate">
-              {todayAppointments.length} {todayAppointments.length === 1 ? 'Sessão' : 'Sessões'}
+              {todayGroups.length} {todayGroups.length === 1 ? 'Sessão' : 'Sessões'}
             </span>
             <div className="flex items-center gap-1.5 font-jakarta text-xs min-w-0 flex-wrap">
               <span className="w-2 h-2 rounded-full bg-[#D4AF37] shrink-0" />
               <span className="text-[#49382E] font-semibold shrink-0">
-                {confirmedAppointments.length} confirmada(s)
+                {confirmedGroups.length} confirmada(s)
               </span>
               <span className="text-[#786C63] shrink-0">•</span>
               <span className="text-[#D4AF37] font-semibold shrink-0">
-                {pendingPixAppointments.length} pendente(s)
+                {pendingPixGroups.length} pendente(s)
               </span>
             </div>
           </div>
@@ -206,10 +219,10 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
           <div className="mt-4 flex flex-col gap-1.5 min-w-0">
             <div className="flex items-baseline gap-2 flex-wrap min-w-0">
               <span className="font-syne text-2xl sm:text-3xl text-[#49382E] font-bold shrink-0">
-                {pendingPixAppointments.length}
+                {pendingPixGroups.length}
               </span>
               <span className="font-jakarta text-xs sm:text-sm text-[#49382E] font-semibold break-words">
-                {pendingPixAppointments.length === 1 ? 'Comprovante' : 'Comprovantes'}
+                {pendingPixGroups.length === 1 ? 'Comprovante' : 'Comprovantes'}
               </span>
             </div>
             <div className="flex flex-col gap-0.5 font-jakarta text-xs min-w-0">
@@ -245,7 +258,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
 
               <div className="flex items-center gap-2">
                 <span className="px-3 py-1 rounded-full bg-[#F7EFEA] text-[#49382E] font-jakarta text-xs font-semibold border border-[#E8D9B5]">
-                  {todayAppointments.length} Registro(s)
+                  {todayGroups.length} Registro(s)
                 </span>
                 <button
                   type="button"
@@ -260,7 +273,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
 
             {/* Timeline Items or True Empty State */}
             <div className="flex flex-col gap-3 mt-5">
-              {todayAppointments.length === 0 ? (
+              {todayGroups.length === 0 ? (
                 <div className="py-12 px-6 rounded-xl bg-[#FDFBF9] border border-[#E8D9B5] flex flex-col items-center justify-center text-center">
                   <div className="w-12 h-12 rounded-full bg-[#F7EFEA] flex items-center justify-center text-[#786C63] mb-3 border border-[#E8D9B5]">
                     <span className="material-symbols-outlined text-[24px]">event_available</span>
@@ -281,21 +294,28 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                   </button>
                 </div>
               ) : (
-                [...todayAppointments].sort((a, b) => String(a.time || '').localeCompare(String(b.time || ''))).map(apt => (
+                todayGroups.map(group => {
+                  const apt = group.primary;
+                  return (
                   <div
-                    key={apt.id}
+                    key={group.id}
                     className="p-4 rounded-xl bg-[#FDFBF9] flex flex-col sm:flex-row sm:items-center justify-between gap-4 border border-[#E8D9B5] hover:border-[#D4AF37]/50 transition-all shadow-xs"
                   >
                     <div className="flex items-start gap-4">
-                      <div className="flex flex-col items-center justify-center w-14 py-1.5 rounded-lg bg-[#F7EFEA] text-[#49382E] border border-[#E8D9B5]">
-                        <span className="font-syne text-base font-bold leading-none">{apt.time}</span>
-                        <span className="font-jakarta text-[10px] text-[#786C63]">{apt.date.split(',')[0]}</span>
+                      <div className="flex flex-col items-center justify-center w-14 py-1.5 rounded-lg bg-[#F7EFEA] text-[#49382E] border border-[#E8D9B5] shrink-0">
+                        <span className="font-syne text-base font-bold leading-none">{group.startTime}</span>
+                        <span className="font-jakarta text-[10px] text-[#786C63]">{group.endTime ? `até ${group.endTime}` : group.date.split(',')[0]}</span>
                       </div>
                       <div className="flex flex-col min-w-0">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-syne text-base text-[#49382E] font-semibold truncate">
-                            {apt.clientName}
+                            {group.clientName}
                           </span>
+                          {group.isCombo && (
+                            <span className="px-2 py-0.5 rounded-full bg-[#FBF2D5] text-[#6B5000] font-jakarta text-[10px] font-bold border border-[#D4AF37]/60">
+                              Combo • {group.procedureCount} proc.
+                            </span>
+                          )}
                           {apt.isBlacklisted && (
                             <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 font-jakarta text-[9px] font-bold border border-amber-300">
                               Pré-pagamento 100%
@@ -303,36 +323,30 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                           )}
                         </div>
                         <span className="font-jakarta text-xs text-[#786C63]">
-                          {apt.serviceTitle} • {apt.serviceDuration}
+                          {group.combinedServiceTitle}
+                          {group.totalDurationFormatted ? ` • Duração total: ${group.totalDurationFormatted}` : ''}
                         </span>
                         <span className="font-jakarta text-[11px] text-[#786C63] flex items-center gap-1 mt-0.5">
                           <span className="material-symbols-outlined text-[13px]">call</span>
-                          WhatsApp: {apt.clientPhone || 'Telefone não cadastrado na coluna C'}
+                          WhatsApp: {group.clientPhone || 'Telefone não cadastrado na coluna C'}
                         </span>
                         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-1 font-jakarta text-xs">
-                          {(() => {
-                            const financial = resolveAppointmentFinancialSummary(apt, services, addons);
-                            return (
-                              <>
-                                {financial.totalFormatted && (
-                                  <span className="text-[#49382E] font-bold">
-                                    Total: {financial.totalFormatted}
-                                  </span>
-                                )}
-                                <span className="text-[#D4AF37] font-semibold">
-                                  {apt.paymentMode === 'pre_pagamento_100'
-                                    ? 'Pré-pagamento (100%)'
-                                    : 'Sinal (40%)'}
-                                  : R$ {formatBRL(apt.depositAmount)} ({apt.depositStatus === 'liquidado' ? 'Liquidado' : 'Pendente de conferência'})
-                                </span>
-                                {financial.remainingFormatted && financial.remainingAmount !== null && financial.remainingAmount > 0 && (
-                                  <span className="text-[#786C63] font-medium">
-                                    • Restante: {financial.remainingFormatted}
-                                  </span>
-                                )}
-                              </>
-                            );
-                          })()}
+                          {group.totalPriceFormatted && (
+                            <span className="text-[#49382E] font-bold">
+                              Total: {group.totalPriceFormatted}
+                            </span>
+                          )}
+                          <span className="text-[#D4AF37] font-semibold">
+                            {group.paymentMode === 'pre_pagamento_100'
+                              ? 'Pré-pagamento (100%)'
+                              : 'Sinal (40%)'}
+                            : R$ {formatBRL(group.totalDepositAmount)} ({group.depositStatus === 'liquidado' ? 'Liquidado' : 'Pendente de conferência'})
+                          </span>
+                          {group.remainingFormatted && group.remainingAmount !== null && group.remainingAmount > 0 && (
+                            <span className="text-[#786C63] font-medium">
+                              • Restante: {group.remainingFormatted}
+                            </span>
+                          )}
                           {apt.recurrence && (
                             <span className="text-[#786C63] text-[10px]">
                               • Recorrente ({apt.recurrence.frequencyLabel})
@@ -345,31 +359,37 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                     <div className="flex items-center gap-2 self-end sm:self-center">
                       <span
                         className={`px-3 py-1 rounded-full text-xs font-jakarta font-semibold flex items-center gap-1 ${
-                          apt.status === 'confirmado'
+                          group.status === 'confirmado' || group.status === 'concluido'
                             ? 'bg-emerald-50 text-emerald-800 border border-emerald-300'
-                            : apt.status === 'pendente_pix'
+                            : group.status === 'pendente_pix'
                             ? 'bg-amber-50 text-amber-800 border border-amber-300'
                             : 'bg-[#F7EFEA] text-[#786C63] border border-[#E8D9B5]'
                         }`}
                       >
                         <span className="material-symbols-outlined text-[14px]">
-                          {apt.status === 'confirmado' ? 'check_circle' : 'pending'}
+                          {group.status === 'confirmado' || group.status === 'concluido' ? 'check_circle' : 'pending'}
                         </span>
-                        {apt.status === 'confirmado' ? 'Confirmado' : 'Aguardando Pix'}
+                        {group.status === 'confirmado' || group.status === 'concluido' ? 'Confirmado' : 'Aguardando Pix'}
                       </span>
                       <button
                         type="button"
                         title="Editar agendamento"
-                        onClick={() => startEditing(apt)}
+                        onClick={() => startEditing(group.primary)}
                         className="w-8 h-8 rounded-full bg-[#FFFFFF] text-[#49382E] hover:text-[#9A7410] border border-[#E8D9B5] flex items-center justify-center cursor-pointer shadow-xs"
                       >
                         <span className="material-symbols-outlined text-[18px]">edit</span>
                       </button>
                       <button
                         type="button"
-                        title="Excluir agendamento"
-                        onClick={() => {
-                          if (window.confirm(`Tem certeza de que deseja excluir o agendamento de ${apt.clientName} em ${apt.date} às ${apt.time}? Esta ação não pode ser desfeita.`)) void onDeleteAppointment(apt);
+                        title={group.isCombo ? 'Excluir combo' : 'Excluir agendamento'}
+                        onClick={async () => {
+                          const msg = group.isCombo
+                            ? `Tem certeza de que deseja excluir o combo de ${group.clientName} (${group.procedureCount} procedimentos: ${group.combinedServiceTitle}) em ${group.date} (${group.timeRangeLabel})? Esta ação não pode ser desfeita.`
+                            : `Tem certeza de que deseja excluir o agendamento de ${group.clientName} em ${group.date} às ${group.startTime}? Esta ação não pode ser desfeita.`;
+                          if (!window.confirm(msg)) return;
+                          for (const item of group.appointments) {
+                            await onDeleteAppointment(item);
+                          }
                         }}
                         className="w-8 h-8 rounded-full bg-[#FFFFFF] text-[#B42318] hover:bg-red-50 border border-[#E8D9B5] flex items-center justify-center cursor-pointer shadow-xs"
                       >
@@ -380,7 +400,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                         title="Ver detalhes da cliente"
                         onClick={() => {
                           onNavigateToTab('gestao-clientes');
-                          onSelectAppointmentForReview(apt.clientName);
+                          onSelectAppointmentForReview(group.clientName);
                         }}
                         className="w-8 h-8 rounded-full bg-[#FFFFFF] text-[#49382E] hover:text-[#D4AF37] border border-[#E8D9B5] flex items-center justify-center cursor-pointer shadow-xs"
                       >
@@ -388,7 +408,8 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                       </button>
                     </div>
                   </div>
-                ))
+                  );
+                })
               )}
             </div>
           </div>
@@ -406,11 +427,11 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                 </h3>
               </div>
               <span className="font-jakarta text-[11px] text-[#D4AF37] font-bold">
-                {pendingPixAppointments.length} pendente(s)
+                {pendingPixGroups.length} pendente(s)
               </span>
             </div>
 
-            {pendingPixAppointments.length === 0 ? (
+            {pendingPixGroups.length === 0 ? (
               <div className="py-8 text-center text-xs text-[#786C63]">
                 <span className="material-symbols-outlined text-[32px] text-[#E8D9B5] block mb-1">
                   done_all
@@ -419,20 +440,28 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
               </div>
             ) : (
               <div className="space-y-3">
-                {pendingPixAppointments.map(p => (
+                {pendingPixGroups.map(group => (
                   <div
-                    key={p.id}
+                    key={group.id}
                     className="p-3.5 rounded-xl bg-[#FDFBF9] border border-[#E8D9B5] flex items-center justify-between gap-3 shadow-xs"
                   >
                     <div className="flex flex-col min-w-0">
-                      <span className="font-syne text-xs sm:text-sm font-bold text-[#49382E] truncate">
-                        {p.clientName}
-                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-syne text-xs sm:text-sm font-bold text-[#49382E] truncate">
+                          {group.clientName}
+                        </span>
+                        {group.isCombo && (
+                          <span className="px-1.5 py-0.5 rounded-full bg-[#FBF2D5] text-[#6B5000] border border-[#D4AF37]/50 text-[9px] font-bold shrink-0">
+                            Combo • {group.procedureCount} proc.
+                          </span>
+                        )}
+                      </div>
                       <span className="font-jakarta text-[11px] text-[#786C63]">
-                        {p.serviceTitle} • R$ {formatBRL(p.depositAmount)}
+                        {group.combinedServiceTitle} • R$ {formatBRL(group.totalDepositAmount)}
                       </span>
                       <span className="font-jakarta text-[10px] text-[#D4AF37] font-semibold">
-                        Horário: {p.date} às {p.time}
+                        Horário: {group.date} • {group.timeRangeLabel}
+                        {group.totalDurationFormatted ? ` (${group.totalDurationFormatted})` : ''}
                       </span>
                     </div>
 

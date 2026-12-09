@@ -203,7 +203,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
     try {
       const res = await sendAppointmentWhatsAppConfirmation(group.syntheticAppointment);
       if (onUpdateAppointment) {
-        const sentAt = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+        const sentAt = new Date().toLocaleTimeString('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit' });
         for (let i = 0; i < group.appointments.length; i++) {
           await onUpdateAppointment(
             {

@@ -673,7 +673,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       phone: newBlPhone.trim(),
       clientName: newBlName.trim() || 'Cliente Não Identificado',
       reason: newBlReason.trim(),
-      addedDate: new Date().toLocaleDateString('pt-BR'),
+      addedDate: new Date().toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' }),
       active: true,
       requires100Percent: true
     };
@@ -2031,7 +2031,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                   {waLogs.slice(0, 10).map((log: any) => (
                     <tr key={log.id} className="hover:bg-[#FDFBF9] transition-colors">
                       <td className="p-3 text-[#786C63] whitespace-nowrap">
-                        {new Date(log.timestamp).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })} • {new Date(log.timestamp).toLocaleDateString('pt-BR')}
+                        {new Date(log.timestamp).toLocaleTimeString('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit' })} • {new Date(log.timestamp).toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' })}
                       </td>
                       <td className="p-3 font-bold text-[#49382E] whitespace-nowrap">
                         {log.recipientName}

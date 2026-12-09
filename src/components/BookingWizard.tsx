@@ -399,7 +399,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
   const dateLabel = (date: Date) => date.toLocaleDateString('pt-BR', { weekday: 'long', day: '2-digit', month: 'long', year: 'numeric' });
   const monthLabel = visibleMonth.toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' });
   const monthOffset = (visibleMonth.getFullYear() - today.getFullYear()) * 12 + visibleMonth.getMonth() - today.getMonth();
-  const monthStartOffset = (visibleMonth.getDay() + 6) % 7;
+  const monthStartOffset = (new Date(visibleMonth.getFullYear(), visibleMonth.getMonth(), 1).getDay() + 6) % 7;
   const daysInVisibleMonth = new Date(visibleMonth.getFullYear(), visibleMonth.getMonth() + 1, 0).getDate();
   const calendarCells: Array<number | null> = [
     ...Array.from({ length: monthStartOffset }, () => null),
@@ -1146,7 +1146,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                       <div className="rounded-lg bg-white border border-[#E8D9B5] p-3 space-y-1">
                         <p className="font-jakarta text-sm font-bold text-[#49382E]">{nextAvailableSuggestion.label}</p>
                         <p className="font-jakarta text-sm text-[#786C63]">às <strong>{nextAvailableSuggestion.time}</strong></p>
-                        <button type="button" onClick={() => { setSelectedDate(nextAvailableSuggestion.date); setSelectedTime(nextAvailableSuggestion.time); setVisibleMonth(new Date(`${nextAvailableSuggestion.date}T12:00:00`)); setSubmissionError(null); }} className="mt-2 rounded-full bg-[#D4AF37] px-4 py-2 text-xs font-bold text-[#3C2F00]">Escolher {nextAvailableSuggestion.time}</button>
+                        <button type="button" onClick={() => { setSelectedDate(nextAvailableSuggestion.date); setSelectedTime(nextAvailableSuggestion.time); const [ny, nm] = nextAvailableSuggestion.date.split('-').map(Number); setVisibleMonth(new Date(ny, (nm || 1) - 1, 1)); setSubmissionError(null); }} className="mt-2 rounded-full bg-[#D4AF37] px-4 py-2 text-xs font-bold text-[#3C2F00]">Escolher {nextAvailableSuggestion.time}</button>
                       </div>
                     ) : <p className="font-jakarta text-xs text-[#786C63]">Não encontramos horários configurados nos próximos 120 dias. Entre em contato com o Espaço para combinar um horário.</p>}
                     <button type="button" onClick={() => { setSelectedTime(''); setBookingStep(2); }} className="rounded-full border border-[#D4AF37] px-4 py-2 text-xs font-bold text-[#49382E]">Ver outras datas</button>
@@ -1441,7 +1441,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                 <div className="rounded-xl bg-[#FDFBF9] border border-[#E8D9B5] p-4 space-y-3 text-sm">
                   <div className="flex items-center justify-between gap-3"><span className="text-[#786C63]">Serviço</span><strong className="text-right text-[#49382E]">{selectedService.title}</strong></div>
                   {additionalServices.length > 0 && <div className="flex items-start justify-between gap-3"><span className="text-[#786C63]">Adicionais</span><strong className="text-right text-[#49382E]">{additionalServices.map(item => item.title).join(', ')}</strong></div>}
-                  <div className="flex items-center justify-between gap-3"><span className="text-[#786C63]">Data</span><strong className="text-[#49382E]">{new Date(selectedDate + 'T12:00:00').toLocaleDateString('pt-BR')}</strong></div>
+                  <div className="flex items-center justify-between gap-3"><span className="text-[#786C63]">Data</span><strong className="text-[#49382E]">{formatBookingDateBR(selectedDate)}</strong></div>
                   <div className="flex items-center justify-between gap-3"><span className="text-[#786C63]">Horário</span><strong className="text-lg text-[#49382E]">{selectedTime}</strong></div>
                   <div className="flex items-center justify-between gap-3 border-t border-[#E8D9B5] pt-3"><span className="text-[#786C63]">Total</span><strong className="text-[#49382E]">R$ {formatBRL(servicePrice)}</strong></div>
                 </div>

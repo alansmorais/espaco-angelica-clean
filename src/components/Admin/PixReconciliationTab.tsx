@@ -123,7 +123,7 @@ export const PixReconciliationTab: React.FC<PixReconciliationTabProps> = ({
   const handleApprove = async (group: AppointmentComboGroup) => {
     setIsSendingWa(true);
     let waSent = false;
-    const waSentAt = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+    const waSentAt = new Date().toLocaleTimeString('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit' });
     let waMessage = '';
     try {
       // Save any date/time correction first. The WhatsApp confirmation must use
@@ -186,7 +186,7 @@ export const PixReconciliationTab: React.FC<PixReconciliationTabProps> = ({
         window.open(waRes.fallbackUrl, '_blank');
       }
       if (onUpdateAppointment) {
-        const waSentAt = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+        const waSentAt = new Date().toLocaleTimeString('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit' });
         for (let i = 0; i < group.appointments.length; i++) {
           await onUpdateAppointment(
             {
@@ -231,7 +231,7 @@ export const PixReconciliationTab: React.FC<PixReconciliationTabProps> = ({
       if (!result.success) throw new Error(result.message || 'O Apps Script não confirmou o envio do e-mail.');
 
       if (onUpdateAppointment) {
-        const gmailSentAt = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+        const gmailSentAt = new Date().toLocaleTimeString('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit' });
         for (let i = 0; i < group.appointments.length; i++) {
           await onUpdateAppointment(
             {

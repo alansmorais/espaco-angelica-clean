@@ -1,6 +1,9 @@
 import React, { useState } from 'react';
 import { FinishingAddon, PaymentConfig, Service } from '../../types';
-import { lookupPublicAppointmentsByPhone } from '../../services/emailNotificationService';
+import {
+  lookupPublicAppointmentsByPhone,
+  lookupPublicClientByPhone
+} from '../../services/emailNotificationService';
 import {
   formatBookingDateBR,
   getLocalClientBookingReceiptsByPhone,
@@ -36,6 +39,7 @@ export const MyBookingsModal: React.FC<MyBookingsModalProps> = ({
   const [clientName, setClientName] = useState('');
   const [groups, setGroups] = useState<AppointmentComboGroup[]>([]);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [serviceUnavailableNotice, setServiceUnavailableNotice] = useState<string | null>(null);
   const [usedLocalFallback, setUsedLocalFallback] = useState(false);
 
   if (!isOpen) return null;
@@ -50,6 +54,7 @@ export const MyBookingsModal: React.FC<MyBookingsModalProps> = ({
 
     setIsSearching(true);
     setErrorMessage(null);
+    setServiceUnavailableNotice(null);
     setUsedLocalFallback(false);
 
     const todayIso = getTodaySaoPauloIso();
@@ -70,10 +75,20 @@ export const MyBookingsModal: React.FC<MyBookingsModalProps> = ({
         setUsedLocalFallback(true);
         setHasSearched(true);
       } else {
+        let recognizedName = '';
+        try {
+          const clientProfile = await lookupPublicClientByPhone(phone);
+          if (clientProfile.found && clientProfile.clientName) {
+            recognizedName = clientProfile.clientName;
+          }
+        } catch {}
+
         setGroups([]);
-        setClientName('');
-        setErrorMessage(
-          remote.error || 'Não foi possível consultar a agenda oficial agora. Tente novamente em instantes.'
+        setClientName(recognizedName);
+        setServiceUnavailableNotice(
+          recognizedName
+            ? `Olá, ${recognizedName}! Localizamos seu cadastro no Espaço Angélica. Para conferir ou confirmar seu horário diretamente com a Angélica, toque no botão do WhatsApp abaixo.`
+            : 'No momento não foi possível carregar os horários de outro aparelho automaticamente. Confirme seu agendamento diretamente pelo WhatsApp do Espaço abaixo.'
         );
         setHasSearched(true);
       }
@@ -86,7 +101,9 @@ export const MyBookingsModal: React.FC<MyBookingsModalProps> = ({
         setHasSearched(true);
       } else {
         setGroups([]);
-        setErrorMessage('Falha de conexão ao consultar seus agendamentos. Verifique sua internet e tente novamente.');
+        setServiceUnavailableNotice(
+          'Não foi possível consultar sua agenda agora. Você pode confirmar seu horário diretamente pelo WhatsApp do Espaço abaixo.'
+        );
         setHasSearched(true);
       }
     } finally {
@@ -95,6 +112,13 @@ export const MyBookingsModal: React.FC<MyBookingsModalProps> = ({
   };
 
   const whatsappNumber = studioWhatsApp || '5512974062241';
+  const whatsappCleanDigits = (() => {
+    const d = whatsappNumber.replace(/\D/g, '');
+    return d.startsWith('55') ? d : (d ? `55${d}` : '5512974062241');
+  })();
+  const directCheckWaUrl = `https://wa.me/${whatsappCleanDigits}?text=${encodeURIComponent(
+    `Olá! Tudo bem?\n\n${clientName ? `Meu nome é ${clientName} e ` : ''}Gostaria de confirmar meu agendamento no Espaço Angélica do Carmo.\nMeu WhatsApp: ${phone}`
+  )}`;
 
   return (
     <div
@@ -159,13 +183,28 @@ export const MyBookingsModal: React.FC<MyBookingsModalProps> = ({
         </form>
 
         {errorMessage && (
-          <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 font-jakarta text-xs">
+          <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 font-jakarta text-xs">
             {errorMessage}
           </div>
         )}
 
+        {serviceUnavailableNotice && !isSearching && (
+          <div className="p-4 rounded-2xl bg-[#FDFBF9] border border-[#E8D9B5] space-y-3 font-jakarta text-xs text-[#49382E]">
+            <p className="leading-relaxed">{serviceUnavailableNotice}</p>
+            <a
+              href={directCheckWaUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="w-full py-3 px-4 rounded-full bg-[#25D366] hover:bg-[#1ebe5d] text-white font-bold text-xs transition-all shadow-xs flex items-center justify-center gap-1.5"
+            >
+              <span className="material-symbols-outlined text-[18px]">chat</span>
+              <span>Confirmar Horário pelo WhatsApp</span>
+            </a>
+          </div>
+        )}
+
         {/* Results */}
-        {hasSearched && !isSearching && !errorMessage && (
+        {hasSearched && !isSearching && !errorMessage && !serviceUnavailableNotice && (
           <div className="space-y-3 font-jakarta">
             {groups.length === 0 ? (
               <div className="p-5 rounded-2xl bg-[#FDFBF9] border border-[#E8D9B5] text-center space-y-2">

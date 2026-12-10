@@ -200,14 +200,17 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
   const [clientInstagram, setClientInstagram] = useState<string>('');
   const [nailCondition, setNailCondition] = useState<string>('Unhas naturais sem nenhum produto');
   const [clientNotes, setClientNotes] = useState<string>('');
-  const [copiedPix, setCopiedPix] = useState<boolean>(false);
-  const [pixCopyError, setPixCopyError] = useState<boolean>(false);
   const [bookingWhatsAppModal, setBookingWhatsAppModal] = useState<boolean>(false);
   const [hasClickedWhatsApp, setHasClickedWhatsApp] = useState<boolean>(false);
   const [confirmedAppointment, setConfirmedAppointment] = useState<Appointment | null>(null);
   const [isSubmittingBooking, setIsSubmittingBooking] = useState<boolean>(false);
   const [submissionError, setSubmissionError] = useState<string | null>(null);
   const [persistedAppointmentId, setPersistedAppointmentId] = useState<string | null>(null);
+  const wizardSectionRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    wizardSectionRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+  }, [bookingStep]);
 
 
   // Requirement 7: Opção de Pré-pagamento via Pix (Sinal de 40% ou 100%)
@@ -248,8 +251,8 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
   const selectedIsGel = !selectedIsExtension && isServiceInCategory(selectedService, 'gel');
   const supportsAddons = selectedIsGel || selectedIsExtension;
   useEffect(() => {
-    if (bookingStep === 1 && supportsAddons) setShowAdditionalServices(true);
-  }, [bookingStep, supportsAddons]);
+    setShowAdditionalServices(false);
+  }, [selectedService.id]);
 
   // Official finishing add-ons come exclusively from the server catalogue (`getServices.addons`).
   // Prices, canonical IDs, +30 min duration, and active status come from the server catalogue.
@@ -424,50 +427,6 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
   const balanceRemaining = effectivePaymentMode === 'pre_pagamento_100'
     ? 0
     : calculateRemainingBalance(servicePrice, depositValue);
-
-
-  const pixKeyToCopy = (paymentConfig.pixKey || '+5512974062241').trim();
-
-  const handleCopyPix = async () => {
-    try {
-      if (navigator.clipboard && window.isSecureContext) {
-        await navigator.clipboard.writeText(pixKeyToCopy);
-        setCopiedPix(true);
-        setPixCopyError(false);
-        setTimeout(() => setCopiedPix(false), 3000);
-        return;
-      }
-    } catch {
-      // Fallback to execCommand below
-    }
-
-    try {
-      const textArea = document.createElement('textarea');
-      textArea.value = pixKeyToCopy;
-      textArea.style.position = 'fixed';
-      textArea.style.left = '-9999px';
-      textArea.style.top = '0';
-      document.body.appendChild(textArea);
-      textArea.focus();
-      textArea.select();
-      const successful = document.execCommand('copy');
-      document.body.removeChild(textArea);
-      if (successful) {
-        setCopiedPix(true);
-        setPixCopyError(false);
-        setTimeout(() => setCopiedPix(false), 3000);
-        return;
-      }
-    } catch {
-      // Error handled below
-    }
-
-    setPixCopyError(true);
-    setCopiedPix(false);
-    setTimeout(() => setPixCopyError(false), 4000);
-  };
-
-
 
   const handleConfirmBooking = async () => {
     if (bookingStep !== 6) {
@@ -646,7 +605,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
   };
 
   return (
-    <section className="fixed inset-0 z-[80] overflow-y-auto bg-[#49382E]/60 px-3 py-4 sm:px-6 sm:py-8" id="wizard-agendamento" role="dialog" aria-modal="true" aria-label="Solicitação de agendamento">
+    <section ref={wizardSectionRef} className="fixed inset-0 z-[80] overflow-y-auto bg-[#49382E]/60 px-3 py-4 sm:px-6 sm:py-8" id="wizard-agendamento" role="dialog" aria-modal="true" aria-label="Solicitação de agendamento">
       <div className="mx-auto min-h-full w-full max-w-6xl rounded-2xl bg-[#FBF7F2] px-3 py-5 shadow-2xl sm:px-8 sm:py-8 lg:px-12">
         <div className="mb-4 flex justify-end">
           <button type="button" onClick={onClose} aria-label="Fechar agendamento" className="flex min-h-11 items-center gap-2 rounded-full border border-[#E8D9B5] bg-white px-4 py-2 text-sm font-semibold text-[#49382E] hover:bg-[#F7EFEA]"><span aria-hidden="true">×</span> Fechar</button>
@@ -745,6 +704,16 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                 </span>
               ))}
             </div>
+
+            {submissionError && (
+              <div role="alert" className="p-4 rounded-2xl bg-rose-50 border border-rose-300 text-rose-900 text-xs text-left space-y-2 shadow-sm">
+                <div className="flex items-center gap-1.5 font-bold text-rose-800">
+                  <span className="material-symbols-outlined text-[18px]">error</span>
+                  <span>Atenção para concluir seu agendamento</span>
+                </div>
+                <p className="leading-relaxed text-[11px] text-rose-800">{submissionError}</p>
+              </div>
+            )}
 
             {bookingStep === 2 && (
               <div className="p-5 sm:p-7 rounded-2xl bg-white border border-[#E8D9B5] shadow-md space-y-4">
@@ -1367,76 +1336,36 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                 </button>
               </div>
 
-              {/* Pix Details Box */}
-              <div className="p-4 rounded-xl bg-[#F7EFEA] border border-[#E8D9B5] space-y-4">
-                <div className="flex flex-col items-stretch gap-4 w-full">
-                  <div className="flex items-start gap-3 min-w-0 w-full">
-                    <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-xl bg-[#FFFFFF] flex items-center justify-center text-[#D4AF37] border border-[#E8D9B5] shrink-0 shadow-xs">
-                      <span className="material-symbols-outlined text-[26px] sm:text-[30px]">qr_code_2</span>
-                    </div>
-
-                    <div className="min-w-0 flex-1 w-full">
-                      <span className="block font-jakarta text-[11px] text-[#786C63]">
-                        Chave Pix oficial (telefone celular)
-                      </span>
-                      <span className="block w-full font-mono text-[#49382E] font-bold text-base sm:text-lg select-all tracking-normal break-words [overflow-wrap:anywhere]">
-                        {paymentConfig.pixKey || '+55 12 97406-2241'}
-                      </span>
-                      <span className="block font-jakarta text-[11px] text-[#786C63]">
-                        (12) 97406-2241
-                      </span>
-                      <span className="block font-jakarta text-xs text-[#D4AF37] font-semibold whitespace-normal break-words">
-                        Favorecido: {paymentConfig.pixBeneficiary || 'Titular informado no Pix'}
-                      </span>
-                      <span className="block font-jakarta text-[11px] text-[#786C63] mt-0.5">
-                        Valor a transferir: <strong className="text-[#49382E] text-sm">R$ {formatBRL(depositValue)}</strong>
-                      </span>
-                    </div>
+              {/* Pix via WhatsApp Box (Pix key is never displayed on the public page) */}
+              <div className="p-4 rounded-xl bg-[#F7EFEA] border border-[#E8D9B5] space-y-3">
+                <div className="flex items-start gap-3">
+                  <div className="w-11 h-11 rounded-xl bg-[#FFFFFF] flex items-center justify-center text-[#25D366] border border-[#E8D9B5] shrink-0 shadow-xs">
+                    <span className="material-symbols-outlined text-[24px]">chat</span>
                   </div>
-
-                  <div className="flex flex-col sm:flex-row items-center gap-2 w-full">
-                    <button
-                      type="button"
-                      onClick={handleCopyPix}
-                      className={`w-full sm:w-auto px-5 py-2.5 sm:py-3 rounded-full font-jakarta text-xs sm:text-[13px] font-bold transition-all flex items-center justify-center gap-2 cursor-pointer shadow-xs min-h-[46px] active:scale-95 ${
-                        copiedPix
-                          ? 'bg-emerald-600 text-white shadow-md ring-2 ring-emerald-400'
-                          : pixCopyError
-                          ? 'bg-rose-600 text-white shadow-md ring-2 ring-rose-400'
-                          : 'bg-[#D4AF37] hover:bg-[#E5C158] text-[#3C2F00]'
-                      }`}
-                    >
-                      <span className="material-symbols-outlined text-[18px]">
-                        {copiedPix ? 'check_circle' : pixCopyError ? 'error' : 'content_copy'}
-                      </span>
-                      <span>
-                        {copiedPix
-                          ? 'Chave Copiada com Sucesso!'
-                          : pixCopyError
-                          ? 'Erro ao copiar - Selecione acima'
-                          : 'Copiar Chave Pix'}
-                      </span>
-                    </button>
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <h4 className="font-syne text-sm font-bold text-[#49382E]">
+                      Solicite a chave Pix pelo WhatsApp
+                    </h4>
+                    <p className="font-jakarta text-xs text-[#786C63] leading-relaxed">
+                      Por segurança, a chave Pix não é exibida nesta página. Primeiro finalize seu agendamento na próxima etapa e, em seguida, toque no botão do WhatsApp para pedir a chave Pix oficial e enviar o comprovante.
+                    </p>
+                    <p className="font-jakarta text-xs text-[#49382E] pt-1">
+                      Valor a transferir ({effectivePaymentMode === 'pre_pagamento_100' ? 'Pré-pagamento 100%' : 'Sinal 40%'}):{' '}
+                      <strong className="text-[#9A7410] text-sm">R$ {formatBRL(depositValue)}</strong>
+                    </p>
                   </div>
-                </div>
-
-                <div className="p-2.5 rounded-lg bg-[#FFFFFF] border border-[#E8D9B5] text-[11px] text-[#786C63] flex items-center gap-2">
-                  <span className="material-symbols-outlined text-[#D4AF37] text-[16px] shrink-0">info</span>
-                  <span>
-                    O pagamento é conferido manualmente pela profissional no extrato bancário. Após confirmar o agendamento, envie o comprovante do Pix diretamente no WhatsApp da Angélica.
-                  </span>
                 </div>
               </div>
-              <button type="button" onClick={() => { setSubmissionError(null); setBookingStep(6); }} className="mt-4 w-full rounded-full bg-[#D4AF37] px-5 py-3 font-bold text-[#3C2F00] hover:brightness-105">Continuar para revisão final</button>
+              <button type="button" onClick={() => { setSubmissionError(null); setBookingStep(6); }} className="mt-4 w-full rounded-full bg-[#D4AF37] px-5 py-3 font-bold text-[#3C2F00] hover:brightness-105 cursor-pointer">Continuar para revisão final</button>
             </div>
 
             {/* Final review: nothing is sent to the server until the customer confirms below. */}
             {bookingStep === 6 && (
-              <div className="p-5 sm:p-7 rounded-2xl bg-white border border-[#D4AF37] shadow-md space-y-4">
+              <div className="p-5 sm:p-7 rounded-2xl bg-white border-2 border-[#D4AF37] shadow-md space-y-4">
                 <div>
-                  <span className="font-jakarta text-[10px] uppercase tracking-widest font-bold text-[#D4AF37]">Etapa final · Confira antes de enviar</span>
-                  <h3 className="mt-1 font-syne text-lg font-semibold text-[#49382E]">Revise seu agendamento</h3>
-                  <p className="mt-1 text-xs text-[#786C63]">Confira a data e o horário. Se precisar corrigir, você pode voltar à escolha sem perder o serviço, os adicionais ou seus dados.</p>
+                  <span className="font-jakarta text-[10px] uppercase tracking-widest font-bold text-[#D4AF37]">Etapa final · Falta só 1 clique para salvar</span>
+                  <h3 className="mt-1 font-syne text-lg font-semibold text-[#49382E]">Revise e confirme seu agendamento</h3>
+                  <p className="mt-1 text-xs text-[#786C63]">Confira a data e o horário abaixo e clique em <strong>“Confirmar &amp; Salvar Agendamento”</strong>. Depois de salvo, abrirá o botão do WhatsApp para pedir a chave Pix.</p>
                 </div>
                 <div className="rounded-xl bg-[#FDFBF9] border border-[#E8D9B5] p-4 space-y-3 text-sm">
                   <div className="flex items-center justify-between gap-3"><span className="text-[#786C63]">Serviço</span><strong className="text-right text-[#49382E]">{selectedService.title}</strong></div>
@@ -1444,9 +1373,21 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                   <div className="flex items-center justify-between gap-3"><span className="text-[#786C63]">Data</span><strong className="text-[#49382E]">{formatBookingDateBR(selectedDate)}</strong></div>
                   <div className="flex items-center justify-between gap-3"><span className="text-[#786C63]">Horário</span><strong className="text-lg text-[#49382E]">{selectedTime}</strong></div>
                   <div className="flex items-center justify-between gap-3 border-t border-[#E8D9B5] pt-3"><span className="text-[#786C63]">Total</span><strong className="text-[#49382E]">R$ {formatBRL(servicePrice)}</strong></div>
+                  <div className="flex items-center justify-between gap-3 text-xs"><span className="text-[#786C63]">{effectivePaymentMode === 'pre_pagamento_100' ? 'Pré-pagamento (100%)' : 'Sinal (40%)'} via Pix (chave no WhatsApp)</span><strong className="text-[#9A7410]">R$ {formatBRL(depositValue)}</strong></div>
                 </div>
-                <button type="button" onClick={() => { setSubmissionError(null); setSelectedTime(''); void refreshAvailability(); setBookingStep(3); }} className="w-full rounded-full border border-[#D4AF37] bg-white px-5 py-3 font-semibold text-[#49382E] hover:bg-[#FBF2D5]">Alterar data ou horário</button>
-                <p className="text-center text-[11px] text-[#786C63]">A solicitação só será enviada à Angélica quando você clicar em “Confirmar &amp; Salvar Agendamento”.</p>
+                <button
+                  type="button"
+                  disabled={isSubmittingBooking}
+                  onClick={handleConfirmBooking}
+                  className={`w-full py-4 rounded-full bg-[#D4AF37] hover:bg-[#E5C158] text-[#3C2F00] font-jakarta text-sm sm:text-base font-bold transition-all shadow-[0_12px_32px_-4px_rgba(212,175,55,0.35)] flex items-center justify-center gap-2 min-h-[52px] ${
+                    isSubmittingBooking ? 'opacity-70 cursor-not-allowed' : 'cursor-pointer active:scale-98'
+                  }`}
+                >
+                  <span className="material-symbols-outlined text-[20px]">check_circle</span>
+                  <span>{isSubmittingBooking ? 'Registrando agendamento...' : 'Confirmar & Salvar Agendamento'}</span>
+                </button>
+                <button type="button" onClick={() => { setSubmissionError(null); setSelectedTime(''); void refreshAvailability(); setBookingStep(3); }} className="w-full rounded-full border border-[#E8D9B5] bg-white px-5 py-2.5 text-xs font-semibold text-[#49382E] hover:bg-[#FBF2D5] cursor-pointer">Alterar data ou horário</button>
+                <p className="text-center text-[11px] text-[#786C63]">Seu horário só é reservado na agenda após clicar no botão dourado acima.</p>
               </div>
             )}
           </div>
@@ -1668,8 +1609,6 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
             depositAmount: confirmedAppointment?.depositAmount || depositValue,
             remainingBalance: balanceRemaining,
             paymentMode: confirmedAppointment?.paymentMode || effectivePaymentMode,
-            pixKey: paymentConfig.pixKey,
-            pixBeneficiary: paymentConfig.pixBeneficiary,
             depositPercent: paymentConfig.depositAmount,
             notes: [confirmedAppointment?.notes || clientNotes, confirmedAppointment?.customRequest || customRequest]
               .map(value => String(value || '').trim())
@@ -1748,7 +1687,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                 <span>Saldo no dia: R$ {formatBRL(balanceRemaining)}</span>
               </div>
               <div className="text-[11px] text-[#786C63] pt-0.5">
-                Chave PIX: <strong>{paymentConfig.pixKey || '12974062241'}</strong> • Titular: <strong>{paymentConfig.pixBeneficiary || 'Angelica do Carmo Costa Santos'}</strong>
+                <strong>Chave Pix:</strong> solicite pelo WhatsApp abaixo para efetuar o pagamento.
               </div>
             </div>
 
@@ -1771,7 +1710,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                     Último passo para confirmar sua vaga
                   </span>
                   <p className="font-jakarta text-xs text-[#2F3E35] leading-relaxed">
-                    Toque no botão verde abaixo para <strong>enviar sua confirmação pronta no WhatsApp da Angélica</strong> junto com o comprovante do Pix.
+                    Toque no botão verde abaixo para <strong>pedir a chave Pix no WhatsApp da Angélica</strong> e enviar sua confirmação pronta.
                   </p>
                 </div>
 
@@ -1780,20 +1719,20 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                   target="_blank"
                   rel="noopener noreferrer"
                   onClick={() => setHasClickedWhatsApp(true)}
-                  className="w-full py-3.5 px-4 rounded-full bg-[#25D366] hover:bg-[#1ebe5d] text-white font-jakarta text-sm font-extrabold transition-all shadow-[0_10px_24px_rgba(37,211,102,0.4)] flex items-center justify-center gap-2 cursor-pointer active:scale-95 min-h-[52px]"
+                  className="w-full py-3.5 px-4 rounded-full bg-[#25D366] hover:bg-[#1ebe5d] text-white font-jakarta text-xs sm:text-sm font-extrabold transition-all shadow-[0_10px_24px_rgba(37,211,102,0.4)] flex items-center justify-center gap-2 cursor-pointer active:scale-95 min-h-[52px]"
                 >
                   <span className="material-symbols-outlined text-[22px]">chat</span>
-                  <span>Enviar Confirmação no WhatsApp Agora</span>
+                  <span>Pedir Chave Pix • Enviar Confirmação no WhatsApp Agora</span>
                 </a>
 
                 {hasClickedWhatsApp ? (
                   <p className="text-[11px] text-emerald-800 font-semibold text-center flex items-center justify-center gap-1">
                     <span className="material-symbols-outlined text-[15px]">check_circle</span>
-                    <span>WhatsApp aberto! Envie a mensagem e o comprovante para concluir.</span>
+                    <span>WhatsApp aberto! Envie a mensagem para receber a chave Pix e concluir.</span>
                   </p>
                 ) : (
                   <p className="text-[10px] text-emerald-900/80 text-center leading-tight">
-                    A mensagem já vai preenchida com sua data, horário e procedimento — basta tocar em enviar no WhatsApp.
+                    A mensagem já vai preenchida com sua data, horário, procedimento e pedido da chave Pix — basta tocar em enviar.
                   </p>
                 )}
               </div>

@@ -67,7 +67,7 @@ export function buildOfficialPreBookingWhatsAppMessage(data: PreBookingTemplateD
     '',
     `Observação: ${observation}`,
     '',
-    'Aguardo a confirmação do espaço. Desde já, agradeço pela atenção!'
+    'Poderia me enviar a chave Pix para confirmar meu horário? Desde já, agradeço pela atenção!'
   ].join('\n');
 }
 

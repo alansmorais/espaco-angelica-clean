@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   buildOfficialPreBookingWhatsAppMessage,
   buildOfficialWhatsAppUrl,
@@ -29,7 +31,7 @@ test('buildOfficialPreBookingWhatsAppMessage generates approved client booking t
     '',
     'Observação: ',
     '',
-    'Aguardo a confirmação do espaço. Desde já, agradeço pela atenção!'
+    'Poderia me enviar a chave Pix para confirmar meu horário? Desde já, agradeço pela atenção!'
   ].join('\n');
 
   assert.strictEqual(msg, expected);
@@ -96,4 +98,19 @@ test('admin confirmation WhatsApp template matches exact approved message with r
 
   assert.strictEqual(filled, expected);
   assert.strictEqual(filled.includes('R$'), false, 'Confirmation message must not include price/value');
+});
+
+test('BookingWizard hides Pix key from public page, requests Pix key on WhatsApp, and puts confirm button in Step 6', () => {
+  const wizardSource = fs.readFileSync(
+    path.join(process.cwd(), 'src', 'components', 'BookingWizard.tsx'),
+    'utf8'
+  );
+  assert.strictEqual(wizardSource.includes('Copiar Chave Pix'), false, 'Não deve exibir botão Copiar Chave Pix na página');
+  assert.strictEqual(wizardSource.includes('Chave PIX:'), false, 'Não deve exibir chave Pix hardcoded no comprovante');
+  assert.strictEqual(wizardSource.includes('paymentConfig.pixKey'), false, 'Não deve exibir nem referenciar paymentConfig.pixKey na página pública');
+  assert.strictEqual(wizardSource.includes('Chave Pix oficial'), false, 'Não deve exibir chave Pix na Etapa 5');
+  assert.strictEqual(wizardSource.includes('setShowAdditionalServices(true)'), false, 'Adicionais devem começar fechados');
+  assert.ok(wizardSource.includes('Solicite a chave Pix pelo WhatsApp'), 'Etapa 5 deve orientar pedir a chave Pix no WhatsApp');
+  assert.ok(wizardSource.includes('Pedir Chave Pix • Enviar Confirmação no WhatsApp Agora'), 'Botão do WhatsApp deve pedir a chave Pix');
+  assert.ok(wizardSource.includes('role="alert"'), 'Erros de submissão devem ficar visíveis em qualquer etapa');
 });

@@ -20,6 +20,7 @@ interface BlockScheduleModalProps {
   initialEndTime?: string;
   professionals?: ProfessionalProfile[];
   initialProfessionalId?: string;
+  lockedProfessionalId?: string;
 }
 
 export const BlockScheduleModal: React.FC<BlockScheduleModalProps> = ({
@@ -30,10 +31,11 @@ export const BlockScheduleModal: React.FC<BlockScheduleModalProps> = ({
   initialStartTime,
   initialEndTime,
   professionals,
-  initialProfessionalId
+  initialProfessionalId,
+  lockedProfessionalId
 }) => {
   const effectiveProfessionals = professionals && professionals.length > 0 ? professionals : getDefaultProfessionals();
-  const [selectedProfessionalId, setSelectedProfessionalId] = useState<string>(initialProfessionalId || OWNER_PROFESSIONAL_ID);
+  const [selectedProfessionalId, setSelectedProfessionalId] = useState<string>(lockedProfessionalId || initialProfessionalId || OWNER_PROFESSIONAL_ID);
   const [reason, setReason] = useState('Folga / Descanso');
   const [date, setDate] = useState(() => { const parts = new Intl.DateTimeFormat('en', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date()); const p = Object.fromEntries(parts.map(part => [part.type, part.value])); return `${p.year}-${p.month}-${p.day}`; });
   const [endDate, setEndDate] = useState(date);
@@ -53,7 +55,7 @@ export const BlockScheduleModal: React.FC<BlockScheduleModalProps> = ({
 
   useEffect(() => {
     if (isOpen) {
-      setSelectedProfessionalId(initialProfessionalId || OWNER_PROFESSIONAL_ID);
+      setSelectedProfessionalId(lockedProfessionalId || initialProfessionalId || OWNER_PROFESSIONAL_ID);
       setSubmitError(null);
       setIsSubmitting(false);
       if (initialStartTime && initialEndTime) {
@@ -149,9 +151,10 @@ export const BlockScheduleModal: React.FC<BlockScheduleModalProps> = ({
             <div className="flex flex-col gap-1">
               <label className="text-[10px] uppercase text-[#786C63] font-bold">Calendário / Profissional *</label>
               <select
-                value={selectedProfessionalId}
-                onChange={e => setSelectedProfessionalId(e.target.value)}
-                className="bg-[#FDFBF9] text-[#49382E] px-3 py-2.5 rounded-xl border border-[#E8D9B5] outline-none focus:border-[#D4AF37] font-semibold"
+                value={lockedProfessionalId || selectedProfessionalId}
+                onChange={e => { if (!lockedProfessionalId) setSelectedProfessionalId(e.target.value); }}
+                disabled={Boolean(lockedProfessionalId)}
+                className="bg-[#FDFBF9] text-[#49382E] px-3 py-2.5 rounded-xl border border-[#E8D9B5] outline-none focus:border-[#D4AF37] font-semibold disabled:opacity-70 disabled:cursor-not-allowed"
               >
                 {effectiveProfessionals.map(prof => (
                   <option key={prof.id} value={prof.id}>

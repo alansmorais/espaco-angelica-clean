@@ -7,6 +7,10 @@ interface AdminHeaderProps {
   onSwitchToPublic: () => void;
   searchQuery: string;
   onSearchChange: (q: string) => void;
+  isProfessionalRestricted?: boolean;
+  sessionProfessionalName?: string;
+  sessionProfessionalAvatarColor?: string;
+  sessionProfessionalPhotoUrl?: string;
   bellEnabled?: boolean;
   isAudioUnlocked?: boolean;
   isBellRinging?: boolean;
@@ -23,6 +27,10 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
   onSwitchToPublic,
   searchQuery,
   onSearchChange,
+  isProfessionalRestricted = false,
+  sessionProfessionalName,
+  sessionProfessionalAvatarColor,
+  sessionProfessionalPhotoUrl,
   bellEnabled = true,
   isAudioUnlocked = false,
   isBellRinging = false,
@@ -98,7 +106,11 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
             className="flex items-center gap-1.5 px-3.5 sm:px-4 py-2 rounded-full bg-[#D4AF37] text-[#3C2F00] font-jakarta text-xs sm:text-[13px] font-bold tracking-wider shadow-[0_4px_16px_rgba(212,175,55,0.3)] hover:bg-[#E5C158] transition-all cursor-pointer shrink-0"
           >
             <span className="material-symbols-outlined text-[18px]">add_circle</span>
-            <span className="hidden sm:inline">Novo Agendamento Manual</span>
+            <span className="hidden sm:inline">
+              {isProfessionalRestricted && sessionProfessionalName
+                ? `Novo Agendamento (${sessionProfessionalName.split(' ')[0]})`
+                : 'Novo Agendamento Manual'}
+            </span>
             <span className="sm:hidden">Agendar</span>
           </button>
 
@@ -112,8 +124,8 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
             <span className="material-symbols-outlined text-[20px]">storefront</span>
           </button>
 
-          {/* Bell Notification Controls */}
-          <div className="relative" ref={bellMenuRef}>
+          {/* Bell Notification Controls (Owner only) */}
+          {!isProfessionalRestricted && <div className="relative" ref={bellMenuRef}>
             <button
               type="button"
               onClick={() => {
@@ -213,12 +225,33 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
                 )}
               </div>
             )}
-          </div>
+          </div>}
 
           {/* User Avatar */}
-          <div className="w-8 h-8 rounded-full bg-[#D4AF37] text-[#3C2F00] flex items-center justify-center font-bold text-xs shrink-0 shadow-xs">
-            <span>A</span>
-          </div>
+          {isProfessionalRestricted && sessionProfessionalPhotoUrl ? (
+            <img
+              src={sessionProfessionalPhotoUrl}
+              alt={sessionProfessionalName || 'Profissional'}
+              referrerPolicy="no-referrer"
+              className="w-8 h-8 rounded-full object-cover border border-[#E8D9B5] shrink-0 shadow-xs"
+            />
+          ) : (
+            <div
+              className="w-8 h-8 rounded-full flex items-center justify-center font-bold text-xs shrink-0 shadow-xs"
+              style={{
+                backgroundColor: isProfessionalRestricted
+                  ? sessionProfessionalAvatarColor || '#B76E79'
+                  : '#D4AF37',
+                color: isProfessionalRestricted ? '#FFFFFF' : '#3C2F00'
+              }}
+            >
+              <span>
+                {isProfessionalRestricted
+                  ? (sessionProfessionalName || 'P').charAt(0).toUpperCase()
+                  : 'A'}
+              </span>
+            </div>
+          )}
         </div>
       </div>
     </header>

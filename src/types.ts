@@ -103,6 +103,15 @@ export interface Appointment {
   professionalName?: string;
 }
 
+export type AdminSessionRole = 'owner' | 'professional';
+
+export interface AdminSessionMeta {
+  role: AdminSessionRole;
+  professionalId: string;
+  professionalName?: string;
+  canViewOwnSummary?: boolean;
+}
+
 export interface ProfessionalProfile {
   id: string;
   name: string;
@@ -121,6 +130,12 @@ export interface ProfessionalProfile {
   dateOverrides?: DateScheduleOverride[];
   /** Opcional para futura sincronização com Google Agenda próprio da profissional. */
   googleCalendarId?: string;
+  /** Senha/PIN individual configurada pela titular (nunca exposta em endpoints públicos). */
+  accessPin?: string;
+  /** Indica se a profissional já possui senha individual salva no servidor. */
+  hasAccessPin?: boolean;
+  /** false (padrão) = vê apenas a própria agenda e bloqueios, sem nenhum dado financeiro; true = libera aba Meu Resumo somente com os próprios atendimentos. */
+  canViewOwnSummary?: boolean;
   createdAt?: string;
   updatedAt?: string;
 }

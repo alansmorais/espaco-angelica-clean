@@ -82,6 +82,7 @@ interface TeamTabProps {
   adminSessionToken?: string;
   onSaveProfessionals: (nextList: ProfessionalProfile[]) => Promise<{ success: boolean; localOnly?: boolean; error?: string }>;
   onOpenProfessionalCalendar: (professionalId: string) => void;
+  onPreviewAsProfessional?: (professionalId: string) => void;
   onOpenOwnerScheduleSettings: () => void;
   onOpenCreateService: () => void;
 }
@@ -93,6 +94,7 @@ export const TeamTab: React.FC<TeamTabProps> = ({
   adminSessionToken,
   onSaveProfessionals,
   onOpenProfessionalCalendar,
+  onPreviewAsProfessional,
   onOpenOwnerScheduleSettings,
   onOpenCreateService
 }) => {
@@ -112,6 +114,8 @@ export const TeamTab: React.FC<TeamTabProps> = ({
     createDefaultDaySchedulesForProfessional()
   );
   const [formGoogleCalendarId, setFormGoogleCalendarId] = useState('');
+  const [formAccessPin, setFormAccessPin] = useState('');
+  const [formCanViewOwnSummary, setFormCanViewOwnSummary] = useState(false);
   const [serviceSearch, setServiceSearch] = useState('');
 
   // Photo upload & Drive picker states
@@ -160,6 +164,8 @@ export const TeamTab: React.FC<TeamTabProps> = ({
     setFormServiceIds([]);
     setFormDaySchedules(createDefaultDaySchedulesForProfessional());
     setFormGoogleCalendarId('');
+    setFormAccessPin('');
+    setFormCanViewOwnSummary(false);
     setServiceSearch('');
     setFormError(null);
   };
@@ -189,6 +195,8 @@ export const TeamTab: React.FC<TeamTabProps> = ({
         : createDefaultDaySchedulesForProfessional()
     );
     setFormGoogleCalendarId(prof.googleCalendarId || '');
+    setFormAccessPin(prof.accessPin || '');
+    setFormCanViewOwnSummary(prof.canViewOwnSummary === true);
     setServiceSearch('');
     setFormError(null);
   };
@@ -334,7 +342,9 @@ export const TeamTab: React.FC<TeamTabProps> = ({
           allServices: formAllServices,
           serviceIds: formServiceIds,
           daySchedules: formDaySchedules,
-          googleCalendarId: formGoogleCalendarId
+          googleCalendarId: formGoogleCalendarId,
+          accessPin: formAccessPin.trim() || undefined,
+          canViewOwnSummary: formCanViewOwnSummary
         },
         professionals
       );
@@ -361,6 +371,9 @@ export const TeamTab: React.FC<TeamTabProps> = ({
         serviceIds: formAllServices ? [] : formServiceIds,
         daySchedules: formDaySchedules,
         googleCalendarId: formGoogleCalendarId.trim() || undefined,
+        accessPin: formAccessPin.trim() || undefined,
+        hasAccessPin: Boolean(formAccessPin.trim()) || editingProf.hasAccessPin === true,
+        canViewOwnSummary: formCanViewOwnSummary,
         updatedAt: new Date().toISOString()
       };
       nextList = professionals.map(p => (p.id === editingProf.id ? updatedProfile : p));
@@ -576,6 +589,17 @@ export const TeamTab: React.FC<TeamTabProps> = ({
                     <span className="text-[#786C63]">Atendimentos na grade:</span>
                     <strong className="text-[#9A7410]">{profAppointments.length}</strong>
                   </div>
+                  {!isOwner && (
+                    <div className="flex items-center justify-between pt-1.5 border-t border-[#F0E6D7]">
+                      <span className="text-[#786C63]">Privacidade:</span>
+                      <strong className="text-emerald-800 text-[11px] text-right">
+                        {prof.canViewOwnSummary
+                          ? 'Agenda + Próprio Resumo'
+                          : 'Só Agenda (Sem Financeiro)'}
+                        {(prof.hasAccessPin || prof.accessPin) ? ' • Senha OK' : ''}
+                      </strong>
+                    </div>
+                  )}
                 </div>
 
                 {!isOwner && !prof.allServices && (prof.serviceIds || []).length > 0 && (
@@ -630,29 +654,41 @@ export const TeamTab: React.FC<TeamTabProps> = ({
                     </button>
                   </div>
                 ) : (
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => openEditModal(prof)}
-                      className="py-2 rounded-xl bg-white hover:bg-[#FBF2D5] text-[#49382E] font-bold border border-[#D4AF37] flex items-center justify-center gap-1 cursor-pointer"
-                    >
-                      <span className="material-symbols-outlined text-[15px] text-[#9A7410]">edit</span>
-                      <span>Configurar</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleToggleActive(prof)}
-                      className="py-2 rounded-xl bg-[#FDFBF9] hover:bg-[#F7EFEA] text-[#49382E] font-semibold border border-[#E8D9B5] cursor-pointer"
-                    >
-                      {prof.active ? 'Pausar' : 'Ativar'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleRemoveProfessional(prof)}
-                      className="col-span-2 py-1.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 font-semibold border border-red-200 text-[11px] cursor-pointer"
-                    >
-                      Remover Profissional
-                    </button>
+                  <div className="space-y-2">
+                    {onPreviewAsProfessional && (
+                      <button
+                        type="button"
+                        onClick={() => onPreviewAsProfessional(prof.id)}
+                        className="w-full py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-900 font-bold border border-emerald-300 flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                      >
+                        <span className="material-symbols-outlined text-[15px] text-emerald-700">visibility</span>
+                        <span>Ver painel como {prof.shortName} (Prévia Restrita)</span>
+                      </button>
+                    )}
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => openEditModal(prof)}
+                        className="py-2 rounded-xl bg-white hover:bg-[#FBF2D5] text-[#49382E] font-bold border border-[#D4AF37] flex items-center justify-center gap-1 cursor-pointer"
+                      >
+                        <span className="material-symbols-outlined text-[15px] text-[#9A7410]">edit</span>
+                        <span>Configurar</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleActive(prof)}
+                        className="py-2 rounded-xl bg-[#FDFBF9] hover:bg-[#F7EFEA] text-[#49382E] font-semibold border border-[#E8D9B5] cursor-pointer"
+                      >
+                        {prof.active ? 'Pausar' : 'Ativar'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleRemoveProfessional(prof)}
+                        className="col-span-2 py-1.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 font-semibold border border-red-200 text-[11px] cursor-pointer"
+                      >
+                        Remover Profissional
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>
@@ -962,6 +998,49 @@ export const TeamTab: React.FC<TeamTabProps> = ({
                     </div>
                   ))}
                 </div>
+              </div>
+
+              {/* Acesso Individual & Privacidade Financeira */}
+              <div className="p-4 rounded-2xl bg-emerald-50/60 border border-emerald-200 space-y-3">
+                <div className="flex items-start gap-2">
+                  <span className="material-symbols-outlined text-[18px] text-emerald-700 shrink-0 mt-0.5">shield_lock</span>
+                  <div>
+                    <h4 className="font-syne text-sm font-bold text-emerald-950">
+                      Acesso Individual &amp; Privacidade Financeira
+                    </h4>
+                    <p className="text-[11px] text-emerald-900/90 leading-relaxed">
+                      Esta profissional <strong>nunca</strong> verá o financeiro da Angélica, conciliação de Sinais Pix, cadastro geral de clientes ou configurações do espaço.
+                    </p>
+                  </div>
+                </div>
+
+                <label className="block font-bold text-[#49382E]">
+                  Senha / PIN individual de acesso ao painel (opcional)
+                  <input
+                    type="text"
+                    value={formAccessPin}
+                    onChange={e => setFormAccessPin(e.target.value)}
+                    placeholder="Ex.: 1234 ou angelina2026 (para ela acessar somente a própria agenda)"
+                    className="mt-1 w-full px-3.5 py-2.5 rounded-xl bg-white border border-emerald-200 font-normal focus:outline-none focus:border-emerald-500"
+                  />
+                </label>
+
+                <label className="flex items-start gap-2.5 p-3 rounded-xl bg-white border border-emerald-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={formCanViewOwnSummary}
+                    onChange={e => setFormCanViewOwnSummary(e.target.checked)}
+                    className="w-4 h-4 accent-emerald-700 mt-0.5 shrink-0"
+                  />
+                  <div>
+                    <span className="font-bold text-[#49382E] block">
+                      Permitir ver a aba &quot;Meu Resumo&quot; apenas dos próprios atendimentos
+                    </span>
+                    <span className="text-[11px] text-[#786C63] block mt-0.5">
+                      Desmarcado (recomendado): ela vê <strong>somente a própria agenda e bloqueios</strong>, sem nenhum valor financeiro. Marcado: vê também um resumo exclusivo apenas dos atendimentos dela.
+                    </span>
+                  </div>
+                </label>
               </div>
 
               {/* Opcional: Google Calendar ID próprio no futuro */}

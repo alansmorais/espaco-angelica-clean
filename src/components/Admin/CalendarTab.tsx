@@ -41,6 +41,8 @@ interface CalendarTabProps {
   professionals?: ProfessionalProfile[];
   selectedProfessionalId?: string;
   onSelectedProfessionalChange?: (professionalId: string) => void;
+  restrictedToProfessionalId?: string;
+  hideFinancialAmounts?: boolean;
   appointments?: Appointment[];
   timeSlots?: TimeSlotConfig[];
   daySchedules?: DayScheduleConfig[];
@@ -66,6 +68,8 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
   professionals = getDefaultProfessionals(),
   selectedProfessionalId,
   onSelectedProfessionalChange,
+  restrictedToProfessionalId,
+  hideFinancialAmounts = false,
   appointments = [],
   timeSlots = [],
   daySchedules = [],
@@ -79,14 +83,16 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
   isSyncingCalendar = false
 }) => {
   const [internalProfessionalId, setInternalProfessionalId] = useState<string>(
-    selectedProfessionalId || OWNER_PROFESSIONAL_ID
+    restrictedToProfessionalId || selectedProfessionalId || OWNER_PROFESSIONAL_ID
   );
-  const activeProfessionalId = selectedProfessionalId || internalProfessionalId;
+  const isRestrictedMode = Boolean(restrictedToProfessionalId);
+  const activeProfessionalId = restrictedToProfessionalId || selectedProfessionalId || internalProfessionalId;
   const activeProfessional =
     professionals.find(p => p.id === activeProfessionalId) || professionals[0];
-  const isOwnerCalendar = activeProfessionalId === OWNER_PROFESSIONAL_ID;
+  const isOwnerCalendar = !isRestrictedMode && activeProfessionalId === OWNER_PROFESSIONAL_ID;
 
   const handleSwitchProfessional = (profId: string) => {
+    if (isRestrictedMode) return;
     setInternalProfessionalId(profId);
     setSelectedSlotKey(null);
     onSelectedProfessionalChange?.(profId);
@@ -297,79 +303,114 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
 
   return (
     <div className="flex flex-col gap-6 text-[#49382E]">
-      {/* Individual Professional Calendar Switcher */}
-      <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-[#E8D9B5] shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          {professionals.map(prof => {
-            const isSelected = prof.id === activeProfessionalId;
-            const profDayCount = filterAppointmentsByProfessional(appointments, prof.id).filter(
-              a => a.status !== 'cancelado' && areDatesEqual(a.date, selectedDayLabel)
-            ).length;
-            return (
-              <button
-                key={prof.id}
-                type="button"
-                onClick={() => handleSwitchProfessional(prof.id)}
-                className={`flex items-center gap-2 px-3.5 py-2 rounded-xl border font-jakarta text-xs font-bold transition-all cursor-pointer ${
-                  isSelected
-                    ? 'bg-[#FBF2D5] border-[#D4AF37] text-[#3C2F00] shadow-xs'
-                    : 'bg-[#FDFBF9] border-[#E8D9B5] text-[#786C63] hover:bg-[#F7EFEA] hover:text-[#49382E]'
-                }`}
+      {/* Individual Professional Calendar Switcher (or locked header in restricted professional mode) */}
+      {isRestrictedMode ? (
+        <div className="bg-emerald-50/70 p-3.5 sm:p-4 rounded-2xl border border-emerald-200 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="flex items-center gap-3">
+            {activeProfessional?.photoUrl ? (
+              <img
+                src={activeProfessional.photoUrl}
+                alt={activeProfessional.name}
+                referrerPolicy="no-referrer"
+                className="w-9 h-9 rounded-full object-cover border border-emerald-300 shrink-0"
+              />
+            ) : (
+              <span
+                className="w-9 h-9 rounded-full flex items-center justify-center text-white font-syne font-bold text-sm shrink-0"
+                style={{ backgroundColor: activeProfessional?.avatarColor || '#B76E79' }}
               >
-                {prof.photoUrl ? (
-                  <img
-                    src={prof.photoUrl}
-                    alt={prof.name}
-                    referrerPolicy="no-referrer"
-                    className="w-6 h-6 rounded-full object-cover shrink-0 border border-[#E8D9B5]"
-                  />
-                ) : (
-                  <span
-                    className="w-2.5 h-2.5 rounded-full shrink-0"
-                    style={{ backgroundColor: prof.avatarColor || '#D4AF37' }}
-                  />
-                )}
-                <span>{prof.name}</span>
-                {prof.isOwner && (
-                  <span className="text-[9px] uppercase tracking-wider px-1.5 py-0.5 rounded-full bg-[#D4AF37]/25 text-[#3C2F00] font-bold">
-                    Oficial
-                  </span>
-                )}
-                {!prof.active && (
-                  <span className="text-[9px] uppercase px-1.5 py-0.5 rounded-full bg-gray-200 text-gray-600">
-                    Pausada
-                  </span>
-                )}
-                {profDayCount > 0 && (
-                  <span className="px-1.5 py-0.5 rounded-full bg-white border border-[#E8D9B5] text-[10px] text-[#49382E]">
-                    {profDayCount}
-                  </span>
-                )}
+                {(activeProfessional?.name || 'P').charAt(0).toUpperCase()}
+              </span>
+            )}
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <strong className="font-syne text-sm sm:text-base text-[#49382E]">
+                  Minha Agenda Individual — {activeProfessional?.name}
+                </strong>
+                <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300 font-jakarta text-[10px] font-bold">
+                  Acesso Restrito
+                </span>
+              </div>
+              <p className="font-jakarta text-[11px] text-emerald-900/90">
+                Você visualiza e gerencia apenas os seus próprios horários e bloqueios. Dados da Angélica ficam protegidos.
+              </p>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-[#E8D9B5] shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            {professionals.map(prof => {
+              const isSelected = prof.id === activeProfessionalId;
+              const profDayCount = filterAppointmentsByProfessional(appointments, prof.id).filter(
+                a => a.status !== 'cancelado' && areDatesEqual(a.date, selectedDayLabel)
+              ).length;
+              return (
+                <button
+                  key={prof.id}
+                  type="button"
+                  onClick={() => handleSwitchProfessional(prof.id)}
+                  className={`flex items-center gap-2 px-3.5 py-2 rounded-xl border font-jakarta text-xs font-bold transition-all cursor-pointer ${
+                    isSelected
+                      ? 'bg-[#FBF2D5] border-[#D4AF37] text-[#3C2F00] shadow-xs'
+                      : 'bg-[#FDFBF9] border-[#E8D9B5] text-[#786C63] hover:bg-[#F7EFEA] hover:text-[#49382E]'
+                  }`}
+                >
+                  {prof.photoUrl ? (
+                    <img
+                      src={prof.photoUrl}
+                      alt={prof.name}
+                      referrerPolicy="no-referrer"
+                      className="w-6 h-6 rounded-full object-cover shrink-0 border border-[#E8D9B5]"
+                    />
+                  ) : (
+                    <span
+                      className="w-2.5 h-2.5 rounded-full shrink-0"
+                      style={{ backgroundColor: prof.avatarColor || '#D4AF37' }}
+                    />
+                  )}
+                  <span>{prof.name}</span>
+                  {prof.isOwner && (
+                    <span className="text-[9px] uppercase tracking-wider px-1.5 py-0.5 rounded-full bg-[#D4AF37]/25 text-[#3C2F00] font-bold">
+                      Oficial
+                    </span>
+                  )}
+                  {!prof.active && (
+                    <span className="text-[9px] uppercase px-1.5 py-0.5 rounded-full bg-gray-200 text-gray-600">
+                      Pausada
+                    </span>
+                  )}
+                  {profDayCount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-white border border-[#E8D9B5] text-[10px] text-[#49382E]">
+                      {profDayCount}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+            {onOpenTeamManager && canAddAnotherProfessional(professionals) && (
+              <button
+                type="button"
+                onClick={onOpenTeamManager}
+                className="flex items-center gap-1 px-3 py-2 rounded-xl border border-dashed border-[#D4AF37] bg-[#FDFBF9] hover:bg-[#FBF2D5] font-jakarta text-xs font-bold text-[#9A7410] cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-[15px]">person_add</span>
+                <span>+ Profissional ({professionals.length}/{MAX_PROFESSIONALS})</span>
               </button>
-            );
-          })}
-          {onOpenTeamManager && canAddAnotherProfessional(professionals) && (
-            <button
-              type="button"
-              onClick={onOpenTeamManager}
-              className="flex items-center gap-1 px-3 py-2 rounded-xl border border-dashed border-[#D4AF37] bg-[#FDFBF9] hover:bg-[#FBF2D5] font-jakarta text-xs font-bold text-[#9A7410] cursor-pointer"
-            >
-              <span className="material-symbols-outlined text-[15px]">person_add</span>
-              <span>+ Profissional ({professionals.length}/{MAX_PROFESSIONALS})</span>
-            </button>
-          )}
+            )}
+          </div>
+          <div className="font-jakarta text-[11px] text-[#786C63] flex items-center gap-1.5">
+            <span className="material-symbols-outlined text-[16px] text-[#D4AF37]">
+              {isOwnerCalendar ? 'verified' : 'event_note'}
+            </span>
+            <span>
+              {isOwnerCalendar
+                ? 'Calendário oficial original da Angélica (Google Agenda ativo)'
+                : `Calendário individual de ${activeProfessional?.name || 'Profissional'} (independente do da Angélica)`}
+            </span>
+          </div>
         </div>
-        <div className="font-jakarta text-[11px] text-[#786C63] flex items-center gap-1.5">
-          <span className="material-symbols-outlined text-[16px] text-[#D4AF37]">
-            {isOwnerCalendar ? 'verified' : 'event_note'}
-          </span>
-          <span>
-            {isOwnerCalendar
-              ? 'Calendário oficial original da Angélica (Google Agenda ativo)'
-              : `Calendário individual de ${activeProfessional?.name || 'Profissional'} (independente do da Angélica)`}
-          </span>
-        </div>
-      </div>
+      )}
 
       {/* Top Action Toolbar */}
       <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 bg-[#FFFFFF] p-4 lg:p-6 rounded-2xl border border-[#E8D9B5] shadow-xs relative overflow-hidden">
@@ -424,7 +465,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
               <span>Horário Geral</span>
             </button>
           )}
-          {!isOwnerCalendar && onOpenTeamManager && (
+          {!isOwnerCalendar && !isRestrictedMode && onOpenTeamManager && (
             <button
               type="button"
               onClick={onOpenTeamManager}
@@ -581,7 +622,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span>
                           <strong>{a.time || 'Dia inteiro'} · {a.clientName}</strong> — {a.serviceTitle}
-                          {!isBlock && financial?.totalFormatted && (
+                          {!isBlock && !hideFinancialAmounts && financial?.totalFormatted && (
                             <strong className="ml-1.5 text-[#9A7410]">
                               • Total: {financial.totalFormatted}
                               {financial.hasDiscount && financial.discountFormatted ? ` (Desc. -${financial.discountFormatted})` : ''}
@@ -1154,7 +1195,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                       {selectedAppointment.date} às {selectedAppointment.time}
                     </span>
                   </div>
-                  {(() => {
+                  {!hideFinancialAmounts && (() => {
                     const selectedFinancial = resolveAppointmentFinancialSummary(selectedAppointment, services, addons);
                     return (
                       <>
@@ -1306,13 +1347,15 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                     <span>Abrir Conversa Manual (wa.me)</span>
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={() => onSelectClientForDossier(selectedAppointment.clientName)}
-                    className="w-full py-2.5 rounded-xl bg-[#F7EFEA] hover:bg-[#E8D3C7] text-[#49382E] transition-all text-center cursor-pointer border border-[#E8D9B5] font-semibold"
-                  >
-                    Ver Perfil Completo na Gestão de Clientes
-                  </button>
+                  {!isRestrictedMode && (
+                    <button
+                      type="button"
+                      onClick={() => onSelectClientForDossier(selectedAppointment.clientName)}
+                      className="w-full py-2.5 rounded-xl bg-[#F7EFEA] hover:bg-[#E8D3C7] text-[#49382E] transition-all text-center cursor-pointer border border-[#E8D9B5] font-semibold"
+                    >
+                      Ver Perfil Completo na Gestão de Clientes
+                    </button>
+                  )}
                 </div>
               </div>
             )
@@ -1338,6 +1381,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
         services={services}
         addons={addons}
         professionals={professionals}
+        lockedProfessionalId={restrictedToProfessionalId}
       />
 
       <EditBlockModal

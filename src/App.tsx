@@ -17,7 +17,9 @@ import {
   StudioAddressConfig,
   WhatsAppConfig,
   PaymentConfig,
-  ProfessionalProfile
+  ProfessionalProfile,
+  AdminSessionRole,
+  AdminSessionMeta
 } from './types';
 import {
   OWNER_PROFESSIONAL_ID,
@@ -26,6 +28,11 @@ import {
   normalizeProfessionalsList,
   resolveProfessionalName,
   resolveAppointmentProfessionalId,
+  filterAppointmentsByProfessional,
+  canAccessTabForRole,
+  getDefaultTabForRole,
+  sanitizeProfessionalsForPublic,
+  verifyProfessionalPreviewPin,
   loadCachedProfessionals,
   saveCachedProfessionals
 } from './services/professionalService';
@@ -50,7 +57,9 @@ import {
 import {
   getStoredAdminSessionToken,
   saveStoredAdminSessionToken,
-  clearStoredAdminSessionToken
+  clearStoredAdminSessionToken,
+  getStoredAdminSessionMeta,
+  saveStoredAdminSessionMeta
 } from './services/adminSessionStorage';
 import {
   NewBookingAlertItem,
@@ -102,6 +111,7 @@ import { AdminSidebar, AdminTab } from './components/Admin/AdminSidebar';
 import { AdminHeader } from './components/Admin/AdminHeader';
 import { OverviewTab } from './components/Admin/OverviewTab';
 import { CalendarTab } from './components/Admin/CalendarTab';
+import { ProfessionalSummaryTab } from './components/Admin/ProfessionalSummaryTab';
 import { TeamTab } from './components/Admin/TeamTab';
 import { PixReconciliationTab } from './components/Admin/PixReconciliationTab';
 import { ClientsTab } from './components/Admin/ClientsTab';
@@ -167,12 +177,16 @@ export default function App() {
   // Enable mutations only after Apps Script and payment flows are validated and approved.
   // Admin Login Modal & Persistent Session State (server-issued revocable token saved in localStorage)
   const [adminSessionToken, setAdminSessionToken] = useState<string>(() => getStoredAdminSessionToken());
+  const [adminSessionMeta, setAdminSessionMeta] = useState<AdminSessionMeta>(() => getStoredAdminSessionMeta());
+  const [isPreviewPinSession, setIsPreviewPinSession] = useState<boolean>(false);
+  const [simulatedProfessionalId, setSimulatedProfessionalId] = useState<string | null>(null);
   // Start directly in admin mode when a saved admin session token exists; server validation runs immediately
   // and falls back to 'public' if the session was revoked or expired (HTTP 401).
   const [appMode, setAppMode] = useState<'public' | 'admin'>(() =>
     !READ_ONLY_PREVIEW && Boolean(getStoredAdminSessionToken()) ? 'admin' : 'public'
   );
   const [adminLoginModalOpen, setAdminLoginModalOpen] = useState(false);
+  const [loginProfileId, setLoginProfileId] = useState<string>(OWNER_PROFESSIONAL_ID);
   const [adminPasswordInput, setAdminPasswordInput] = useState('');
   const [adminLoginError, setAdminLoginError] = useState<string | null>(null);
   const [isVerifyingAdminLogin, setIsVerifyingAdminLogin] = useState(false);
@@ -181,9 +195,6 @@ export default function App() {
   const [remoteAppointmentsError, setRemoteAppointmentsError] = useState<string | null>(null);
   const handleAdminLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    // A autenticação pode ser testada em modo de pré-visualização.
-    // As operações administrativas só são habilitadas após autenticação; gravações usam o Apps Script oficial.
-    // nos respetivos handlers; o login só cria sessão e lê agendamentos.
     const entered = adminPasswordInput.trim();
     if (!entered) return;
 
@@ -191,30 +202,86 @@ export default function App() {
     setAdminLoginError(null);
 
     try {
-      const session = await createAdminSession(entered);
-      if (!session.success || !session.token) {
-        setAdminLoginError(session.error || 'Não foi possível criar uma sessão administrativa segura.');
+      const targetProfId = loginProfileId || OWNER_PROFESSIONAL_ID;
+      const isProfessionalLogin = targetProfId !== OWNER_PROFESSIONAL_ID;
+      const session = await createAdminSession(entered, isProfessionalLogin ? targetProfId : undefined);
+
+      if (session.success && session.token) {
+        const resolvedRole: AdminSessionRole = session.role === 'professional' ? 'professional' : 'owner';
+        const resolvedProfId = resolvedRole === 'professional'
+          ? (session.professionalId || targetProfId)
+          : OWNER_PROFESSIONAL_ID;
+        const resolvedMeta: AdminSessionMeta = {
+          role: resolvedRole,
+          professionalId: resolvedProfId,
+          professionalName: session.professionalName || resolveProfessionalName(resolvedProfId, professionals),
+          canViewOwnSummary: resolvedRole === 'owner' ? true : session.canViewOwnSummary === true
+        };
+        const result = await fetchRemoteAppointmentsDetailed(session.token, {
+          syncCalendar: resolvedRole === 'owner'
+        });
+        if (result.success) {
+          setIsPreviewPinSession(false);
+          setSimulatedProfessionalId(null);
+          setAdminSessionToken(session.token);
+          setAdminSessionMeta(resolvedMeta);
+          saveStoredAdminSessionToken(session.token);
+          saveStoredAdminSessionMeta(resolvedMeta);
+          setAppointments(mergeAndExpandAppointments(result.appointments));
+          if (resolvedRole === 'owner') {
+            detectNewIncomingBookings(result.appointments, seenNotificationIdsRef.current, false);
+            bookingAlertBaselineReadyRef.current = true;
+          } else {
+            setSelectedCalendarProfessionalId(resolvedProfId);
+            setAdminTab('agenda-bloqueios');
+          }
+          setRemoteAppointmentsError(null);
+          setAdminLoginModalOpen(false);
+          setAdminPasswordInput('');
+          setAppMode('admin');
+          if (resolvedRole === 'owner') {
+            void unlockAdminAudio().then(() => setAudioUnlocked(isAudioUnlocked()));
+          }
+          return;
+        } else if (result.statusCode === 401) {
+          setAdminLoginError('Senha administrativa incorreta ou não configurada no servidor. Acesso não autorizado.');
+          return;
+        } else {
+          setAdminLoginError(
+            result.error || 'Falha de comunicação ao verificar credencial com o servidor administrativo. Acesso negado.'
+          );
+          return;
+        }
+      }
+
+      // Preview-only fallback when testing professional PIN login while production Apps Script remains untouched.
+      if (isProfessionalLogin) {
+        const localCheck = verifyProfessionalPreviewPin(professionals, targetProfId, entered);
+        if (localCheck.valid && localCheck.professional) {
+          const prof = localCheck.professional;
+          const previewMeta: AdminSessionMeta = {
+            role: 'professional',
+            professionalId: prof.id,
+            professionalName: prof.name,
+            canViewOwnSummary: prof.canViewOwnSummary === true
+          };
+          setIsPreviewPinSession(true);
+          setSimulatedProfessionalId(null);
+          setAdminSessionMeta(previewMeta);
+          setSelectedCalendarProfessionalId(prof.id);
+          setAdminTab('agenda-bloqueios');
+          setAppointments(filterAppointmentsByProfessional(publicAvailability, prof.id));
+          setRemoteAppointmentsError(null);
+          setAdminLoginModalOpen(false);
+          setAdminPasswordInput('');
+          setAppMode('admin');
+          return;
+        }
+        setAdminLoginError(localCheck.error || session.error || 'Senha individual incorreta.');
         return;
       }
-      const result = await fetchRemoteAppointmentsDetailed(session.token);
-      if (result.success) {
-        setAdminSessionToken(session.token);
-        saveStoredAdminSessionToken(session.token);
-        setAppointments(mergeAndExpandAppointments(result.appointments));
-        detectNewIncomingBookings(result.appointments, seenNotificationIdsRef.current, false);
-        bookingAlertBaselineReadyRef.current = true;
-        setRemoteAppointmentsError(null);
-        setAdminLoginModalOpen(false);
-        setAdminPasswordInput('');
-        setAppMode('admin');
-        void unlockAdminAudio().then(() => setAudioUnlocked(isAudioUnlocked()));
-      } else if (result.statusCode === 401) {
-        setAdminLoginError('Senha administrativa incorreta ou não configurada no servidor. Acesso não autorizado.');
-      } else {
-        setAdminLoginError(
-          result.error || 'Falha de comunicação ao verificar credencial com o servidor administrativo. Acesso negado.'
-        );
-      }
+
+      setAdminLoginError(session.error || 'Não foi possível criar uma sessão administrativa segura.');
     } catch (err: any) {
       setAdminLoginError('Erro de conexão ao verificar credencial administrativa.');
     } finally {
@@ -256,10 +323,11 @@ export default function App() {
 
   const handleOpenAdminAccess = () => {
     setAdminLoginError(null);
-    if (!READ_ONLY_PREVIEW && getStoredAdminSessionToken(adminSessionToken)) {
+    if (!READ_ONLY_PREVIEW && (getStoredAdminSessionToken(adminSessionToken) || isPreviewPinSession)) {
       setAppMode('admin');
       return;
     }
+    setLoginProfileId(OWNER_PROFESSIONAL_ID);
     setAdminLoginModalOpen(true);
   };
 
@@ -273,11 +341,22 @@ export default function App() {
     if (token) void revokeAdminSession(token);
     clearStoredAdminSessionToken();
     setAdminSessionToken('');
+    setIsPreviewPinSession(false);
+    setSimulatedProfessionalId(null);
+    setAdminSessionMeta({
+      role: 'owner',
+      professionalId: OWNER_PROFESSIONAL_ID,
+      professionalName: 'Angélica do Carmo',
+      canViewOwnSummary: true
+    });
+    setAdminTab('visao-geral');
     setAppMode('public');
   };
 
   // Admin Active Tab
-  const [adminTab, setAdminTab] = useState<AdminTab>('visao-geral');
+  const [adminTab, setAdminTab] = useState<AdminTab>(() =>
+    getDefaultTabForRole(getStoredAdminSessionMeta().role)
+  );
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState<boolean>(false);
   const [adminSearch, setAdminSearch] = useState<string>('');
 
@@ -400,7 +479,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (appMode !== 'admin' || !adminSessionToken) return;
+    if (appMode !== 'admin' || !adminSessionToken || adminSessionMeta.role === 'professional' || isPreviewPinSession) return;
     let active = true;
     const syncClients = async () => {
       const result = await fetchRemoteClients(adminSessionToken);
@@ -410,10 +489,10 @@ export default function App() {
     void syncClients();
     const interval = setInterval(() => { void syncClients(); }, 30000);
     return () => { active = false; clearInterval(interval); };
-  }, [appMode, adminSessionToken]);
+  }, [appMode, adminSessionToken, adminSessionMeta.role, isPreviewPinSession]);
 
   useEffect(() => {
-    if (appMode !== 'admin' || !adminSessionToken) return;
+    if (appMode !== 'admin' || !adminSessionToken || adminSessionMeta.role === 'professional' || isPreviewPinSession) return;
     let active = true;
     void fetchRemoteAppSettings(adminSessionToken).then(result => {
       if (!active || !result.success || !result.settings) return;
@@ -428,7 +507,7 @@ export default function App() {
       }
     }).catch(error => console.error('[Official app settings] Read failed:', error));
     return () => { active = false; };
-  }, [appMode, adminSessionToken]);
+  }, [appMode, adminSessionToken, adminSessionMeta.role, isPreviewPinSession]);
 
   const handleUpdateBlacklist = async (next: BlacklistEntry[]) => {
     if (READ_ONLY_PREVIEW) { window.alert('Alterações desativadas na pré-visualização.'); return; }
@@ -973,11 +1052,48 @@ export default function App() {
   const [blockModalInitialProfessionalId, setBlockModalInitialProfessionalId] = useState<string | undefined>(undefined);
   const [newClientModalOpen, setNewClientModalOpen] = useState<boolean>(false);
 
+  const isPreviewSimulation = Boolean(simulatedProfessionalId && adminSessionMeta.role === 'owner');
+  const effectiveSessionRole: AdminSessionRole = isPreviewSimulation ? 'professional' : adminSessionMeta.role;
+  const effectiveSessionProfessionalId = isPreviewSimulation
+    ? simulatedProfessionalId!
+    : adminSessionMeta.professionalId;
+  const isProfessionalRestricted = effectiveSessionRole === 'professional';
+  const activeSessionProfessional =
+    professionals.find(p => p.id === effectiveSessionProfessionalId) || null;
+  const effectiveCanViewOwnSummary = isProfessionalRestricted
+    ? Boolean(activeSessionProfessional?.canViewOwnSummary ?? adminSessionMeta.canViewOwnSummary)
+    : true;
+  const publicSafeProfessionals = sanitizeProfessionalsForPublic(professionals);
+  const visibleAdminAppointments = isProfessionalRestricted
+    ? filterAppointmentsByProfessional(appointments, effectiveSessionProfessionalId)
+    : appointments;
+
+  useEffect(() => {
+    if (appMode !== 'admin') return;
+    if (!canAccessTabForRole(adminTab, effectiveSessionRole, effectiveCanViewOwnSummary)) {
+      setAdminTab(getDefaultTabForRole(effectiveSessionRole));
+    }
+  }, [appMode, adminTab, effectiveSessionRole, effectiveCanViewOwnSummary]);
+
+  const handleStartPreviewAsProfessional = (professionalId: string) => {
+    if (adminSessionMeta.role !== 'owner' || professionalId === OWNER_PROFESSIONAL_ID) return;
+    setSimulatedProfessionalId(professionalId);
+    setSelectedCalendarProfessionalId(professionalId);
+    setAdminTab('agenda-bloqueios');
+  };
+
+  const handleExitPreviewAsProfessional = () => {
+    setSimulatedProfessionalId(null);
+    setAdminTab('equipe-profissionais');
+  };
+
   const openManualBookingModal = (options?: { date?: string; time?: string; encaixe?: boolean; professionalId?: string }) => {
     setManualBookingInitialDate(resolveInitialManualBookingDate(options?.date));
     setManualBookingInitialTime(options?.time);
     setManualBookingInitialProfessionalId(
-      options?.professionalId || (adminTab === 'agenda-bloqueios' ? selectedCalendarProfessionalId : OWNER_PROFESSIONAL_ID)
+      isProfessionalRestricted
+        ? effectiveSessionProfessionalId
+        : (options?.professionalId || (adminTab === 'agenda-bloqueios' ? selectedCalendarProfessionalId : OWNER_PROFESSIONAL_ID))
     );
     setManualBookingEncaixeMode(Boolean(options?.encaixe));
     setManualBookingOpenCount(count => count + 1);
@@ -1409,7 +1525,7 @@ export default function App() {
               showSelectionPrompt={promptSelectService}
               catalogError={serviceCatalogError}
               catalogLoaded={serviceCatalogLoaded}
-              professionals={professionals}
+              professionals={publicSafeProfessionals}
               selectedProfessionalFilter={publicProfessionalFilter}
               onSelectProfessionalFilter={setPublicProfessionalFilter}
             />
@@ -1432,7 +1548,7 @@ export default function App() {
                 blockedDatesByProfessional={publicBlockedDatesByProfessional}
                 daySchedules={publicScheduleLoaded ? daySchedules : undefined}
                 dateOverrides={publicScheduleLoaded ? dateScheduleOverrides : []}
-                professionals={professionals}
+                professionals={publicSafeProfessionals}
                 initialProfessionalId={
                   selectedBookingProfessionalId ||
                   (publicProfessionalFilter !== 'all' ? publicProfessionalFilter : undefined)
@@ -1518,21 +1634,69 @@ export default function App() {
                 </div>
 
                 <h3 className="font-syne text-xl sm:text-2xl text-[#49382E] font-bold">
-                  Painel Administrativo
+                  Painel do Espaço
                 </h3>
-                <p className="font-jakarta text-xs text-[#786C63] mt-1 mb-6">
-                  Acesso restrito à profissional responsável. Informe a senha de segurança para continuar.
+                <p className="font-jakarta text-xs text-[#786C63] mt-1 mb-5">
+                  Escolha seu perfil de acesso. Profissionais da equipe acessam somente a própria agenda, sem ver o financeiro da Angélica.
                 </p>
 
                 <form onSubmit={handleAdminLogin} className="space-y-4 text-left font-jakarta text-xs">
                   <div>
-                    <label className="block text-[#49382E] font-semibold mb-1">Senha de Acesso</label>
+                    <label className="block text-[#49382E] font-semibold mb-1.5">Perfil de Acesso</label>
+                    <div className="grid grid-cols-1 gap-2">
+                      {professionals.filter(p => p.isOwner || p.active !== false).map(prof => {
+                        const isSelected = loginProfileId === prof.id;
+                        return (
+                          <button
+                            key={prof.id}
+                            type="button"
+                            onClick={() => {
+                              setLoginProfileId(prof.id);
+                              setAdminLoginError(null);
+                            }}
+                            className={`flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                              isSelected
+                                ? 'bg-[#FBF2D5] border-[#D4AF37] text-[#3C2F00] shadow-xs'
+                                : 'bg-[#FDFBF9] border-[#E8D9B5] text-[#49382E] hover:bg-[#F7EFEA]'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <span
+                                className="w-7 h-7 rounded-full flex items-center justify-center text-white font-syne text-xs font-bold shrink-0"
+                                style={{ backgroundColor: prof.avatarColor || '#D4AF37' }}
+                              >
+                                {prof.name.charAt(0).toUpperCase()}
+                              </span>
+                              <div className="min-w-0">
+                                <span className="font-bold block truncate">{prof.name}</span>
+                                <span className="text-[10px] text-[#786C63] block">
+                                  {prof.isOwner
+                                    ? 'Titular • Acesso Completo (Agenda + Financeiro)'
+                                    : 'Profissional • Somente Própria Agenda (Sem Financeiro)'}
+                                </span>
+                              </div>
+                            </div>
+                            <span className="material-symbols-outlined text-[18px] text-[#D4AF37] shrink-0">
+                              {isSelected ? 'radio_button_checked' : 'radio_button_unchecked'}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[#49382E] font-semibold mb-1">
+                      {loginProfileId === OWNER_PROFESSIONAL_ID
+                        ? 'Senha Administrativa da Angélica'
+                        : `Senha / PIN Individual (${resolveProfessionalName(loginProfileId, professionals)})`}
+                    </label>
                     <input
                       type="password"
                       required
                       autoFocus
                       disabled={isVerifyingAdminLogin}
-                      placeholder="Digite a senha..."
+                      placeholder={loginProfileId === OWNER_PROFESSIONAL_ID ? 'Digite a senha oficial...' : 'Digite sua senha/PIN individual...'}
                       value={adminPasswordInput}
                       onChange={e => setAdminPasswordInput(e.target.value)}
                       className="w-full px-4 py-3 rounded-xl bg-[#FDFBF9] text-[#49382E] border border-[#E8D9B5] outline-none focus:border-[#D4AF37] text-base sm:text-sm min-h-[44px] disabled:opacity-60"
@@ -1574,14 +1738,23 @@ export default function App() {
           {/* Admin Sidebar */}
           <AdminSidebar
             activeTab={adminTab}
-            onSelectTab={setAdminTab}
+            onSelectTab={(nextTab) => {
+              if (canAccessTabForRole(nextTab, effectiveSessionRole, effectiveCanViewOwnSummary)) {
+                setAdminTab(nextTab);
+              }
+            }}
             onSwitchToPublic={handleViewAsClient}
             onLogout={handleAdminLogout}
             isOpenMobile={mobileSidebarOpen}
             onCloseMobile={() => setMobileSidebarOpen(false)}
-            pendingPixCount={pendingPixCount}
+            pendingPixCount={isProfessionalRestricted ? 0 : pendingPixCount}
             professionalsCount={professionals.length}
             maxProfessionals={MAX_PROFESSIONALS}
+            sessionRole={effectiveSessionRole}
+            sessionProfessional={activeSessionProfessional}
+            canViewOwnSummary={effectiveCanViewOwnSummary}
+            isPreviewSimulation={isPreviewSimulation}
+            onExitPreviewSimulation={handleExitPreviewAsProfessional}
           />
 
           {/* Admin Main Body Container */}
@@ -1597,6 +1770,10 @@ export default function App() {
               onSwitchToPublic={handleViewAsClient}
               searchQuery={adminSearch}
               onSearchChange={setAdminSearch}
+              isProfessionalRestricted={isProfessionalRestricted}
+              sessionProfessionalName={activeSessionProfessional?.name}
+              sessionProfessionalAvatarColor={activeSessionProfessional?.avatarColor}
+              sessionProfessionalPhotoUrl={activeSessionProfessional?.photoUrl}
               bellEnabled={bellEnabled}
               isAudioUnlocked={audioUnlocked}
               isBellRinging={newBookingAlerts.length > 0}
@@ -1607,25 +1784,52 @@ export default function App() {
               onUnlockAudio={handleUnlockAudio}
             />
 
-            {/* Persistent Pop-Up Bell Alert for Incoming Bookings (rings loud until closed) */}
-            <NewBookingBellModal
-              alerts={newBookingAlerts}
-              isAudioBlocked={audioBlockedDuringAlert}
-              isBellSoundEnabled={bellEnabled || newBookingAlerts.some(item => item.isTestPreview)}
-              onUnlockAudio={handleUnlockAudio}
-              onCloseAndSilence={handleCloseAndSilenceBell}
-              onReviewPix={() => {
-                handleCloseAndSilenceBell();
-                setAdminTab('confirmacao-sinais-pix');
-              }}
-              onOpenCalendar={() => {
-                handleCloseAndSilenceBell();
-                setAdminTab('agenda-bloqueios');
-              }}
-            />
+            {/* Persistent Pop-Up Bell Alert for Incoming Bookings (owner only) */}
+            {!isProfessionalRestricted && (
+              <NewBookingBellModal
+                alerts={newBookingAlerts}
+                isAudioBlocked={audioBlockedDuringAlert}
+                isBellSoundEnabled={bellEnabled || newBookingAlerts.some(item => item.isTestPreview)}
+                onUnlockAudio={handleUnlockAudio}
+                onCloseAndSilence={handleCloseAndSilenceBell}
+                onReviewPix={() => {
+                  handleCloseAndSilenceBell();
+                  setAdminTab('confirmacao-sinais-pix');
+                }}
+                onOpenCalendar={() => {
+                  handleCloseAndSilenceBell();
+                  setAdminTab('agenda-bloqueios');
+                }}
+              />
+            )}
 
             {/* Admin Tab View Content */}
             <main className="flex-1 pt-24 px-4 sm:px-6 lg:px-8 pb-16">
+              {/* Preview Simulation Banner when Angélica clicks "Ver painel como Angelina" */}
+              {isPreviewSimulation && activeSessionProfessional && (
+                <div className="mb-5 p-4 rounded-2xl bg-[#FBF2D5] border-2 border-[#D4AF37] shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-start gap-3">
+                    <span className="material-symbols-outlined text-[#9A7410] text-[22px] shrink-0 mt-0.5">visibility</span>
+                    <div>
+                      <strong className="font-syne text-sm text-[#3C2F00] block">
+                        Pré-visualizando o painel restrito de {activeSessionProfessional.name}
+                      </strong>
+                      <p className="font-jakarta text-xs text-[#49382E] mt-0.5">
+                        É exatamente isso que ela vê ao entrar: <strong>nenhum dado financeiro da Angélica</strong>, sem Sinais Pix, sem Clientes e sem Configurações.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleExitPreviewAsProfessional}
+                    className="px-4 py-2 rounded-full bg-[#3C2F00] hover:bg-[#49382E] text-white font-jakarta text-xs font-bold flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
+                  >
+                    <span className="material-symbols-outlined text-[16px]">arrow_back</span>
+                    <span>Voltar para Painel da Angélica (Titular)</span>
+                  </button>
+                </div>
+              )}
+
               {/* Sync Status Banner */}
               <div className="mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 sm:p-4 rounded-2xl bg-white border border-[#E8D9B5] shadow-sm">
                 <div className="flex items-center gap-3">
@@ -1647,6 +1851,8 @@ export default function App() {
                           ? 'Falha ao conectar com Google Sheets'
                           : isLoadingRemoteAppointments
                           ? 'Sincronizando na Nuvem'
+                          : isProfessionalRestricted
+                          ? `Agenda Individual — ${activeSessionProfessional?.shortName || 'Profissional'}`
                           : 'Sincronizado na Nuvem'}
                       </span>
                       <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
@@ -1654,7 +1860,7 @@ export default function App() {
                           ? 'bg-amber-100 text-amber-800'
                           : 'bg-emerald-100 text-emerald-800'
                       }`}>
-                        {appointments.length} {appointments.length === 1 ? 'agendamento' : 'agendamentos'}
+                        {visibleAdminAppointments.length} {visibleAdminAppointments.length === 1 ? 'agendamento' : 'agendamentos'}
                       </span>
                     </div>
                     {remoteAppointmentsError && (
@@ -1665,23 +1871,25 @@ export default function App() {
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 self-end sm:self-center">
-                  <button
-                    type="button"
-                    onClick={() => void refreshRemoteAppointments(true)}
-                    disabled={isLoadingRemoteAppointments}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#F7EFEA] hover:bg-[#E8D9B5] text-[#49382E] font-jakarta text-xs font-semibold border border-[#E8D9B5] transition-all cursor-pointer disabled:opacity-50"
-                    title="Sincronizar Google Agenda e atualizar planilha"
-                  >
-                    <span className={`material-symbols-outlined text-[16px] ${isLoadingRemoteAppointments ? 'animate-spin' : ''}`}>
-                      refresh
-                    </span>
-                    <span>{isLoadingRemoteAppointments ? 'Sincronizando...' : 'Atualizar'}</span>
-                  </button>
-                </div>
+                {!isPreviewPinSession && (
+                  <div className="flex items-center gap-2 self-end sm:self-center">
+                    <button
+                      type="button"
+                      onClick={() => void refreshRemoteAppointments(!isProfessionalRestricted)}
+                      disabled={isLoadingRemoteAppointments}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#F7EFEA] hover:bg-[#E8D9B5] text-[#49382E] font-jakarta text-xs font-semibold border border-[#E8D9B5] transition-all cursor-pointer disabled:opacity-50"
+                      title={isProfessionalRestricted ? 'Atualizar sua agenda' : 'Sincronizar Google Agenda e atualizar planilha'}
+                    >
+                      <span className={`material-symbols-outlined text-[16px] ${isLoadingRemoteAppointments ? 'animate-spin' : ''}`}>
+                        refresh
+                      </span>
+                      <span>{isLoadingRemoteAppointments ? 'Sincronizando...' : 'Atualizar'}</span>
+                    </button>
+                  </div>
+                )}
               </div>
 
-              {adminTab === 'visao-geral' && (
+              {!isProfessionalRestricted && adminTab === 'visao-geral' && (
                 <OverviewTab
                   onOpenManualBooking={() => openManualBookingModal()}
                   onNavigateToTab={setAdminTab}
@@ -1724,7 +1932,11 @@ export default function App() {
                     setBlockModalInitialDate(date);
                     setBlockModalInitialStartTime(startTime);
                     setBlockModalInitialEndTime(endTime);
-                    setBlockModalInitialProfessionalId(professionalId || selectedCalendarProfessionalId);
+                    setBlockModalInitialProfessionalId(
+                      isProfessionalRestricted
+                        ? effectiveSessionProfessionalId
+                        : (professionalId || selectedCalendarProfessionalId)
+                    );
                     setBlockModalOpen(true);
                   }}
                   onOpenExtraEncaixeModal={(date) => openManualBookingModal({ date, encaixe: true })}
@@ -1732,20 +1944,28 @@ export default function App() {
                     openManualBookingModal({
                       date,
                       time,
-                      professionalId: professionalId || selectedCalendarProfessionalId
+                      professionalId: isProfessionalRestricted
+                        ? effectiveSessionProfessionalId
+                        : (professionalId || selectedCalendarProfessionalId)
                     })
                   }
                   selectedDateKey={selectedCalendarDate}
                   onSelectedDateChange={(date) => setSelectedCalendarDate(date)}
                   professionals={professionals}
-                  selectedProfessionalId={selectedCalendarProfessionalId}
+                  selectedProfessionalId={
+                    isProfessionalRestricted ? effectiveSessionProfessionalId : selectedCalendarProfessionalId
+                  }
                   onSelectedProfessionalChange={setSelectedCalendarProfessionalId}
-                  onOpenScheduleSettings={() => setAdminTab('configuracoes')}
-                  onOpenTeamManager={() => setAdminTab('equipe-profissionais')}
+                  restrictedToProfessionalId={
+                    isProfessionalRestricted ? effectiveSessionProfessionalId : undefined
+                  }
+                  hideFinancialAmounts={isProfessionalRestricted && !effectiveCanViewOwnSummary}
+                  onOpenScheduleSettings={isProfessionalRestricted ? undefined : () => setAdminTab('configuracoes')}
+                  onOpenTeamManager={isProfessionalRestricted ? undefined : () => setAdminTab('equipe-profissionais')}
                   onSelectClientForDossier={_name => {
-                    setAdminTab('gestao-clientes');
+                    if (!isProfessionalRestricted) setAdminTab('gestao-clientes');
                   }}
-                  appointments={appointments}
+                  appointments={visibleAdminAppointments}
                   timeSlots={timeSlots}
                   daySchedules={daySchedules}
                   dateOverrides={dateScheduleOverrides}
@@ -1754,12 +1974,21 @@ export default function App() {
                   onUpdateAppointment={handleUpdateAppointment}
                   onSaveEditedBlock={handleSaveEditedBlock}
                   onDeleteAppointment={handleDeleteAppointment}
-                  onSyncCalendar={() => void refreshRemoteAppointments(true)}
+                  onSyncCalendar={isProfessionalRestricted ? undefined : () => void refreshRemoteAppointments(true)}
                   isSyncingCalendar={isLoadingRemoteAppointments}
                 />
               )}
 
-              {adminTab === 'equipe-profissionais' && (
+              {isProfessionalRestricted && effectiveCanViewOwnSummary && activeSessionProfessional && adminTab === 'meu-resumo' && (
+                <ProfessionalSummaryTab
+                  professional={activeSessionProfessional}
+                  appointments={visibleAdminAppointments}
+                  services={services}
+                  addons={finishingAddons}
+                />
+              )}
+
+              {!isProfessionalRestricted && adminTab === 'equipe-profissionais' && (
                 <TeamTab
                   professionals={professionals}
                   services={services}
@@ -1770,12 +1999,13 @@ export default function App() {
                     setSelectedCalendarProfessionalId(professionalId);
                     setAdminTab('agenda-bloqueios');
                   }}
+                  onPreviewAsProfessional={handleStartPreviewAsProfessional}
                   onOpenOwnerScheduleSettings={() => setAdminTab('configuracoes')}
                   onOpenCreateService={() => setAdminTab('financeiro-servicos')}
                 />
               )}
 
-              {adminTab === 'confirmacao-sinais-pix' && (
+              {!isProfessionalRestricted && adminTab === 'confirmacao-sinais-pix' && (
                 <PixReconciliationTab
                   appointments={appointments}
                   onUpdateAppointment={handleUpdateAppointment}
@@ -1783,7 +2013,7 @@ export default function App() {
                 />
               )}
 
-              {adminTab === 'gestao-clientes' && (
+              {!isProfessionalRestricted && adminTab === 'gestao-clientes' && (
                 <ClientsTab
                   clients={clients}
                   onOpenNewClientModal={() => setNewClientModalOpen(true)}
@@ -1795,7 +2025,7 @@ export default function App() {
                 />
               )}
 
-              {adminTab === 'financeiro-servicos' && (
+              {!isProfessionalRestricted && adminTab === 'financeiro-servicos' && (
                 <FinancialTab
                   services={services}
                   addons={finishingAddons}
@@ -1809,7 +2039,7 @@ export default function App() {
                 />
               )}
 
-              {adminTab === 'configuracoes' && (
+              {!isProfessionalRestricted && adminTab === 'configuracoes' && (
                 <SettingsTab
                    readOnlyPreview={READ_ONLY_PREVIEW}
                    adminSessionToken={adminSessionToken}
@@ -1873,8 +2103,8 @@ export default function App() {
           blacklist={blacklist}
           adminSessionToken={adminSessionToken}
           paymentConfig={paymentConfig}
-          clients={clients}
-          appointments={appointments}
+          clients={isProfessionalRestricted ? [] : clients}
+          appointments={visibleAdminAppointments}
           blockedDates={publicBlockedDates}
           daySchedules={daySchedules}
           dateOverrides={dateScheduleOverrides}
@@ -1882,7 +2112,10 @@ export default function App() {
           initialTime={manualBookingInitialTime}
           isEncaixeMode={manualBookingEncaixeMode}
           professionals={professionals}
-          initialProfessionalId={manualBookingInitialProfessionalId}
+          initialProfessionalId={
+            isProfessionalRestricted ? effectiveSessionProfessionalId : manualBookingInitialProfessionalId
+          }
+          lockedProfessionalId={isProfessionalRestricted ? effectiveSessionProfessionalId : undefined}
         />
       )}
 
@@ -1899,7 +2132,10 @@ export default function App() {
         initialStartTime={blockModalInitialStartTime}
         initialEndTime={blockModalInitialEndTime}
         professionals={professionals}
-        initialProfessionalId={blockModalInitialProfessionalId}
+        initialProfessionalId={
+          isProfessionalRestricted ? effectiveSessionProfessionalId : blockModalInitialProfessionalId
+        }
+        lockedProfessionalId={isProfessionalRestricted ? effectiveSessionProfessionalId : undefined}
       />
 
       <NewClientModal

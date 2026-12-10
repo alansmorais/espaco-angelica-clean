@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
+import crypto from 'node:crypto';
 
 import {
   OWNER_PROFESSIONAL_ID,
@@ -18,8 +19,16 @@ import {
   filterAppointmentsByProfessional,
   resolveAppointmentProfessionalId,
   getEffectiveScheduleForProfessional,
-  getProfessionalShortName
+  getProfessionalShortName,
+  canAccessTabForRole,
+  getDefaultTabForRole,
+  sanitizeProfessionalsForPublic,
+  verifyProfessionalPreviewPin
 } from '../../src/services/professionalService.ts';
+import {
+  MIN_PUBLIC_BOOKING_LEAD_MINUTES,
+  isSlotMeetingMinimumLeadTime
+} from '../../src/services/agendaAvailabilityService.ts';
 import { findRealClientOverlaps } from '../../src/services/recurrenceService.ts';
 import {
   computeFinancialSummary,
@@ -170,7 +179,10 @@ function createAppsScriptSandbox({ calendarEvents = [] } = {}) {
     encodeURIComponent,
     Session: { getScriptTimeZone: () => 'America/Sao_Paulo' },
     Utilities: {
-      getUuid: () => 'mock-uuid-' + Math.random().toString(36).slice(2),
+      DigestAlgorithm: { SHA_256: 'sha256' },
+      Charset: { UTF_8: 'utf8' },
+      computeDigest: (_alg, value) => Array.from(crypto.createHash('sha256').update(String(value), 'utf8').digest()),
+      getUuid: () => 'mock-uuid-' + crypto.randomUUID(),
       formatDate: (date, _tz, fmt) => {
         const d = date instanceof Date ? date : new Date(date);
         // Convert UTC instant to America/Sao_Paulo (-03:00) for predictable test assertions
@@ -716,4 +728,324 @@ test('5. Wiring: UI multi-profissional conectada em App, CalendarTab, TeamTab, S
   assert.ok(wizardSource.includes('prof.photoUrl'), 'BookingWizard exibe foto da profissional quando cadastrada');
   assert.ok(catalogSource.includes('prof.photoUrl'), 'ServiceCatalog exibe foto da profissional quando cadastrada');
   assert.ok(financialSource.includes('Profissionais que realizam este procedimento'), 'FinancialTab permite marcar quais profissionais realizam ao criar/editar procedimento');
+});
+
+test('6. Antecedência mínima de 1 hora no preview (frontend + BookingWizard + Apps Script)', () => {
+  assert.equal(MIN_PUBLIC_BOOKING_LEAD_MINUTES, 60);
+  const now0845 = { dateIso: '2026-12-10', minutesOfDay: 8 * 60 + 45 };
+  assert.equal(isSlotMeetingMinimumLeadTime('2026-12-10', '09:00', now0845), false);
+  assert.equal(isSlotMeetingMinimumLeadTime('2026-12-10', '09:44', now0845), false);
+  assert.equal(isSlotMeetingMinimumLeadTime('2026-12-10', '09:45', now0845), true);
+
+  const wizardSource = fs.readFileSync(path.join(ROOT, 'src', 'components', 'BookingWizard.tsx'), 'utf8');
+  assert.ok(wizardSource.includes('isSlotMeetingMinimumLeadTime'));
+  assert.ok(wizardSource.includes('Antecedência mínima de 1 hora'));
+  assert.ok(wizardSource.includes("'Mín. 1h'"));
+
+  const { post, sandbox } = createAppsScriptSandbox();
+  sandbox.getStudioNowDateAndMinutes_ = () => ({ dateKey: '2026-12-10', minutesOfDay: 8 * 60 + 45 });
+  sandbox.isBookingDateInFutureOrToday = () => true;
+
+  const blocked15 = post({
+    action: 'createBooking',
+    appointmentId: 'apt-preview-lead-15',
+    clientName: 'Luiza Fernandes',
+    clientPhone: '(12) 99123-4567',
+    clientBirthDate: '1995-05-10',
+    serviceId: 'manicure-pedicure-trad',
+    serviceTitle: 'Manicure e Pedicure Tradicional',
+    date: '2026-12-10',
+    time: '09:00',
+    paymentMode: 'sinal_40',
+    depositAmount: 44,
+    professionalId: 'angelina'
+  });
+  assert.equal(blocked15.status, 'error');
+  assert.equal(blocked15.code, 'MIN_LEAD_TIME_NOT_MET');
+
+  const allowed60 = post({
+    action: 'createBooking',
+    appointmentId: 'apt-preview-lead-60',
+    clientName: 'Luiza Fernandes',
+    clientPhone: '(12) 99123-4567',
+    clientBirthDate: '1995-05-10',
+    serviceId: 'manicure-pedicure-trad',
+    serviceTitle: 'Manicure e Pedicure Tradicional',
+    date: '2026-12-10',
+    time: '09:45',
+    paymentMode: 'sinal_40',
+    depositAmount: 44,
+    professionalId: 'angelina'
+  });
+  assert.equal(allowed60.status, 'success', JSON.stringify(allowed60));
+  assert.equal(allowed60.persisted, true);
+});
+
+test('7. Controle de Acesso por Perfil (Privacidade Financeira): Angelina e 3ª profissional NUNCA veem financeiro, Pix, clientes ou agenda da Angélica', () => {
+  // 7a. Frontend policy matrix
+  assert.equal(canAccessTabForRole('agenda-bloqueios', 'professional', false), true);
+  assert.equal(canAccessTabForRole('meu-resumo', 'professional', false), false);
+  assert.equal(canAccessTabForRole('meu-resumo', 'professional', true), true);
+  assert.equal(canAccessTabForRole('visao-geral', 'professional', true), false);
+  assert.equal(canAccessTabForRole('financeiro-servicos', 'professional', true), false);
+  assert.equal(canAccessTabForRole('confirmacao-sinais-pix', 'professional', true), false);
+  assert.equal(canAccessTabForRole('gestao-clientes', 'professional', true), false);
+  assert.equal(canAccessTabForRole('equipe-profissionais', 'professional', true), false);
+  assert.equal(canAccessTabForRole('configuracoes', 'professional', true), false);
+  assert.equal(getDefaultTabForRole('professional'), 'agenda-bloqueios');
+  assert.equal(getDefaultTabForRole('owner'), 'visao-geral');
+
+  // Owner has full access to all administrative tabs
+  for (const ownerTab of ['visao-geral', 'agenda-bloqueios', 'equipe-profissionais', 'confirmacao-sinais-pix', 'gestao-clientes', 'financeiro-servicos', 'configuracoes']) {
+    assert.equal(canAccessTabForRole(ownerTab, 'owner'), true, `Titular deve acessar ${ownerTab}`);
+  }
+
+  // Sanitization strips PIN before public exposure
+  const teamWithPin = normalizeProfessionalsList([
+    { id: 'angelica', name: 'Angélica do Carmo', isOwner: true, active: true, allServices: true },
+    { id: 'angelina', name: 'Angelina', active: true, allServices: true, accessPin: 'segredo-angelina', canViewOwnSummary: false }
+  ]);
+  const publicTeam = sanitizeProfessionalsForPublic(teamWithPin);
+  assert.equal(publicTeam.find(p => p.id === 'angelina')?.accessPin, undefined);
+  assert.equal(publicTeam.find(p => p.id === 'angelina')?.hasAccessPin, undefined);
+  assert.equal(verifyProfessionalPreviewPin(teamWithPin, 'angelina', 'segredo-angelina').valid, true);
+  assert.equal(verifyProfessionalPreviewPin(teamWithPin, 'angelina', 'errado').valid, false);
+  assert.equal(verifyProfessionalPreviewPin(teamWithPin, 'angelica', 'segredo-angelina').valid, false);
+
+  // 7b. UI wiring assertions
+  const sidebarSource = fs.readFileSync(path.join(ROOT, 'src', 'components', 'Admin', 'AdminSidebar.tsx'), 'utf8');
+  const teamTabSource = fs.readFileSync(path.join(ROOT, 'src', 'components', 'Admin', 'TeamTab.tsx'), 'utf8');
+  const calendarTabSource = fs.readFileSync(path.join(ROOT, 'src', 'components', 'Admin', 'CalendarTab.tsx'), 'utf8');
+  const appSource = fs.readFileSync(path.join(ROOT, 'src', 'App.tsx'), 'utf8');
+  assert.ok(sidebarSource.includes('canAccessTabForRole'));
+  assert.ok(sidebarSource.includes('Acesso Profissional Restrito'));
+  assert.ok(teamTabSource.includes('Acesso Individual &amp; Privacidade Financeira'));
+  assert.ok(teamTabSource.includes('Ver painel como'));
+  assert.ok(calendarTabSource.includes('restrictedToProfessionalId'));
+  assert.ok(calendarTabSource.includes('hideFinancialAmounts'));
+  assert.ok(appSource.includes('ProfessionalSummaryTab'));
+  assert.ok(appSource.includes('isProfessionalRestricted'));
+
+  // 7c. Full Apps Script VM end-to-end RBAC test (REAL createAdminSession + validateAuthorization)
+  const code = fs.readFileSync(CODE_GS_PATH, 'utf8');
+  const agendamentos = createMockSheet('Agendamentos', [
+    [
+      'Carimbo de Data/Hora', 'Cliente', 'Telefone', 'E-mail', 'Serviço', 'Data', 'Horário',
+      'Sinal (R$)', 'Status', 'ID Agendamento', 'Observações', 'Local', 'Endereço',
+      'Adicionais', 'Pedido', 'ID Serviço', 'Nascimento', 'Pagamento', 'Recorrência',
+      'Calendar Event ID', 'Valor Tabela', 'Desconto', 'Profissional ID', 'Profissional Nome'
+    ],
+    [
+      '2026-12-02T10:00:00Z', 'Cliente Exclusiva Angélica', '(12) 99111-1111', '', 'Alongamento em Fibra',
+      '2026-12-18', '14:00', 80, 'confirmado', 'apt-owner-secret-1', '', 'salon', '', '[]', '', 'alongamento-fibra',
+      '1990-01-01', 'pix', '', '', 200, 0, 'angelica', 'Angélica do Carmo'
+    ],
+    [
+      '2026-12-02T11:00:00Z', 'Cliente da Angelina', '(12) 99222-2222', '', 'Manicure e Pedicure Tradicional',
+      '2026-12-18', '15:00', 44, 'confirmado', 'apt-angelina-own-1', '', 'salon', '', '[]', '', 'manicure-pedicure-trad',
+      '1992-05-05', 'pix', '', '', 110, 0, 'angelina', 'Angelina'
+    ]
+  ]);
+  const servicos = createMockSheet('Servicos', [
+    ['ID', 'Título', 'Categoria', 'Preço', 'Preço Formatado', 'Duração', 'Badge', 'Descrição', 'Obs', 'Imagem', 'Specs', 'Ativo', 'Atualizado Em'],
+    ['alongamento-fibra', 'Alongamento em Fibra', 'alongamento', 200, 'R$ 200,00', '2h', '', '', '', '', '[]', true, '2026-12-01T00:00:00Z'],
+    ['manicure-pedicure-trad', 'Manicure e Pedicure Tradicional', 'tradicional', 110, 'R$ 110,00', '90 min', '', '', '', '', '[]', true, '2026-12-01T00:00:00Z']
+  ]);
+  const bloqueios = createMockSheet('Bloqueios e Disponibilidade', [
+    ['Tipo', 'ID', 'Dados JSON', 'Atualizado em'],
+    ['APP_SETTING', 'PAYMENT_CONFIG', JSON.stringify({ pixKey: '12974062241', pixBeneficiary: 'Angélica', depositAmount: 40 }), '2026-12-01']
+  ]);
+  const clientes = createMockSheet('Clientes', [
+    ['ID', 'Nome', 'Telefone'],
+    ['cli-1', 'Cliente VIP Angélica', '(12) 99111-1111']
+  ]);
+  const sheetsMap = {
+    Agendamentos: agendamentos,
+    Servicos: servicos,
+    'Bloqueios e Disponibilidade': bloqueios,
+    Clientes: clientes
+  };
+  const propsStore = {
+    ADMIN_PASSWORD: 'owner-master-password',
+    APPS_SCRIPT_TOKEN: 'legacy-master-token'
+  };
+  const cacheStore = new Map();
+  const rbacSandbox = {
+    console,
+    Date,
+    Math,
+    JSON,
+    Intl,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Object,
+    RegExp,
+    Error,
+    Set,
+    isNaN,
+    isFinite,
+    parseInt,
+    parseFloat,
+    encodeURIComponent,
+    Session: { getScriptTimeZone: () => 'America/Sao_Paulo' },
+    Utilities: {
+      DigestAlgorithm: { SHA_256: 'sha256' },
+      Charset: { UTF_8: 'utf8' },
+      computeDigest: (_alg, value) => Array.from(crypto.createHash('sha256').update(String(value), 'utf8').digest()),
+      getUuid: () => crypto.randomUUID(),
+      formatDate: (date, _tz, fmt) => {
+        const d = date instanceof Date ? date : new Date(date);
+        const y = d.getUTCFullYear();
+        const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+        const day = String(d.getUTCDate()).padStart(2, '0');
+        if (fmt === 'dd/MM/yyyy') return `${day}/${m}/${y}`;
+        if (fmt === 'HH:mm') return '10:00';
+        return `${y}-${m}-${day}`;
+      }
+    },
+    ContentService: {
+      MimeType: { JSON: 'application/json' },
+      createTextOutput: str => ({ _text: str, setMimeType() { return this; }, getContent() { return this._text; } })
+    },
+    LockService: { getScriptLock: () => ({ waitLock: () => {}, releaseLock: () => {} }) },
+    PropertiesService: {
+      getScriptProperties: () => ({
+        getProperty: k => (Object.prototype.hasOwnProperty.call(propsStore, k) ? propsStore[k] : null),
+        setProperty: (k, v) => { propsStore[k] = String(v); },
+        deleteProperty: k => { delete propsStore[k]; }
+      })
+    },
+    CacheService: {
+      getScriptCache: () => ({
+        get: k => cacheStore.get(k) ?? null,
+        put: (k, v) => { cacheStore.set(k, String(v)); },
+        remove: k => { cacheStore.delete(k); }
+      })
+    },
+    CalendarApp: { getDefaultCalendar: () => ({ getEvents: () => [] }), getCalendarById: () => ({ getEvents: () => [] }) },
+    SpreadsheetApp: {
+      openById: () => ({
+        getSheetByName: n => sheetsMap[n] || null,
+        getSheets: () => Object.values(sheetsMap),
+        insertSheet: n => { sheetsMap[n] = createMockSheet(n); return sheetsMap[n]; }
+      }),
+      flush: () => {}
+    },
+    MailApp: { sendEmail: () => {} }
+  };
+  vm.createContext(rbacSandbox);
+  vm.runInContext(code, rbacSandbox);
+  const rbacPost = payload => JSON.parse(rbacSandbox.doPost({ postData: { contents: JSON.stringify(payload) }, parameter: {} }).getContent());
+
+  // Owner logs in and sets Angelina's PIN (hashed on server!)
+  const ownerLogin = rbacPost({ action: 'createAdminSession', password: 'owner-master-password' });
+  assert.equal(ownerLogin.status, 'success');
+  assert.equal(ownerLogin.role, 'owner');
+  const ownerToken = ownerLogin.token;
+
+  const savedConfig = rbacPost({
+    action: 'saveAppSetting',
+    token: ownerToken,
+    settingKey: 'PROFESSIONALS_CONFIG',
+    value: [
+      { id: 'angelica', name: 'Angélica do Carmo', isOwner: true, active: true, allServices: true },
+      { id: 'angelina', name: 'Angelina', active: true, allServices: true, accessPin: 'angelina-pin-2026', canViewOwnSummary: false }
+    ]
+  });
+  assert.equal(savedConfig.status, 'success');
+
+  // Public endpoint MUST NOT expose accessPin or accessPinHash
+  const publicProfs = rbacPost({ action: 'getPublicProfessionals' });
+  const pubAngelina = publicProfs.professionals.find(p => p.id === 'angelina');
+  assert.equal(pubAngelina.accessPin, undefined);
+  assert.equal(pubAngelina.accessPinHash, undefined);
+
+  // Owner getAppSettings returns hasAccessPin=true and strips hash
+  const ownerSettings = rbacPost({ action: 'getAppSettings', token: ownerToken });
+  const settingsAngelina = ownerSettings.settings.PROFESSIONALS_CONFIG.find(p => p.id === 'angelina');
+  assert.equal(settingsAngelina.hasAccessPin, true);
+  assert.equal(settingsAngelina.accessPin, undefined);
+  assert.equal(settingsAngelina.accessPinHash, undefined);
+
+  // Angelina logs in with wrong PIN -> rejected; right PIN -> professional session!
+  const wrongLogin = rbacPost({ action: 'createAdminSession', password: 'wrong', professionalId: 'angelina' });
+  assert.equal(wrongLogin.status, 'error');
+
+  const angelinaLogin = rbacPost({ action: 'createAdminSession', password: 'angelina-pin-2026', professionalId: 'angelina' });
+  assert.equal(angelinaLogin.status, 'success', JSON.stringify(angelinaLogin));
+  assert.equal(angelinaLogin.role, 'professional');
+  assert.equal(angelinaLogin.professionalId, 'angelina');
+  assert.equal(angelinaLogin.canViewOwnSummary, false);
+  const angelinaToken = angelinaLogin.token;
+
+  // Angelina's getAppointments returns ONLY Angelina's rows — ZERO Angélica rows!
+  const angelinaApts = rbacPost({ action: 'getAppointments', token: angelinaToken });
+  assert.equal(angelinaApts.status, 'success');
+  assert.equal(angelinaApts.appointments.length, 1);
+  assert.equal(angelinaApts.appointments[0].id, 'apt-angelina-own-1');
+  assert.equal(angelinaApts.appointments.some(a => a.id === 'apt-owner-secret-1'), false);
+
+  // Owner's getAppointments still sees BOTH rows!
+  const ownerApts = rbacPost({ action: 'getAppointments', token: ownerToken });
+  assert.equal(ownerApts.appointments.length, 2);
+
+  // Angelina is BLOCKED from all owner-only financial / config / clients / catalog actions!
+  for (const forbiddenAction of [
+    { action: 'getAppSettings' },
+    { action: 'saveAppSetting', settingKey: 'PAYMENT_CONFIG', value: {} },
+    { action: 'getClients' },
+    { action: 'saveService', service: { id: 'x', title: 'X', price: 10 } },
+    { action: 'deleteService', serviceId: 'alongamento-fibra' },
+    { action: 'saveWeeklySchedule', weeklySchedule: {} },
+    { action: 'syncCalendarNow' }
+  ]) {
+    const res = rbacPost({ ...forbiddenAction, token: angelinaToken });
+    assert.equal(res.status, 'error', `${forbiddenAction.action} deveria ser bloqueada`);
+    assert.equal(res.code, 'FORBIDDEN_FOR_PROFESSIONAL', `${forbiddenAction.action} deve retornar FORBIDDEN_FOR_PROFESSIONAL`);
+  }
+
+  // Angelina CANNOT edit or delete Angélica's appointment!
+  const editOwnerApt = rbacPost({
+    action: 'updateAppointment',
+    token: angelinaToken,
+    appointmentId: 'apt-owner-secret-1',
+    status: 'cancelado'
+  });
+  assert.equal(editOwnerApt.status, 'error');
+  assert.equal(editOwnerApt.code, 'FORBIDDEN_FOR_PROFESSIONAL');
+
+  const deleteOwnerApt = rbacPost({
+    action: 'deleteAppointment',
+    token: angelinaToken,
+    appointmentId: 'apt-owner-secret-1'
+  });
+  assert.equal(deleteOwnerApt.status, 'error');
+  assert.equal(deleteOwnerApt.code, 'FORBIDDEN_FOR_PROFESSIONAL');
+
+  // Angelina CANNOT create an admin booking or block on Angélica's calendar!
+  const blockOwnerCal = rbacPost({
+    action: 'saveScheduleBlock',
+    token: angelinaToken,
+    block: { date: '2026-12-20', allDay: true, reason: 'Teste', professionalId: 'angelica' }
+  });
+  assert.equal(blockOwnerCal.status, 'error');
+  assert.equal(blockOwnerCal.code, 'FORBIDDEN_FOR_PROFESSIONAL');
+
+  // Angelina CAN block her OWN calendar and update her OWN appointment!
+  const blockOwnCal = rbacPost({
+    action: 'saveScheduleBlock',
+    token: angelinaToken,
+    block: { id: 'blk-angelina-1', date: '2026-12-20', allDay: true, reason: 'Folga Angelina', professionalId: 'angelina' }
+  });
+  assert.equal(blockOwnCal.status, 'success', JSON.stringify(blockOwnCal));
+
+  const editOwnApt = rbacPost({
+    action: 'updateAppointment',
+    token: angelinaToken,
+    appointmentId: 'apt-angelina-own-1',
+    status: 'concluido'
+  });
+  assert.equal(editOwnApt.status, 'success', JSON.stringify(editOwnApt));
 });

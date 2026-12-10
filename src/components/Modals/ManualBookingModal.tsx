@@ -61,6 +61,7 @@ interface ManualBookingModalProps {
   isEncaixeMode?: boolean;
   professionals?: ProfessionalProfile[];
   initialProfessionalId?: string;
+  lockedProfessionalId?: string;
 }
 
 export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
@@ -81,11 +82,12 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
   initialTime,
   isEncaixeMode = false,
   professionals,
-  initialProfessionalId
+  initialProfessionalId,
+  lockedProfessionalId
 }) => {
   const effectiveProfessionals = professionals && professionals.length > 0 ? professionals : getDefaultProfessionals();
   const initialForm = buildCleanManualBookingState({ initialDate, initialTime });
-  const [selectedProfessionalId, setSelectedProfessionalId] = useState<string>(initialProfessionalId || OWNER_PROFESSIONAL_ID);
+  const [selectedProfessionalId, setSelectedProfessionalId] = useState<string>(lockedProfessionalId || initialProfessionalId || OWNER_PROFESSIONAL_ID);
   const [clientName, setClientName] = useState(initialForm.clientName);
   const [clientPhone, setClientPhone] = useState(initialForm.clientPhone);
   const [clientEmail, setClientEmail] = useState(initialForm.clientEmail);
@@ -116,9 +118,9 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
   const [isNameFocused, setIsNameFocused] = useState(false);
   const overlapAlertRef = useRef<HTMLDivElement | null>(null);
 
-  const resetFormState = (targetDate?: string, targetTime?: string, targetProfId: string = initialProfessionalId || OWNER_PROFESSIONAL_ID) => {
+  const resetFormState = (targetDate?: string, targetTime?: string, targetProfId: string = lockedProfessionalId || initialProfessionalId || OWNER_PROFESSIONAL_ID) => {
     const clean = buildCleanManualBookingState({ initialDate: targetDate, initialTime: targetTime });
-    setSelectedProfessionalId(targetProfId);
+    setSelectedProfessionalId(lockedProfessionalId || targetProfId);
     setClientName(clean.clientName);
     setClientPhone(clean.clientPhone);
     setClientEmail(clean.clientEmail);
@@ -150,8 +152,8 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
-    resetFormState(initialDate, initialTime, initialProfessionalId);
-  }, [isOpen, initialDate, initialTime, initialProfessionalId]);
+    resetFormState(initialDate, initialTime, lockedProfessionalId || initialProfessionalId);
+  }, [isOpen, initialDate, initialTime, initialProfessionalId, lockedProfessionalId]);
 
   useEffect(() => {
     setPendingOverlapConflicts(null);
@@ -592,18 +594,25 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
                 <span className="material-symbols-outlined text-[16px] text-[#D4AF37]">person_pin</span>
                 <span>Calendário / Profissional *</span>
               </label>
-              <select
-                value={selectedProfessionalId}
-                onChange={e => setSelectedProfessionalId(e.target.value)}
-                disabled={isSubmitting}
-                className="w-full px-3.5 py-2.5 rounded-xl bg-[#FFFFFF] text-[#49382E] border border-[#E8D9B5] focus:outline-none focus:border-[#D4AF37] font-semibold text-sm min-h-[42px]"
-              >
-                {effectiveProfessionals.map(prof => (
-                  <option key={prof.id} value={prof.id}>
-                    {prof.name}{prof.isOwner ? ' (Calendário Oficial)' : ''}{!prof.active ? ' [Inativa]' : ''}
-                  </option>
-                ))}
-              </select>
+              {lockedProfessionalId ? (
+                <div className="w-full px-3.5 py-2.5 rounded-xl bg-emerald-50/70 text-emerald-950 border border-emerald-200 font-semibold text-sm flex items-center justify-between">
+                  <span>{resolveProfessionalName(lockedProfessionalId, effectiveProfessionals)}</span>
+                  <span className="text-[10px] uppercase font-bold text-emerald-700">Sua Agenda</span>
+                </div>
+              ) : (
+                <select
+                  value={selectedProfessionalId}
+                  onChange={e => setSelectedProfessionalId(e.target.value)}
+                  disabled={isSubmitting}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#FFFFFF] text-[#49382E] border border-[#E8D9B5] focus:outline-none focus:border-[#D4AF37] font-semibold text-sm min-h-[42px]"
+                >
+                  {effectiveProfessionals.map(prof => (
+                    <option key={prof.id} value={prof.id}>
+                      {prof.name}{prof.isOwner ? ' (Calendário Oficial)' : ''}{!prof.active ? ' [Inativa]' : ''}
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
           )}
 

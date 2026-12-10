@@ -1,10 +1,82 @@
 import type {
+  AdminSessionRole,
   Appointment,
   DateScheduleOverride,
   DayScheduleConfig,
   ProfessionalProfile,
   Service
 } from '../types.ts';
+
+export type PanelTabKey =
+  | 'visao-geral'
+  | 'agenda-bloqueios'
+  | 'meu-resumo'
+  | 'equipe-profissionais'
+  | 'confirmacao-sinais-pix'
+  | 'gestao-clientes'
+  | 'financeiro-servicos'
+  | 'configuracoes';
+
+/**
+ * Política rígida de controle de acesso por perfil:
+ * - 'owner' (Angélica): acesso completo a todas as abas administrativas e financeiras.
+ * - 'professional' (Angelina / 3ª profissional): acesso restrito SOMENTE à própria agenda e bloqueios,
+ *   e opcionalmente à aba 'meu-resumo' (exclusivamente os próprios atendimentos) se habilitada pela titular.
+ *   NUNCA acessa Visão Geral, Financeiro da Angélica, Sinais Pix, Clientes, Equipe ou Configurações.
+ */
+export function canAccessTabForRole(
+  tab: PanelTabKey,
+  role: AdminSessionRole,
+  canViewOwnSummary: boolean = false
+): boolean {
+  if (role === 'owner') {
+    return tab !== 'meu-resumo';
+  }
+  if (tab === 'agenda-bloqueios') return true;
+  if (tab === 'meu-resumo') return Boolean(canViewOwnSummary);
+  return false;
+}
+
+export function getDefaultTabForRole(role: AdminSessionRole): PanelTabKey {
+  return role === 'owner' ? 'visao-geral' : 'agenda-bloqueios';
+}
+
+export function sanitizeProfessionalsForPublic(list: ProfessionalProfile[]): ProfessionalProfile[] {
+  return normalizeProfessionalsList(list).map(prof => {
+    const { accessPin: _pin, hasAccessPin: _hasPin, canViewOwnSummary: _summary, ...publicFields } = prof;
+    return publicFields;
+  });
+}
+
+export function verifyProfessionalPreviewPin(
+  professionals: ProfessionalProfile[],
+  professionalId: string,
+  enteredPin: string
+): { valid: boolean; professional?: ProfessionalProfile; error?: string } {
+  const targetId = normalizeProfessionalId(professionalId);
+  if (targetId === OWNER_PROFESSIONAL_ID) {
+    return { valid: false, error: 'Use a senha administrativa oficial para entrar como Angélica.' };
+  }
+  const prof = professionals.find(p => normalizeProfessionalId(p.id) === targetId);
+  if (!prof) {
+    return { valid: false, error: 'Profissional não encontrada.' };
+  }
+  if (prof.active === false) {
+    return { valid: false, error: 'Este perfil está pausado no momento.' };
+  }
+  const configuredPin = String(prof.accessPin || '').trim();
+  const provided = String(enteredPin || '').trim();
+  if (!configuredPin) {
+    return {
+      valid: false,
+      error: `Nenhuma senha individual foi definida para ${prof.shortName} ainda. Peça à Angélica para configurar em Equipe & Profissionais (ou use o botão "Ver painel como ${prof.shortName}").`
+    };
+  }
+  if (!provided || provided !== configuredPin) {
+    return { valid: false, error: `Senha individual incorreta para ${prof.shortName}.` };
+  }
+  return { valid: true, professional: prof };
+}
 
 export const OWNER_PROFESSIONAL_ID = 'angelica';
 export const DEFAULT_SECOND_PROFESSIONAL_ID = 'angelina';
@@ -207,6 +279,9 @@ export function normalizeProfessionalsList(rawList?: unknown): ProfessionalProfi
           : createDefaultDaySchedulesForProfessional(),
       dateOverrides: Array.isArray(raw.dateOverrides) ? raw.dateOverrides : [],
       googleCalendarId: typeof raw.googleCalendarId === 'string' ? raw.googleCalendarId.trim() : undefined,
+      accessPin: typeof raw.accessPin === 'string' && raw.accessPin.trim() ? raw.accessPin.trim() : undefined,
+      hasAccessPin: raw.hasAccessPin === true || Boolean(typeof raw.accessPin === 'string' && raw.accessPin.trim()),
+      canViewOwnSummary: raw.canViewOwnSummary === true,
       createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : undefined,
       updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : undefined
     });
@@ -234,6 +309,8 @@ export function createNewProfessionalProfile(
     serviceIds?: string[];
     googleCalendarId?: string;
     daySchedules?: DayScheduleConfig[];
+    accessPin?: string;
+    canViewOwnSummary?: boolean;
   },
   existing: ProfessionalProfile[]
 ): { ok: true; profile: ProfessionalProfile } | { ok: false; error: string } {
@@ -288,6 +365,9 @@ export function createNewProfessionalProfile(
           : createDefaultDaySchedulesForProfessional(),
       dateOverrides: [],
       googleCalendarId: String(input.googleCalendarId || '').trim() || undefined,
+      accessPin: String(input.accessPin || '').trim() || undefined,
+      hasAccessPin: Boolean(String(input.accessPin || '').trim()),
+      canViewOwnSummary: input.canViewOwnSummary === true,
       createdAt: nowIso,
       updatedAt: nowIso
     }

@@ -9,6 +9,8 @@
 var TARGET_SPREADSHEET_ID = "1dB23gq_EiQtCT-TQcdEK1yHV0lk5X0TkkIZKbnqTRs0";
 // Use the same existing Drive folder that feeds the official portfolio gallery.
 var PHOTO_FOLDER_ID = "1JGypjL9OqGL5i2OUrjiGMKxkWD11YuAw";
+var STUDIO_TIMEZONE = "America/Sao_Paulo";
+var MIN_PUBLIC_BOOKING_LEAD_MINUTES = 60;
 
 function buildDriveImageUrl_(fileId, size) {
   var id = String(fileId || "").trim();
@@ -139,20 +141,57 @@ function savePersistentAdminSessions_(props, sessionsMap) {
   }
 }
 
+function parseCachedAdminSession_(rawCached, currentPwFp) {
+  if (!rawCached) return null;
+  var text = String(rawCached || "").trim();
+  if (!text) return null;
+  if (text === "1" || (currentPwFp && text === currentPwFp)) {
+    return { valid: true, session: true, role: "owner", professionalId: "angelica", canViewOwnSummary: true };
+  }
+  if (text.charAt(0) === "{") {
+    try {
+      var parsed = JSON.parse(text);
+      if (parsed && parsed.role === "owner") {
+        if (!currentPwFp || !parsed.pwFp || parsed.pwFp === currentPwFp) {
+          return { valid: true, session: true, role: "owner", professionalId: "angelica", canViewOwnSummary: true };
+        }
+        return null;
+      }
+      if (parsed && parsed.role === "professional" && parsed.professionalId) {
+        var prof = resolveBookingProfessional_(parsed.professionalId);
+        if (prof && !prof.isOwner && prof.active !== false && prof.accessPinHash && prof.accessPinHash === parsed.pinFp) {
+          return {
+            valid: true,
+            session: true,
+            role: "professional",
+            professionalId: prof.id,
+            professionalName: prof.name,
+            canViewOwnSummary: prof.canViewOwnSummary === true
+          };
+        }
+      }
+    } catch (parseErr) {}
+  }
+  return null;
+}
+
 function validateAuthorization(tokenProvided) {
   var provided = String(tokenProvided || "").trim();
   if (!provided) return { valid: false, error: "Acesso não autorizado: token de autorização inválido ou ausente." };
 
   var props = PropertiesService.getScriptProperties();
   var expectedToken = String(props.getProperty("APPS_SCRIPT_TOKEN") || "").trim();
-  if (expectedToken && provided === expectedToken) return { valid: true };
+  if (expectedToken && provided === expectedToken) {
+    return { valid: true, role: "owner", professionalId: "angelica", canViewOwnSummary: true };
+  }
 
   var currentPwFp = getAdminPasswordFingerprint_(props);
 
   try {
     var cached = CacheService.getScriptCache().get("ADMIN_SESSION_" + provided);
-    if (cached === "1" || (currentPwFp && cached === currentPwFp)) {
-      return { valid: true, session: true };
+    var parsedCache = parseCachedAdminSession_(cached, currentPwFp);
+    if (parsedCache) {
+      return parsedCache;
     }
   } catch (cacheError) {
     console.error("Unable to validate admin session cache: " + cacheError);
@@ -163,21 +202,49 @@ function validateAuthorization(tokenProvided) {
     var sessions = loadPersistentAdminSessions_(props);
     var entry = sessions[tokenHash];
     var now = Date.now();
-    if (entry && Number(entry.expiresAt || 0) > now && (!currentPwFp || !entry.pwFp || entry.pwFp === currentPwFp)) {
-      try {
-        CacheService.getScriptCache().put("ADMIN_SESSION_" + provided, currentPwFp || "1", 21600);
-      } catch (reCacheErr) {}
+    if (entry && Number(entry.expiresAt || 0) > now) {
+      var entryRole = entry.role === "professional" ? "professional" : "owner";
+      if (entryRole === "owner") {
+        if (!currentPwFp || !entry.pwFp || entry.pwFp === currentPwFp) {
+          try {
+            CacheService.getScriptCache().put(
+              "ADMIN_SESSION_" + provided,
+              JSON.stringify({ role: "owner", professionalId: "angelica", pwFp: currentPwFp || "" }),
+              21600
+            );
+          } catch (reCacheErr) {}
 
-      // Sliding expiration: refresh persistent TTL when under 60 days remaining so active admins stay signed in.
-      if (Number(entry.expiresAt) - now < ADMIN_PERSISTENT_SESSION_SLIDE_THRESHOLD_MS) {
-        try {
-          entry.lastUsedAt = now;
-          entry.expiresAt = now + ADMIN_PERSISTENT_SESSION_TTL_MS;
-          sessions[tokenHash] = entry;
-          savePersistentAdminSessions_(props, sessions);
-        } catch (slideErr) {}
+          if (Number(entry.expiresAt) - now < ADMIN_PERSISTENT_SESSION_SLIDE_THRESHOLD_MS) {
+            try {
+              entry.lastUsedAt = now;
+              entry.expiresAt = now + ADMIN_PERSISTENT_SESSION_TTL_MS;
+              sessions[tokenHash] = entry;
+              savePersistentAdminSessions_(props, sessions);
+            } catch (slideErr) {}
+          }
+          return { valid: true, session: true, persistent: true, role: "owner", professionalId: "angelica", canViewOwnSummary: true };
+        }
+      } else {
+        var prof = resolveBookingProfessional_(entry.professionalId);
+        if (prof && !prof.isOwner && prof.active !== false && prof.accessPinHash && prof.accessPinHash === entry.pinFp) {
+          try {
+            CacheService.getScriptCache().put(
+              "ADMIN_SESSION_" + provided,
+              JSON.stringify({ role: "professional", professionalId: prof.id, pinFp: prof.accessPinHash }),
+              21600
+            );
+          } catch (reCacheProfErr) {}
+          return {
+            valid: true,
+            session: true,
+            persistent: true,
+            role: "professional",
+            professionalId: prof.id,
+            professionalName: prof.name,
+            canViewOwnSummary: prof.canViewOwnSummary === true
+          };
+        }
       }
-      return { valid: true, session: true, persistent: true };
     }
   } catch (persistentError) {
     console.error("Unable to validate persistent admin session: " + persistentError);
@@ -191,8 +258,72 @@ function validateAuthorization(tokenProvided) {
   };
 }
 
-function createAdminSession(password) {
+function createAdminSession(password, professionalId) {
   var props = PropertiesService.getScriptProperties();
+  var targetProfId = normalizeProfessionalIdServer_(professionalId);
+  var now = Date.now();
+
+  // Individual professional login (restricted exclusively to her own calendar, never owner financials)
+  if (professionalId && targetProfId !== "angelica") {
+    var prof = resolveBookingProfessional_(targetProfId);
+    if (!prof || prof.isOwner) {
+      return { status: "error", success: false, message: "Profissional não encontrada." };
+    }
+    if (prof.active === false) {
+      return { status: "error", success: false, message: "Este perfil de profissional está pausado." };
+    }
+    if (!prof.accessPinHash) {
+      return {
+        status: "error",
+        success: false,
+        message: "Nenhuma senha individual configurada para " + prof.shortName + ". Solicite à Angélica em Equipe & Profissionais."
+      };
+    }
+    var providedPin = String(password || "").trim();
+    if (!providedPin || hashAdminSessionValue_(providedPin) !== prof.accessPinHash) {
+      return { status: "error", success: false, message: "Senha individual incorreta para " + prof.shortName + "." };
+    }
+    var profToken = Utilities.getUuid().replace(/-/g, "") + Utilities.getUuid().replace(/-/g, "");
+    try {
+      CacheService.getScriptCache().put(
+        "ADMIN_SESSION_" + profToken,
+        JSON.stringify({ role: "professional", professionalId: prof.id, pinFp: prof.accessPinHash }),
+        21600
+      );
+    } catch (profCacheErr) {}
+    try {
+      var profLock = LockService.getScriptLock();
+      profLock.waitLock(5000);
+      try {
+        var profSessions = loadPersistentAdminSessions_(props);
+        profSessions[hashAdminSessionValue_(profToken)] = {
+          role: "professional",
+          professionalId: prof.id,
+          pinFp: prof.accessPinHash,
+          createdAt: now,
+          lastUsedAt: now,
+          expiresAt: now + ADMIN_PERSISTENT_SESSION_TTL_MS
+        };
+        savePersistentAdminSessions_(props, profSessions);
+      } finally {
+        profLock.releaseLock();
+      }
+    } catch (profPersistErr) {
+      console.error("Unable to persist professional session: " + profPersistErr);
+    }
+    return {
+      status: "success",
+      success: true,
+      token: profToken,
+      role: "professional",
+      professionalId: prof.id,
+      professionalName: prof.name,
+      canViewOwnSummary: prof.canViewOwnSummary === true,
+      persistent: true,
+      expiresInSeconds: Math.floor(ADMIN_PERSISTENT_SESSION_TTL_MS / 1000)
+    };
+  }
+
   var configuredPassword = String(props.getProperty("ADMIN_PASSWORD") || "");
   if (!configuredPassword) {
     return { status: "error", success: false, message: "Configure ADMIN_PASSWORD nas Propriedades do Script do Google Apps Script antes de entrar no painel." };
@@ -202,10 +333,13 @@ function createAdminSession(password) {
   }
   var token = Utilities.getUuid().replace(/-/g, "") + Utilities.getUuid().replace(/-/g, "");
   var pwFp = getAdminPasswordFingerprint_(props);
-  var now = Date.now();
 
   try {
-    CacheService.getScriptCache().put("ADMIN_SESSION_" + token, pwFp || "1", 21600);
+    CacheService.getScriptCache().put(
+      "ADMIN_SESSION_" + token,
+      JSON.stringify({ role: "owner", professionalId: "angelica", pwFp: pwFp || "" }),
+      21600
+    );
   } catch (cachePutErr) {}
 
   try {
@@ -214,6 +348,8 @@ function createAdminSession(password) {
     try {
       var sessions = loadPersistentAdminSessions_(props);
       sessions[hashAdminSessionValue_(token)] = {
+        role: "owner",
+        professionalId: "angelica",
         pwFp: pwFp,
         createdAt: now,
         lastUsedAt: now,
@@ -231,6 +367,10 @@ function createAdminSession(password) {
     status: "success",
     success: true,
     token: token,
+    role: "owner",
+    professionalId: "angelica",
+    professionalName: "Angélica do Carmo",
+    canViewOwnSummary: true,
     persistent: true,
     expiresInSeconds: Math.floor(ADMIN_PERSISTENT_SESSION_TTL_MS / 1000)
   };
@@ -1736,6 +1876,8 @@ function resolveAdminBookingOverride_(data, e) {
   return {
     requested: true,
     authorized: true,
+    role: auth.role || "owner",
+    professionalId: auth.professionalId || "angelica",
     allowClientOverlap: Boolean(data.allowClientOverlap === true || data.allowClientOverlap === "true"),
     error: null
   };
@@ -2259,7 +2401,10 @@ function getProfessionalsListServer_() {
       serviceIds: Array.isArray(item.serviceIds) ? item.serviceIds : [],
       daySchedules: Array.isArray(item.daySchedules) ? item.daySchedules : defaults[1].daySchedules,
       dateOverrides: Array.isArray(item.dateOverrides) ? item.dateOverrides : [],
-      googleCalendarId: String(item.googleCalendarId || "").trim() || undefined
+      googleCalendarId: String(item.googleCalendarId || "").trim() || undefined,
+      accessPinHash: typeof item.accessPinHash === "string" && item.accessPinHash.trim() ? item.accessPinHash.trim() : undefined,
+      hasAccessPin: Boolean(item.accessPinHash && String(item.accessPinHash).trim()),
+      canViewOwnSummary: item.canViewOwnSummary === true
     });
   }
   return normalized;
@@ -2327,6 +2472,41 @@ function saveAppSetting(settingKey, value) {
         message: "O perfil oficial da Angélica do Carmo não pode ser removido."
       };
     }
+    var existingById = {};
+    var existingList = getProfessionalsListServer_();
+    for (var exIdx = 0; exIdx < existingList.length; exIdx++) {
+      existingById[normalizeProfessionalIdServer_(existingList[exIdx].id)] = existingList[exIdx];
+    }
+    value = value.map(function(profItem) {
+      if (!profItem || typeof profItem !== "object") return profItem;
+      var copy = JSON.parse(JSON.stringify(profItem));
+      var pid = normalizeProfessionalIdServer_(copy.id);
+      var prevProf = existingById[pid];
+      var incomingPin = typeof copy.accessPin === "string" ? copy.accessPin.trim() : "";
+      delete copy.accessPin;
+      if (pid === "angelica") {
+        delete copy.accessPinHash;
+        delete copy.hasAccessPin;
+        delete copy.canViewOwnSummary;
+        return copy;
+      }
+      if (copy.clearAccessPin === true) {
+        delete copy.accessPinHash;
+        copy.hasAccessPin = false;
+      } else if (incomingPin) {
+        copy.accessPinHash = hashAdminSessionValue_(incomingPin);
+        copy.hasAccessPin = true;
+      } else if (prevProf && prevProf.accessPinHash) {
+        copy.accessPinHash = prevProf.accessPinHash;
+        copy.hasAccessPin = true;
+      } else {
+        delete copy.accessPinHash;
+        copy.hasAccessPin = false;
+      }
+      delete copy.clearAccessPin;
+      copy.canViewOwnSummary = copy.canViewOwnSummary === true;
+      return copy;
+    });
   }
   var serialized;
   try { serialized = JSON.stringify(value); } catch (serializeError) {
@@ -2885,19 +3065,52 @@ function doPost(e) {
     // Agendamento público: usa validações de cliente, catálogo, data, horário,
     // concorrência e duplicidade abaixo. Ações administrativas continuam exigindo token.
     var isPublicBooking = data.action === "createBooking" || data.action === "getPublicSchedule" || data.action === "getPublicAvailability" || data.action === "getPublicStudioAddress" || data.action === "getPublicPaymentConfig" || data.action === "getPublicGalleryPhotos" || data.action === "getServices" || data.action === "lookupPublicClientByPhone" || data.action === "createAdminSession" || data.action === "submitPublicAnamnese" || data.action === "getPublicProfessionals";
+    var auth = null;
     if (!isPublicBooking) {
       var tokenProvided = data.token || data.authToken || data.key || (e.parameter && e.parameter.token);
-      var auth = validateAuthorization(tokenProvided);
+      auth = validateAuthorization(tokenProvided);
       if (!auth.valid) {
         return responseJSON({ status: "error", message: auth.error });
       }
+    }
+
+    var isProfessionalSession = Boolean(auth && auth.role === "professional");
+    var professionalOwnerOnlyActions = [
+      "saveWeeklySchedule",
+      "getAppSettings",
+      "saveAppSetting",
+      "getClients",
+      "saveClient",
+      "deleteClient",
+      "saveService",
+      "deleteService",
+      "syncCalendarNow",
+      "auditCalendarFirstSync",
+      "runCalendarFirstSyncDryRun",
+      "deleteGoogleCalendarBlock",
+      "getEmailStatus",
+      "sendAdminEmail",
+      "testEmailNotification",
+      "getWhatsAppStatus",
+      "getWhatsAppLogs",
+      "testWhatsAppMessage",
+      "uploadImage",
+      "uploadServiceImage"
+    ];
+    if (isProfessionalSession && professionalOwnerOnlyActions.indexOf(String(data.action || "")) !== -1) {
+      return responseJSON({
+        status: "error",
+        success: false,
+        code: "FORBIDDEN_FOR_PROFESSIONAL",
+        message: "Acesso restrito à administradora titular."
+      });
     }
 
     // Public createBooking requests deliberately continue into the single validated
     // booking flow below. Do not persist bookings in an early shortcut that bypasses
     // official service, payment, duration, conflict and concurrency validation.
 
-    if (data.action === "createAdminSession") return responseJSON(createAdminSession(data.password));
+    if (data.action === "createAdminSession") return responseJSON(createAdminSession(data.password, data.professionalId));
     if (data.action === "revokeAdminSession") return responseJSON(revokeAdminSession(data.token));
     // Image uploads are administrative writes: doPost has already validated the admin session.
     if (data.action === "uploadImage" || data.action === "uploadServiceImage") {
@@ -2927,15 +3140,39 @@ function doPost(e) {
     }
 
     if (data.action === "saveScheduleBlock") {
+      if (isProfessionalSession) {
+        var blockCopy = Object.assign({}, data.block || {});
+        if (blockCopy.professionalId && normalizeProfessionalIdServer_(blockCopy.professionalId) !== auth.professionalId) {
+          return responseJSON({
+            status: "error",
+            success: false,
+            code: "FORBIDDEN_FOR_PROFESSIONAL",
+            message: "Você só pode criar bloqueios na sua própria agenda."
+          });
+        }
+        blockCopy.professionalId = auth.professionalId;
+        return responseJSON(saveScheduleBlock(blockCopy));
+      }
       return responseJSON(saveScheduleBlock(data.block));
     }
 
     if (data.action === "deleteScheduleBlock") {
-      return responseJSON(deleteScheduleBlock(data.blockId));
+      return responseJSON(deleteScheduleBlock(data.blockId, isProfessionalSession ? auth.professionalId : null));
     }
 
     if (data.action === "getAppSettings") {
-      return responseJSON(getAppSettingsData());
+      var appSettingsRes = getAppSettingsData();
+      if (appSettingsRes && appSettingsRes.settings && Array.isArray(appSettingsRes.settings.PROFESSIONALS_CONFIG)) {
+        appSettingsRes.settings.PROFESSIONALS_CONFIG = appSettingsRes.settings.PROFESSIONALS_CONFIG.map(function(p) {
+          if (!p || typeof p !== "object") return p;
+          var cleanProf = JSON.parse(JSON.stringify(p));
+          cleanProf.hasAccessPin = Boolean(cleanProf.accessPinHash || cleanProf.hasAccessPin);
+          delete cleanProf.accessPinHash;
+          delete cleanProf.accessPin;
+          return cleanProf;
+        });
+      }
+      return responseJSON(appSettingsRes);
     }
     if (data.action === "saveAppSetting") {
       return responseJSON(saveAppSetting(data.settingKey, data.value));
@@ -3005,7 +3242,7 @@ function doPost(e) {
     // 2. Leitura administrativa segura via POST (token no corpo)
     if (data.action === "getAppointments") {
       var calendarSyncMeta = null;
-      if (data.syncCalendar === true && typeof syncCalendarBookingsAndDurations === "function") {
+      if (!isProfessionalSession && data.syncCalendar === true && typeof syncCalendarBookingsAndDurations === "function") {
         try {
           var liveSync = syncCalendarBookingsAndDurations({ dryRun: false, daysAhead: 365 });
           calendarSyncMeta = {
@@ -3025,7 +3262,7 @@ function doPost(e) {
           };
         }
       }
-      return fetchAppointmentsFromSheet(calendarSyncMeta);
+      return fetchAppointmentsFromSheet(calendarSyncMeta, isProfessionalSession ? auth.professionalId : null);
     }
 
     if (data.action === "deleteGoogleCalendarBlock") {
@@ -3125,6 +3362,15 @@ function doPost(e) {
           var rowAppointmentId = appointmentRows[rowIndex][9] ? String(appointmentRows[rowIndex][9]).trim() : "";
           var generatedSheetId = "apt-sheet-" + rowIndex;
           if (rowAppointmentId === appointmentIdToDelete || generatedSheetId === appointmentIdToDelete) {
+            if (isProfessionalSession && normalizeProfessionalIdServer_(appointmentRows[rowIndex][22]) !== auth.professionalId) {
+              return responseJSON({
+                status: "error",
+                success: false,
+                deleted: false,
+                code: "FORBIDDEN_FOR_PROFESSIONAL",
+                message: "Você só pode excluir registros da sua própria agenda."
+              });
+            }
             rowsToDelete.push(rowIndex + 1);
             // Column T (index 19) stores the linked Google Calendar event ID.
             var linkedEventId = String(appointmentRows[rowIndex][19] || "").trim();
@@ -3256,6 +3502,28 @@ function doPost(e) {
           }
         } else {
           existingRowData = updateRows[foundRowIndex - 1];
+        }
+
+        if (isProfessionalSession) {
+          var existingOwnerProfId = normalizeProfessionalIdServer_(existingRowData[22]);
+          if (existingOwnerProfId !== auth.professionalId) {
+            return responseJSON({
+              status: "error",
+              success: false,
+              persisted: false,
+              code: "FORBIDDEN_FOR_PROFESSIONAL",
+              message: "Você só pode editar registros da sua própria agenda."
+            });
+          }
+          if (data.professionalId !== undefined && normalizeProfessionalIdServer_(data.professionalId) !== auth.professionalId) {
+            return responseJSON({
+              status: "error",
+              success: false,
+              persisted: false,
+              code: "FORBIDDEN_FOR_PROFESSIONAL",
+              message: "Não é permitido transferir agendamentos para outra profissional."
+            });
+          }
         }
 
         var existingRowRecurrence = parseRowRecurrenceJson_(existingRowData[18]);
@@ -4359,6 +4627,15 @@ function doPost(e) {
       }
 
       var requestedProfId = normalizeProfessionalIdServer_(data.professionalId);
+      if (isAuthorizedAdminBooking && adminBookingOverride.role === "professional" && requestedProfId !== adminBookingOverride.professionalId) {
+        return responseJSON({
+          status: "error",
+          success: false,
+          persisted: false,
+          code: "FORBIDDEN_FOR_PROFESSIONAL",
+          message: "Você só pode criar agendamentos na sua própria agenda."
+        });
+      }
       var bookingProfessional = resolveBookingProfessional_(requestedProfId);
       if (!bookingProfessional || (!isAuthorizedAdminBooking && bookingProfessional.active === false)) {
         return responseJSON({
@@ -4399,6 +4676,21 @@ function doPost(e) {
             conflict: true,
             code: "SLOT_UNAVAILABLE",
             message: savedScheduleValidation.message
+          });
+        }
+
+        // Enforce minimum advance notice (1 hour in America/Sao_Paulo) for public online bookings.
+        var minLeadValidation = validatePublicMinimumLeadTime_(
+          requestedDateKey, requestedTimeKey, MIN_PUBLIC_BOOKING_LEAD_MINUTES
+        );
+        if (!minLeadValidation.allowed) {
+          return responseJSON({
+            status: "error",
+            success: false,
+            persisted: false,
+            conflict: true,
+            code: "MIN_LEAD_TIME_NOT_MET",
+            message: minLeadValidation.message
           });
         }
 
@@ -4790,6 +5082,85 @@ function isBookingDateInFutureOrToday(dateKey) {
   return isValidBookingDateKey(dateKey) && dateKey >= today;
 }
 
+function getStudioNowDateAndMinutes_() {
+  var now = new Date();
+  var tz = typeof STUDIO_TIMEZONE !== "undefined" && STUDIO_TIMEZONE ? STUDIO_TIMEZONE : "America/Sao_Paulo";
+  var todayKey = "";
+  var nowTimeKey = "";
+  try {
+    todayKey = Utilities.formatDate(now, tz, "yyyy-MM-dd");
+    nowTimeKey = Utilities.formatDate(now, tz, "HH:mm");
+  } catch (e) {}
+
+  if (!isValidBookingDateKey(todayKey) || !isValidBookingTime(nowTimeKey)) {
+    try {
+      var parts = new Intl.DateTimeFormat("en", {
+        timeZone: tz,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false
+      }).formatToParts(now);
+      var map = {};
+      for (var i = 0; i < parts.length; i++) {
+        map[parts[i].type] = parts[i].value;
+      }
+      var h = Number(map.hour === "24" ? "0" : map.hour);
+      var m = Number(map.minute || "0");
+      if (!isValidBookingDateKey(todayKey) && map.year && map.month && map.day) {
+        todayKey = map.year + "-" + map.month + "-" + map.day;
+      }
+      if (!isValidBookingTime(nowTimeKey) && !isNaN(h) && !isNaN(m)) {
+        nowTimeKey = ("0" + h).slice(-2) + ":" + ("0" + m).slice(-2);
+      }
+    } catch (intlErr) {}
+  }
+
+  var timeParts = isValidBookingTime(nowTimeKey) ? nowTimeKey.split(":") : ["00", "00"];
+  return {
+    dateKey: todayKey,
+    minutesOfDay: Number(timeParts[0]) * 60 + Number(timeParts[1])
+  };
+}
+
+function validatePublicMinimumLeadTime_(requestedDateKey, requestedTimeKey, minLeadMinutes) {
+  var lead = typeof minLeadMinutes === "number" && isFinite(minLeadMinutes)
+    ? minLeadMinutes
+    : MIN_PUBLIC_BOOKING_LEAD_MINUTES;
+  if (!isValidBookingDateKey(requestedDateKey) || !isValidBookingTime(requestedTimeKey)) {
+    return {
+      allowed: false,
+      message: "Data ou horário inválido para validação de antecedência mínima."
+    };
+  }
+  var nowStudio = getStudioNowDateAndMinutes_();
+  if (!isValidBookingDateKey(nowStudio.dateKey)) {
+    return { allowed: true };
+  }
+  var todayParts = nowStudio.dateKey.split("-");
+  var reqParts = requestedDateKey.split("-");
+  var todayUtc = Date.UTC(Number(todayParts[0]), Number(todayParts[1]) - 1, Number(todayParts[2]));
+  var reqUtc = Date.UTC(Number(reqParts[0]), Number(reqParts[1]) - 1, Number(reqParts[2]));
+  var dayDiff = Math.round((reqUtc - todayUtc) / 86400000);
+
+  if (dayDiff > 1) {
+    return { allowed: true };
+  }
+  var reqTimeParts = requestedTimeKey.split(":");
+  var reqMinutes = Number(reqTimeParts[0]) * 60 + Number(reqTimeParts[1]);
+  var minutesUntilSlot = dayDiff * 1440 + reqMinutes - nowStudio.minutesOfDay;
+  if (minutesUntilSlot < lead) {
+    return {
+      allowed: false,
+      minutesUntilSlot: minutesUntilSlot,
+      message: "Agendamentos online exigem pelo menos 1 hora de antecedência. Por favor, escolha um horário mais tarde ou outra data."
+    };
+  }
+  return { allowed: true, minutesUntilSlot: minutesUntilSlot };
+}
+
 function isValidBookingTime(timeKey) {
   if (!/^\d{2}:\d{2}$/.test(String(timeKey || ""))) return false;
   var parts = timeKey.split(":");
@@ -4970,12 +5341,13 @@ function buildServicePriceLookup_() {
   };
 }
 
-function fetchAppointmentsFromSheet(calendarSyncMeta) {
+function fetchAppointmentsFromSheet(calendarSyncMeta, restrictToProfessionalId) {
   var sheet = getOfficialSheet();
   if (!sheet) {
     return responseJSON({ status: "error", message: "Aba 'Agendamentos' não encontrada na planilha oficial." });
   }
 
+  var restrictedProfNorm = restrictToProfessionalId ? normalizeProfessionalIdServer_(restrictToProfessionalId) : "";
   var values = sheet.getDataRange().getValues();
   var durationLookup = buildServiceDurationLookup_();
   var priceLookup = buildServicePriceLookup_();
@@ -4985,6 +5357,7 @@ function fetchAppointmentsFromSheet(calendarSyncMeta) {
   for (var i = 1; i < values.length; i++) {
     var row = values[i];
     if (!row[9] && !row[1]) continue;
+    if (restrictedProfNorm && normalizeProfessionalIdServer_(row[22]) !== restrictedProfNorm) continue;
 
     var dateStr = row[5] instanceof Date ? Utilities.formatDate(row[5], tz, "dd/MM/yyyy") : String(row[5] || "");
     var timeStr = row[6] instanceof Date ? Utilities.formatDate(row[6], tz, "HH:mm") : String(row[6] || "");
@@ -5097,11 +5470,12 @@ function doGet(e) {
 
     // O catálogo público é somente leitura e não exige token.
     // Qualquer outra ação GET continua protegida por autenticação.
+    var getAuth = null;
     if (e.parameter.action !== "getServices") {
       var tokenProvided = e.parameter.token || e.parameter.authToken || e.parameter.key;
-      var auth = validateAuthorization(tokenProvided);
-      if (!auth.valid) {
-        return responseJSON({ status: "error", message: auth.error });
+      getAuth = validateAuthorization(tokenProvided);
+      if (!getAuth.valid) {
+        return responseJSON({ status: "error", message: getAuth.error });
       }
     }
 
@@ -5109,7 +5483,7 @@ function doGet(e) {
       return responseJSON(getOfficialServicesCatalogueResponse());
     }
 
-    return fetchAppointmentsFromSheet();
+    return fetchAppointmentsFromSheet(null, getAuth && getAuth.role === "professional" ? getAuth.professionalId : null);
   } catch (err) {
     return responseJSON({ status: "error", message: err.toString() });
   }
@@ -5335,9 +5709,10 @@ function saveScheduleBlock(block) {
   }
 }
 
-function deleteScheduleBlock(blockId) {
+function deleteScheduleBlock(blockId, restrictToProfessionalId) {
   var id = String(blockId || "").trim();
   if (!id) throw new Error("ID do bloqueio obrigatório.");
+  var restrictedProfNorm = restrictToProfessionalId ? normalizeProfessionalIdServer_(restrictToProfessionalId) : "";
 
   var sheet = getOrCreateScheduleConfigSheet();
   var lock = LockService.getScriptLock();
@@ -5348,6 +5723,21 @@ function deleteScheduleBlock(blockId) {
     for (var i = values.length - 1; i >= 1; i--) {
       if (String(values[i][0]) === "BLOCK" &&
           String(values[i][1]) === id) {
+        if (restrictedProfNorm) {
+          var existingBlockProfId = "angelica";
+          try {
+            var parsedBlock = JSON.parse(String(values[i][2] || "{}"));
+            existingBlockProfId = normalizeProfessionalIdServer_(parsedBlock.professionalId);
+          } catch (pbErr) {}
+          if (existingBlockProfId !== restrictedProfNorm) {
+            return {
+              status: "error",
+              deleted: false,
+              code: "FORBIDDEN_FOR_PROFESSIONAL",
+              message: "Você só pode remover bloqueios da sua própria agenda."
+            };
+          }
+        }
         sheet.deleteRow(i + 1);
         return { status: "success", deleted: true, id: id };
       }

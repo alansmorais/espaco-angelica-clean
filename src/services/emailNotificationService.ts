@@ -512,22 +512,43 @@ export async function submitManualBooking(
 export interface AdminSessionResult {
   success: boolean;
   token?: string;
+  role?: 'owner' | 'professional';
+  professionalId?: string;
+  professionalName?: string;
+  canViewOwnSummary?: boolean;
   error?: string;
   statusCode?: number;
 }
 
-export async function createAdminSession(password: string): Promise<AdminSessionResult> {
+export async function createAdminSession(
+  password: string,
+  professionalId?: string
+): Promise<AdminSessionResult> {
   try {
     const url = getNotificationWebhookUrl();
     if (!url) return { success: false, error: 'URL do Google Apps Script não configurada.' };
+    const payload: Record<string, any> = { action: 'createAdminSession', password };
+    if (professionalId && professionalId.trim() && professionalId.trim() !== 'angelica') {
+      payload.professionalId = professionalId.trim();
+    }
     const response = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8', Accept: 'application/json' },
-      body: JSON.stringify({ action: 'createAdminSession', password })
+      body: JSON.stringify(payload)
     });
     const data = await response.json().catch(() => ({}));
     if (response.ok && data?.status === 'success' && typeof data.token === 'string' && data.token.length > 0) {
-      return { success: true, token: data.token, statusCode: response.status };
+      return {
+        success: true,
+        token: data.token,
+        role: data.role === 'professional' ? 'professional' : 'owner',
+        professionalId: typeof data.professionalId === 'string' && data.professionalId.trim()
+          ? data.professionalId.trim()
+          : 'angelica',
+        professionalName: typeof data.professionalName === 'string' ? data.professionalName : undefined,
+        canViewOwnSummary: data.canViewOwnSummary === true,
+        statusCode: response.status
+      };
     }
     return { success: false, error: data?.message || 'Falha ao autenticar no Google Apps Script.', statusCode: response.status };
   } catch (error: any) {

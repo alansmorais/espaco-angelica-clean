@@ -41,6 +41,7 @@ interface EditAppointmentModalProps {
   services?: Service[];
   addons?: FinishingAddon[];
   professionals?: ProfessionalProfile[];
+  lockedProfessionalId?: string;
 }
 
 export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
@@ -50,7 +51,8 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
   onSave,
   services = [],
   addons = [],
-  professionals
+  professionals,
+  lockedProfessionalId
 }) => {
   const effectiveProfessionals = professionals && professionals.length > 0 ? professionals : getDefaultProfessionals();
   const [professionalId, setProfessionalId] = useState<string>(OWNER_PROFESSIONAL_ID);
@@ -77,7 +79,7 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
 
   useEffect(() => {
     if (appointment && isOpen) {
-      setProfessionalId(resolveAppointmentProfessionalId(appointment));
+      setProfessionalId(lockedProfessionalId || resolveAppointmentProfessionalId(appointment));
       setClientName(appointment.clientName || '');
       setClientPhone(appointment.clientPhone || '');
       setClientEmail(appointment.clientEmail || '');
@@ -410,9 +412,9 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
             <div>
               <label className="block text-[#49382E] font-bold mb-1">Profissional / Calendário</label>
               <select
-                value={professionalId}
-                onChange={e => setProfessionalId(e.target.value)}
-                disabled={Boolean(appointment.calendarEventId)}
+                value={lockedProfessionalId || professionalId}
+                onChange={e => { if (!lockedProfessionalId) setProfessionalId(e.target.value); }}
+                disabled={Boolean(lockedProfessionalId || appointment.calendarEventId)}
                 className="w-full px-3.5 py-2.5 rounded-xl bg-[#FFFFFF] border border-[#E8D9B5] text-[#49382E] outline-none focus:border-[#D4AF37] font-semibold disabled:opacity-60 disabled:cursor-not-allowed"
               >
                 {effectiveProfessionals.map(prof => (

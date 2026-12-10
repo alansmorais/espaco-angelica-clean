@@ -30,7 +30,12 @@ import {
   formatBookingDateBR,
   saveLocalClientBookingReceipt
 } from '../services/clientBookingLookupService';
-import { getSaoPauloNowParts } from '../services/agendaAvailabilityService';
+import {
+  getSaoPauloNowParts,
+  MIN_PUBLIC_BOOKING_LEAD_MINUTES,
+  MIN_PUBLIC_BOOKING_LEAD_ERROR,
+  isSlotMeetingMinimumLeadTime
+} from '../services/agendaAvailabilityService';
 
 interface BookingWizardProps {
   selectedService: Service;
@@ -274,13 +279,21 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
   const combinedDurationMinutes = procedureDuration.totalMinutes || 0;
   const isDurationValid = procedureDuration.isValid && combinedDurationMinutes > 0;
 
+  const isSlotBlockedByMinLeadTime = (slotTime: string, dateKey: string = selectedDate): boolean => {
+    return !isSlotMeetingMinimumLeadTime(
+      dateKey,
+      slotTime,
+      getSaoPauloNowParts(),
+      MIN_PUBLIC_BOOKING_LEAD_MINUTES
+    );
+  };
+
   const isSlotUnavailable = (slotTime: string, dateKey: string = selectedDate): boolean => {
     const start = timeToMinutes(slotTime);
     if (start === null) return true;
     if (!isDurationValid || !procedureDuration.totalMinutes) return true;
 
-    const spNow = getSaoPauloNowParts();
-    if (dateKey === spNow.dateIso && start <= spNow.minutesOfDay) {
+    if (isSlotBlockedByMinLeadTime(slotTime, dateKey)) {
       return true;
     }
 
@@ -451,6 +464,14 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
       return;
     }
 
+    if (isSlotBlockedByMinLeadTime(selectedTime, selectedDate)) {
+      setSelectedTime('');
+      setPersistedAppointmentId(null);
+      setBookingStep(4);
+      setSubmissionError(MIN_PUBLIC_BOOKING_LEAD_ERROR);
+      return;
+    }
+
     if (!hasFullNameWithSurname(clientName)) {
       setSubmissionError(FULL_NAME_REQUIRED_ERROR);
       alert(FULL_NAME_REQUIRED_ERROR);
@@ -581,7 +602,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
         setHasClickedWhatsApp(false);
         setBookingWhatsAppModal(true);
       } else {
-        if (dispatchResult.conflict || dispatchResult.code === 'SLOT_UNAVAILABLE') {
+        if (dispatchResult.conflict || dispatchResult.code === 'SLOT_UNAVAILABLE' || dispatchResult.code === 'MIN_LEAD_TIME_NOT_MET') {
           setSelectedTime('');
           setPersistedAppointmentId(null);
           setBookingStep(4);
@@ -1086,11 +1107,16 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
               {<div className="flex flex-wrap gap-2 pt-2"><button type="button" onClick={() => { setSelectedTime(''); setBookingStep(1); setShowAddAnotherPrompt(false); setShowAdditionalServices(false); }} className="rounded-full border border-[#D4AF37] px-4 py-2.5 text-xs font-bold text-[#49382E] hover:bg-[#FBF2D5]">← Voltar aos procedimentos</button><button type="button" onClick={() => { setSelectedTime(''); setBookingStep(3); }} className="rounded-full border border-[#E8D9B5] px-4 py-2.5 text-xs font-semibold text-[#786C63] hover:bg-[#FDFBF9]">Escolher outra data</button></div>
               /* Time Slots Section */}
               {bookingStep === 4 && <div className="pt-3 border-t border-[#E8D9B5] space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="font-jakarta text-xs text-[#786C63] font-medium">
-                    Horários Disponíveis para {selectedDate}:
-                  </span>
-                  <span className="font-jakarta text-[10px] text-[#D4AF37] font-semibold">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <span className="font-jakarta text-xs text-[#786C63] font-medium block">
+                      Horários Disponíveis para {selectedDate}:
+                    </span>
+                    <span className="font-jakarta text-[11px] text-[#8E7B6E] block mt-0.5">
+                      Antecedência mínima de 1 hora para agendamentos online.
+                    </span>
+                  </div>
+                  <span className="font-jakarta text-[10px] text-[#D4AF37] font-semibold shrink-0">
                     {isDateBlocked(selectedDate)
                       ? '0 horários abertos (Data Bloqueada)'
                       : `${generatedTimeSlots.filter(s => s.status === 'disponivel' && s.active && !isSlotUnavailable(s.time)).length} horários abertos`}
@@ -1133,7 +1159,8 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                 ) : (
                   <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 sm:gap-2.5">
                     {generatedTimeSlots.map(slot => {
-                      const isBlocked = slot.status === 'bloqueado' || slot.status === 'autoclave' || slot.status === 'almoco' || isSlotUnavailable(slot.time);
+                      const blockedByMinLead = isSlotBlockedByMinLeadTime(slot.time);
+                      const isBlocked = slot.status === 'bloqueado' || slot.status === 'autoclave' || slot.status === 'almoco' || blockedByMinLead || isSlotUnavailable(slot.time);
                       const isSelected = selectedTime === slot.time && !isBlocked;
 
                       return (
@@ -1149,11 +1176,11 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                               ? 'bg-[#D4AF37] text-[#3C2F00] border-[#D4AF37] font-bold shadow-xs cursor-pointer'
                               : 'bg-[#FDFBF9] border-[#E8D9B5] text-[#49382E] hover:border-[#D4AF37]/50 cursor-pointer'
                           }`}
-                          title={slot.note || (isBlocked ? (isSlotUnavailable(slot.time) ? 'Horário Ocupado' : 'Horário Bloqueado') : 'Horário Disponível')}
+                          title={slot.note || (isBlocked ? (blockedByMinLead ? 'Antecedência mínima de 1 hora' : (isSlotUnavailable(slot.time) ? 'Horário Ocupado' : 'Horário Bloqueado')) : 'Horário Disponível')}
                         >
                           <span className="font-syne text-sm font-bold block">{slot.time}</span>
                           <span className="text-[10px] block font-jakarta truncate max-w-full px-1">
-                            {isBlocked ? (slot.note?.slice(0, 10) || (isSlotUnavailable(slot.time) ? 'Ocupado' : 'Bloqueado')) : 'Disponível'}
+                            {isBlocked ? (slot.note?.slice(0, 10) || (blockedByMinLead ? 'Mín. 1h' : (isSlotUnavailable(slot.time) ? 'Ocupado' : 'Bloqueado'))) : 'Disponível'}
                           </span>
                         </button>
                       );
@@ -1176,7 +1203,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                 </div>
               )}
               {bookingStep === 3 && <button type="button" onClick={() => { setSubmissionError(null); setSelectedTime(''); void refreshAvailability(); setBookingStep(4); }} className="w-full rounded-full bg-[#D4AF37] px-5 py-3 font-bold text-[#3C2F00]">Continuar para escolher o horário</button>}
-              {bookingStep === 4 && <button type="button" disabled={!isDurationValid} onClick={() => { if (!isDurationValid) { setSubmissionError(procedureDuration.error || OFFICIAL_DURATION_MISSING_ERROR); return; } if (!selectedTime || isSlotUnavailable(selectedTime) || isDateBlocked(selectedDate)) { setSubmissionError('Esse horário não está disponível. Por favor, escolha outro horário ou outra data.'); return; } setSubmissionError(null); setBookingStep(5); }} className="w-full rounded-full bg-[#D4AF37] disabled:opacity-50 disabled:cursor-not-allowed px-5 py-3 font-bold text-[#3C2F00]">Continuar para revisão</button>}
+              {bookingStep === 4 && <button type="button" disabled={!isDurationValid} onClick={() => { if (!isDurationValid) { setSubmissionError(procedureDuration.error || OFFICIAL_DURATION_MISSING_ERROR); return; } if (selectedTime && isSlotBlockedByMinLeadTime(selectedTime, selectedDate)) { setSelectedTime(''); setSubmissionError(MIN_PUBLIC_BOOKING_LEAD_ERROR); return; } if (!selectedTime || isSlotUnavailable(selectedTime) || isDateBlocked(selectedDate)) { setSubmissionError('Esse horário não está disponível. Por favor, escolha outro horário ou outra data.'); return; } setSubmissionError(null); setBookingStep(5); }} className="w-full rounded-full bg-[#D4AF37] disabled:opacity-50 disabled:cursor-not-allowed px-5 py-3 font-bold text-[#3C2F00]">Continuar para revisão</button>}
             </div>
 
 

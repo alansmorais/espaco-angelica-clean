@@ -119,6 +119,41 @@ export function getSaoPauloNowParts(now: Date = new Date()): { dateIso: string; 
   };
 }
 
+export const MIN_PUBLIC_BOOKING_LEAD_MINUTES = 60;
+
+export const MIN_PUBLIC_BOOKING_LEAD_ERROR =
+  'Agendamentos online exigem pelo menos 1 hora de antecedência. Por favor, escolha um horário mais tarde ou outra data.';
+
+/**
+ * Verifica se o horário selecionado respeita a antecedência mínima (padrão: 60 minutos)
+ * em relação ao horário oficial do estúdio (America/Sao_Paulo), inclusive virada de meia-noite.
+ */
+export function isSlotMeetingMinimumLeadTime(
+  dateKey: string,
+  slotTime: string,
+  nowParts: { dateIso: string; minutesOfDay: number } = getSaoPauloNowParts(),
+  minLeadMinutes: number = MIN_PUBLIC_BOOKING_LEAD_MINUTES
+): boolean {
+  const canonicalDate = normalizeCanonicalAppointmentDate(dateKey);
+  const slotMinutes = timeStringToMinutes(slotTime);
+  if (!canonicalDate || slotMinutes === null) return false;
+
+  const todayCanonical = normalizeCanonicalAppointmentDate(nowParts.dateIso);
+  if (!todayCanonical) return false;
+
+  const [ty, tm, td] = todayCanonical.split('-').map(Number);
+  const [sy, sm, sd] = canonicalDate.split('-').map(Number);
+  const todayUtc = Date.UTC(ty, tm - 1, td);
+  const slotUtc = Date.UTC(sy, sm - 1, sd);
+  const dayDiff = Math.round((slotUtc - todayUtc) / 86400000);
+
+  if (dayDiff < 0) return false;
+  if (dayDiff > 1) return true;
+
+  const minutesUntilSlot = dayDiff * 1440 + slotMinutes - nowParts.minutesOfDay;
+  return minutesUntilSlot >= minLeadMinutes;
+}
+
 function resolveOperatingIntervalsForDate(
   dateIso: string,
   daySchedules: DayScheduleConfig[] = [],

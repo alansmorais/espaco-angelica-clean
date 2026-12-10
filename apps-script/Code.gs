@@ -10,6 +10,7 @@ var TARGET_SPREADSHEET_ID = "1dB23gq_EiQtCT-TQcdEK1yHV0lk5X0TkkIZKbnqTRs0";
 // Use the same existing Drive folder that feeds the official portfolio gallery.
 var PHOTO_FOLDER_ID = "1JGypjL9OqGL5i2OUrjiGMKxkWD11YuAw";
 var STUDIO_TIMEZONE = "America/Sao_Paulo";
+var MIN_PUBLIC_BOOKING_LEAD_MINUTES = 60;
 
 function buildDriveImageUrl_(fileId, size) {
   var id = String(fileId || "").trim();
@@ -4266,6 +4267,21 @@ function doPost(e) {
           });
         }
 
+        // Enforce minimum advance notice (1 hour in America/Sao_Paulo) for public online bookings.
+        var minLeadValidation = validatePublicMinimumLeadTime_(
+          requestedDateKey, requestedTimeKey, MIN_PUBLIC_BOOKING_LEAD_MINUTES
+        );
+        if (!minLeadValidation.allowed) {
+          return responseJSON({
+            status: "error",
+            success: false,
+            persisted: false,
+            conflict: true,
+            code: "MIN_LEAD_TIME_NOT_MET",
+            message: minLeadValidation.message
+          });
+        }
+
         // Final server-side check against the real Google Calendar immediately
         // before persistence. This prevents a booking even if the UI is stale.
         var googleCalendarValidation = validateAgainstGoogleCalendar(
@@ -4653,6 +4669,85 @@ function isValidBookingDateKey(dateKey) {
 function isBookingDateInFutureOrToday(dateKey) {
   var today = Utilities.formatDate(new Date(), "America/Sao_Paulo", "yyyy-MM-dd");
   return isValidBookingDateKey(dateKey) && dateKey >= today;
+}
+
+function getStudioNowDateAndMinutes_() {
+  var now = new Date();
+  var tz = typeof STUDIO_TIMEZONE !== "undefined" && STUDIO_TIMEZONE ? STUDIO_TIMEZONE : "America/Sao_Paulo";
+  var todayKey = "";
+  var nowTimeKey = "";
+  try {
+    todayKey = Utilities.formatDate(now, tz, "yyyy-MM-dd");
+    nowTimeKey = Utilities.formatDate(now, tz, "HH:mm");
+  } catch (e) {}
+
+  if (!isValidBookingDateKey(todayKey) || !isValidBookingTime(nowTimeKey)) {
+    try {
+      var parts = new Intl.DateTimeFormat("en", {
+        timeZone: tz,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false
+      }).formatToParts(now);
+      var map = {};
+      for (var i = 0; i < parts.length; i++) {
+        map[parts[i].type] = parts[i].value;
+      }
+      var h = Number(map.hour === "24" ? "0" : map.hour);
+      var m = Number(map.minute || "0");
+      if (!isValidBookingDateKey(todayKey) && map.year && map.month && map.day) {
+        todayKey = map.year + "-" + map.month + "-" + map.day;
+      }
+      if (!isValidBookingTime(nowTimeKey) && !isNaN(h) && !isNaN(m)) {
+        nowTimeKey = ("0" + h).slice(-2) + ":" + ("0" + m).slice(-2);
+      }
+    } catch (intlErr) {}
+  }
+
+  var timeParts = isValidBookingTime(nowTimeKey) ? nowTimeKey.split(":") : ["00", "00"];
+  return {
+    dateKey: todayKey,
+    minutesOfDay: Number(timeParts[0]) * 60 + Number(timeParts[1])
+  };
+}
+
+function validatePublicMinimumLeadTime_(requestedDateKey, requestedTimeKey, minLeadMinutes) {
+  var lead = typeof minLeadMinutes === "number" && isFinite(minLeadMinutes)
+    ? minLeadMinutes
+    : MIN_PUBLIC_BOOKING_LEAD_MINUTES;
+  if (!isValidBookingDateKey(requestedDateKey) || !isValidBookingTime(requestedTimeKey)) {
+    return {
+      allowed: false,
+      message: "Data ou horário inválido para validação de antecedência mínima."
+    };
+  }
+  var nowStudio = getStudioNowDateAndMinutes_();
+  if (!isValidBookingDateKey(nowStudio.dateKey)) {
+    return { allowed: true };
+  }
+  var todayParts = nowStudio.dateKey.split("-");
+  var reqParts = requestedDateKey.split("-");
+  var todayUtc = Date.UTC(Number(todayParts[0]), Number(todayParts[1]) - 1, Number(todayParts[2]));
+  var reqUtc = Date.UTC(Number(reqParts[0]), Number(reqParts[1]) - 1, Number(reqParts[2]));
+  var dayDiff = Math.round((reqUtc - todayUtc) / 86400000);
+
+  if (dayDiff > 1) {
+    return { allowed: true };
+  }
+  var reqTimeParts = requestedTimeKey.split(":");
+  var reqMinutes = Number(reqTimeParts[0]) * 60 + Number(reqTimeParts[1]);
+  var minutesUntilSlot = dayDiff * 1440 + reqMinutes - nowStudio.minutesOfDay;
+  if (minutesUntilSlot < lead) {
+    return {
+      allowed: false,
+      minutesUntilSlot: minutesUntilSlot,
+      message: "Agendamentos online exigem pelo menos 1 hora de antecedência. Por favor, escolha um horário mais tarde ou outra data."
+    };
+  }
+  return { allowed: true, minutesUntilSlot: minutesUntilSlot };
 }
 
 function isValidBookingTime(timeKey) {

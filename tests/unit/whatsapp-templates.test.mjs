@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   buildOfficialPreBookingWhatsAppMessage,
   buildOfficialWhatsAppUrl,
@@ -19,17 +21,17 @@ test('buildOfficialPreBookingWhatsAppMessage generates approved client booking t
   });
 
   const expected = [
-    'Olá! 😊 Tudo bem?',
+    'Olá! Tudo bem?',
     '',
     'Meu nome é Maria Silva e acabei de realizar um agendamento pelo site do Espaço Angélica do Carmo Unhas',
     '',
-    '💅 Procedimento: Alongamento em Fibra Slim',
-    '📅 Data: 20/11/2026',
-    '🕒 Horário: 14:00',
+    'Procedimento: Alongamento em Fibra Slim',
+    'Data: 20/11/2026',
+    'Horário: 14:00',
     '',
     'Observação: ',
     '',
-    'Aguardo a confirmação do espaço. Desde já, agradeço pela atenção! ❤️'
+    'Poderia me enviar a chave Pix para confirmar meu horário? Desde já, agradeço pela atenção!'
   ].join('\n');
 
   assert.strictEqual(msg, expected);
@@ -43,7 +45,7 @@ test('buildOfficialPreBookingWhatsAppMessage generates approved client booking t
     notes: 'Prefiro formato amendoado'
   });
   assert.ok(msgWithNotes.includes('Observação: Prefiro formato amendoado'));
-  assert.ok(msgWithNotes.includes('📅 Data: 20/11/2026'));
+  assert.ok(msgWithNotes.includes('Data: 20/11/2026'));
 });
 
 test('buildOfficialWhatsAppUrl creates properly encoded wa.me URL', () => {
@@ -90,4 +92,18 @@ test('admin confirmation WhatsApp template matches exact approved message with r
   ].join('\n');
 
   assert.strictEqual(filled, expected);
+});
+
+test('BookingWizard hides Pix key from public page, requests Pix key on WhatsApp, and puts confirm button in Step 6', () => {
+  const wizardSource = fs.readFileSync(
+    path.join(process.cwd(), 'src', 'components', 'BookingWizard.tsx'),
+    'utf8'
+  );
+  assert.strictEqual(wizardSource.includes('Copiar Chave Pix'), false);
+  assert.strictEqual(wizardSource.includes('Chave PIX:'), false);
+  assert.strictEqual(wizardSource.includes('paymentConfig.pixKey'), false);
+  assert.strictEqual(wizardSource.includes('Chave Pix oficial'), false);
+  assert.ok(wizardSource.includes('Solicite a chave Pix pelo WhatsApp'));
+  assert.ok(wizardSource.includes('Pedir Chave Pix pelo WhatsApp'));
+  assert.ok(wizardSource.includes('role="alert"'));
 });

@@ -57,22 +57,22 @@ export function buildOfficialPreBookingWhatsAppMessage(data: PreBookingTemplateD
   const formattedDate = formatDateForWhatsAppMessage(data.date);
   const observation = String(data.notes || '').trim();
   const profLine = data.professionalName && String(data.professionalName).trim()
-    ? [`✨ Profissional: ${String(data.professionalName).trim()}`]
+    ? [`Profissional: ${String(data.professionalName).trim()}`]
     : [];
 
   return [
-    'Olá! 😊 Tudo bem?',
+    'Olá! Tudo bem?',
     '',
     `Meu nome é ${data.clientName} e acabei de realizar um agendamento pelo site do Espaço Angélica do Carmo Unhas`,
     '',
     ...profLine,
-    `💅 Procedimento: ${data.serviceTitle}`,
-    `📅 Data: ${formattedDate}`,
-    `🕒 Horário: ${data.time}`,
+    `Procedimento: ${data.serviceTitle}`,
+    `Data: ${formattedDate}`,
+    `Horário: ${data.time}`,
     '',
     `Observação: ${observation}`,
     '',
-    'Aguardo a confirmação do espaço. Desde já, agradeço pela atenção! ❤️'
+    'Poderia me enviar a chave Pix para confirmar meu horário? Desde já, agradeço pela atenção!'
   ].join('\n');
 }
 

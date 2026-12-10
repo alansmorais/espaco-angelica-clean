@@ -553,7 +553,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           : `https://www.instagram.com/${rawInstagram.replace(/^@+/, '').replace(/^instagram\.com\//i, '').replace(/^www\.instagram\.com\//i, '').replace(/\/+$/, '')}/`)
       : '';
     if (instagramUrl && !/^https?:\/\/(www\.)?instagram\.com\/[A-Za-z0-9._]+\/?$/i.test(instagramUrl)) {
-      notify('Informe um @usuário válido ou um link do Instagram, por exemplo @angelicadocarmo_nails.');
+      notify('Informe um @usuário válido ou um link do Instagram, por exemplo @angelicadocarmounhas.');
       return;
     }
     const updated: WhatsAppConfig = { ...waConfig, instagramUrl, customTemplate: waTemplate };
@@ -1719,7 +1719,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 value={waConfig.instagramUrl || ''}
                 onChange={e => setWaConfig(prev => ({ ...prev, instagramUrl: e.target.value }))}
                 disabled={readOnlyPreview}
-                placeholder="@angelicadocarmo_nails ou https://www.instagram.com/..."
+                placeholder="@angelicadocarmounhas ou https://www.instagram.com/angelicadocarmounhas/"
                 className="mt-1 w-full p-3 rounded-xl bg-white text-[#49382E] border border-[#E8D9B5] text-sm focus:border-[#D4AF37] outline-none disabled:opacity-60"
               />
             </label>

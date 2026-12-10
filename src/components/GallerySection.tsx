@@ -36,12 +36,12 @@ export const GallerySection: React.FC = () => {
           </div>
 
           <a
-            href="https://instagram.com/angelicadocarmo_nails"
+            href="https://www.instagram.com/angelicadocarmounhas/"
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex items-center gap-1.5 text-[#D4AF37] font-jakarta text-xs sm:text-sm font-semibold hover:underline"
           >
-            <span>Ver mais no Instagram @angelicadocarmo_nails</span>
+            <span>Ver mais no Instagram @angelicadocarmounhas</span>
             <span className="material-symbols-outlined text-[16px]">open_in_new</span>
           </a>
         </div>

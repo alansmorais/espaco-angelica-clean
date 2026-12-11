@@ -1,4 +1,6 @@
 import React, { useState, useEffect } from 'react';
+import { ProfessionalProfile } from '../../types';
+import { OWNER_PROFESSIONAL_ID, getDefaultProfessionals } from '../../services/professionalService';
 
 export interface BlockScheduleData {
   reason: string;
@@ -6,6 +8,7 @@ export interface BlockScheduleData {
   endDate?: string;
   timeSpan: string;
   notes?: string;
+  professionalId?: string;
 }
 
 interface BlockScheduleModalProps {
@@ -15,6 +18,9 @@ interface BlockScheduleModalProps {
   initialDate?: string;
   initialStartTime?: string;
   initialEndTime?: string;
+  professionals?: ProfessionalProfile[];
+  initialProfessionalId?: string;
+  lockedProfessionalId?: string;
 }
 
 export const BlockScheduleModal: React.FC<BlockScheduleModalProps> = ({
@@ -23,8 +29,13 @@ export const BlockScheduleModal: React.FC<BlockScheduleModalProps> = ({
   onConfirmBlock,
   initialDate,
   initialStartTime,
-  initialEndTime
+  initialEndTime,
+  professionals,
+  initialProfessionalId,
+  lockedProfessionalId
 }) => {
+  const effectiveProfessionals = professionals && professionals.length > 0 ? professionals : getDefaultProfessionals();
+  const [selectedProfessionalId, setSelectedProfessionalId] = useState<string>(lockedProfessionalId || initialProfessionalId || OWNER_PROFESSIONAL_ID);
   const [reason, setReason] = useState('Folga / Descanso');
   const [date, setDate] = useState(() => { const parts = new Intl.DateTimeFormat('en', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date()); const p = Object.fromEntries(parts.map(part => [part.type, part.value])); return `${p.year}-${p.month}-${p.day}`; });
   const [endDate, setEndDate] = useState(date);
@@ -44,6 +55,7 @@ export const BlockScheduleModal: React.FC<BlockScheduleModalProps> = ({
 
   useEffect(() => {
     if (isOpen) {
+      setSelectedProfessionalId(lockedProfessionalId || initialProfessionalId || OWNER_PROFESSIONAL_ID);
       setSubmitError(null);
       setIsSubmitting(false);
       if (initialStartTime && initialEndTime) {
@@ -55,7 +67,7 @@ export const BlockScheduleModal: React.FC<BlockScheduleModalProps> = ({
         setIsAllDay(true);
       }
     }
-  }, [isOpen, initialStartTime, initialEndTime]);
+  }, [isOpen, initialStartTime, initialEndTime, initialProfessionalId]);
 
   if (!isOpen) return null;
 
@@ -90,7 +102,8 @@ export const BlockScheduleModal: React.FC<BlockScheduleModalProps> = ({
         date: date.trim(),
         endDate: endDate.trim(),
         timeSpan,
-        notes: notes.trim() || undefined
+        notes: notes.trim() || undefined,
+        professionalId: selectedProfessionalId
       });
 
       if (!result || result.success) {
@@ -134,6 +147,24 @@ export const BlockScheduleModal: React.FC<BlockScheduleModalProps> = ({
         )}
 
         <form onSubmit={handleSubmit} className="flex flex-col gap-4 font-jakarta text-xs">
+          {effectiveProfessionals.length >= 2 && (
+            <div className="flex flex-col gap-1">
+              <label className="text-[10px] uppercase text-[#786C63] font-bold">Calendário / Profissional *</label>
+              <select
+                value={lockedProfessionalId || selectedProfessionalId}
+                onChange={e => { if (!lockedProfessionalId) setSelectedProfessionalId(e.target.value); }}
+                disabled={Boolean(lockedProfessionalId)}
+                className="bg-[#FDFBF9] text-[#49382E] px-3 py-2.5 rounded-xl border border-[#E8D9B5] outline-none focus:border-[#D4AF37] font-semibold disabled:opacity-70 disabled:cursor-not-allowed"
+              >
+                {effectiveProfessionals.map(prof => (
+                  <option key={prof.id} value={prof.id}>
+                    {prof.name}{prof.isOwner ? ' (Calendário Oficial)' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           <div className="flex flex-col gap-1.5">
             <label className="text-[10px] uppercase text-[#786C63] font-bold">Motivo do Bloqueio</label>
             <div className="grid grid-cols-3 gap-2">

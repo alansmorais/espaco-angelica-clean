@@ -99,6 +99,45 @@ export interface Appointment {
   gmailStatus?: 'enviado' | 'pendente' | 'falha' | 'simulado';
   gmailSentAt?: string;
   calendarEventId?: string;
+  professionalId?: string;
+  professionalName?: string;
+}
+
+export type AdminSessionRole = 'owner' | 'professional';
+
+export interface AdminSessionMeta {
+  role: AdminSessionRole;
+  professionalId: string;
+  professionalName?: string;
+  canViewOwnSummary?: boolean;
+}
+
+export interface ProfessionalProfile {
+  id: string;
+  name: string;
+  shortName: string;
+  role: string;
+  bio?: string;
+  avatarColor: string;
+  photoUrl?: string;
+  isOwner?: boolean;
+  active: boolean;
+  /** true = realiza todos os procedimentos ativos do catálogo; false = apenas os listados em serviceIds */
+  allServices: boolean;
+  serviceIds: string[];
+  /** Horário semanal e exceções individuais (para profissionais além da Angélica; Angélica usa o Horário Geral oficial). */
+  daySchedules?: DayScheduleConfig[];
+  dateOverrides?: DateScheduleOverride[];
+  /** Opcional para futura sincronização com Google Agenda próprio da profissional. */
+  googleCalendarId?: string;
+  /** Senha/PIN individual configurada pela titular (nunca exposta em endpoints públicos). */
+  accessPin?: string;
+  /** Indica se a profissional já possui senha individual salva no servidor. */
+  hasAccessPin?: boolean;
+  /** false (padrão) = vê apenas a própria agenda e bloqueios, sem nenhum dado financeiro; true = libera aba Meu Resumo somente com os próprios atendimentos. */
+  canViewOwnSummary?: boolean;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface PaymentConfig {

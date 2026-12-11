@@ -8,7 +8,9 @@ import { fileURLToPath } from 'node:url';
 
 import {
   MIN_PUBLIC_BOOKING_LEAD_MINUTES,
+  ANGELINA_PUBLIC_BOOKING_LEAD_MINUTES,
   MIN_PUBLIC_BOOKING_LEAD_ERROR,
+  getPublicBookingLeadMinutesForProfessional,
   isSlotMeetingMinimumLeadTime
 } from '../../src/services/agendaAvailabilityService.ts';
 
@@ -214,49 +216,58 @@ function createLeadTimeCodeGsHarness(pinnedNow) {
   return { context, post, adminToken: loginRes.token, appointmentsSheet };
 }
 
-test('Frontend: antecedência mínima de 1 hora bloqueia 09:00 às 08:45 e libera a partir de 09:45', () => {
-  assert.equal(MIN_PUBLIC_BOOKING_LEAD_MINUTES, 60);
-  assert.match(MIN_PUBLIC_BOOKING_LEAD_ERROR, /1 hora de antecedência/i);
+test('Frontend: antecedência mínima de 30 minutos para Angélica e agendamento direto (0 min) para Angelina', () => {
+  assert.equal(MIN_PUBLIC_BOOKING_LEAD_MINUTES, 30);
+  assert.equal(ANGELINA_PUBLIC_BOOKING_LEAD_MINUTES, 0);
+  assert.equal(getPublicBookingLeadMinutesForProfessional('angelica'), 30);
+  assert.equal(getPublicBookingLeadMinutesForProfessional(''), 30);
+  assert.equal(getPublicBookingLeadMinutesForProfessional('angelina'), 0);
+  assert.match(MIN_PUBLIC_BOOKING_LEAD_ERROR, /30 minutos de antecedência/i);
 
   const now0845 = { dateIso: '2026-12-10', minutesOfDay: 8 * 60 + 45 };
 
-  // Mesmo dia: passado e < 60 min devem bloquear
-  assert.equal(isSlotMeetingMinimumLeadTime('2026-12-10', '08:00', now0845), false);
-  assert.equal(isSlotMeetingMinimumLeadTime('2026-12-10', '08:45', now0845), false);
-  assert.equal(isSlotMeetingMinimumLeadTime('2026-12-10', '09:00', now0845), false, '08:45 -> 09:00 (+15 min) deve bloquear');
-  assert.equal(isSlotMeetingMinimumLeadTime('2026-12-10', '09:30', now0845), false, '08:45 -> 09:30 (+45 min) deve bloquear');
-  assert.equal(isSlotMeetingMinimumLeadTime('2026-12-10', '09:44', now0845), false, '08:45 -> 09:44 (+59 min) deve bloquear');
+  // Angélica (30 min): passado e < 30 min devem bloquear; >= 30 min libera
+  assert.equal(isSlotMeetingMinimumLeadTime('2026-12-10', '08:00', now0845, 30), false);
+  assert.equal(isSlotMeetingMinimumLeadTime('2026-12-10', '08:45', now0845, 30), false);
+  assert.equal(isSlotMeetingMinimumLeadTime('2026-12-10', '09:00', now0845, 30), false, 'Angélica 08:45 -> 09:00 (+15 min) deve bloquear');
+  assert.equal(isSlotMeetingMinimumLeadTime('2026-12-10', '09:14', now0845, 30), false, 'Angélica 08:45 -> 09:14 (+29 min) deve bloquear');
+  assert.equal(isSlotMeetingMinimumLeadTime('2026-12-10', '09:15', now0845, 30), true, 'Angélica 08:45 -> 09:15 (+30 min exatos) deve liberar');
+  assert.equal(isSlotMeetingMinimumLeadTime('2026-12-10', '09:30', now0845, 30), true, 'Angélica 08:45 -> 09:30 (+45 min) deve liberar');
 
-  // Mesmo dia: >= 60 min deve liberar
-  assert.equal(isSlotMeetingMinimumLeadTime('2026-12-10', '09:45', now0845), true, '08:45 -> 09:45 (+60 min exatos) deve liberar');
-  assert.equal(isSlotMeetingMinimumLeadTime('2026-12-10', '10:00', now0845), true, '08:45 -> 10:00 (+75 min) deve liberar');
+  // Angelina (direto / 0 min): passado bloqueia, mas 08:50 e 09:00 liberam direto
+  assert.equal(isSlotMeetingMinimumLeadTime('2026-12-10', '08:30', now0845, 0), false, 'Angelina horário passado bloqueia');
+  assert.equal(isSlotMeetingMinimumLeadTime('2026-12-10', '08:45', now0845, 0), false, 'Angelina horário atual exato bloqueia');
+  assert.equal(isSlotMeetingMinimumLeadTime('2026-12-10', '08:50', now0845, 0), true, 'Angelina 08:45 -> 08:50 (+5 min) libera direto');
+  assert.equal(isSlotMeetingMinimumLeadTime('2026-12-10', '09:00', now0845, 0), true, 'Angelina 08:45 -> 09:00 (+15 min) libera direto');
 
   // Data passada bloqueia, data futura libera
-  assert.equal(isSlotMeetingMinimumLeadTime('2026-12-09', '15:00', now0845), false);
-  assert.equal(isSlotMeetingMinimumLeadTime('2026-12-11', '07:00', now0845), true);
-  assert.equal(isSlotMeetingMinimumLeadTime('2026-12-15', '07:00', now0845), true);
+  assert.equal(isSlotMeetingMinimumLeadTime('2026-12-09', '15:00', now0845, 30), false);
+  assert.equal(isSlotMeetingMinimumLeadTime('2026-12-09', '15:00', now0845, 0), false);
+  assert.equal(isSlotMeetingMinimumLeadTime('2026-12-11', '07:00', now0845, 30), true);
+  assert.equal(isSlotMeetingMinimumLeadTime('2026-12-15', '07:00', now0845, 30), true);
 
-  // Virada de meia-noite: 23:30 hoje -> 00:15 amanhã (+45 min) bloqueia, 00:30 (+60 min) libera
-  const now2330 = { dateIso: '2026-12-10', minutesOfDay: 23 * 60 + 30 };
-  assert.equal(isSlotMeetingMinimumLeadTime('2026-12-11', '00:15', now2330), false);
-  assert.equal(isSlotMeetingMinimumLeadTime('2026-12-11', '00:30', now2330), true);
-  assert.equal(isSlotMeetingMinimumLeadTime('2026-12-11', '07:00', now2330), true);
+  // Virada de meia-noite: 23:45 hoje -> 00:00 amanhã (+15 min) bloqueia para Angélica (30m) e libera para Angelina (direto)
+  const now2345 = { dateIso: '2026-12-10', minutesOfDay: 23 * 60 + 45 };
+  assert.equal(isSlotMeetingMinimumLeadTime('2026-12-11', '00:00', now2345, 30), false);
+  assert.equal(isSlotMeetingMinimumLeadTime('2026-12-11', '00:15', now2345, 30), true);
+  assert.equal(isSlotMeetingMinimumLeadTime('2026-12-11', '00:00', now2345, 0), true);
 });
 
-test('BookingWizard: usa validação de 1 hora mínima, rótulo Mín. 1h e revalidação no envio', () => {
+test('BookingWizard: usa validação por profissional (30 min Angélica, direto Angelina) e revalidação no envio', () => {
   const wizardSource = fs.readFileSync(path.join(rootDir, 'src/components/BookingWizard.tsx'), 'utf8');
+  assert.ok(wizardSource.includes('getPublicBookingLeadMinutesForProfessional'));
   assert.ok(wizardSource.includes('isSlotMeetingMinimumLeadTime'));
-  assert.ok(wizardSource.includes('MIN_PUBLIC_BOOKING_LEAD_MINUTES'));
   assert.ok(wizardSource.includes('MIN_PUBLIC_BOOKING_LEAD_ERROR'));
-  assert.ok(wizardSource.includes('Antecedência mínima de 1 hora'));
-  assert.ok(wizardSource.includes("'Mín. 1h'"));
+  assert.ok(wizardSource.includes('Antecedência mínima de'));
+  assert.ok(wizardSource.includes('Agendamento direto liberado'));
+  assert.ok(wizardSource.includes('Mín. ${requiredLeadMinutes}m'));
   assert.ok(wizardSource.includes("dispatchResult.code === 'MIN_LEAD_TIME_NOT_MET'"));
 });
 
-test('Apps Script: bloqueia agendamento público com menos de 1 hora (08:45 -> 09:00), libera >= 1 hora e permite encaixe administrativo', () => {
+test('Apps Script: bloqueia Angélica < 30 min (09:45 -> 10:00), libera >= 30 min (10:15), libera Angelina direto (10:00) e permite encaixe administrativo', () => {
   const { post, adminToken, appointmentsSheet } = createLeadTimeCodeGsHarness({
     dateKey: '2026-12-10',
-    minutesOfDay: 8 * 60 + 45 // 08:45 em São Paulo
+    minutesOfDay: 9 * 60 + 45 // 09:45 em São Paulo (dentro do expediente de ambas)
   });
   const baseRows = appointmentsSheet._rows.length;
 
@@ -270,56 +281,68 @@ test('Apps Script: bloqueia agendamento público com menos de 1 hora (08:45 -> 0
     serviceTitle: 'Manicure Tradicional',
     servicePrice: 'R$ 45,00',
     date: '2026-12-10',
-    time: '09:00',
+    time: '10:00',
     depositAmount: 18,
     paymentMode: 'sinal_40',
     appointmentLocation: 'salon',
+    professionalId: 'angelica',
     isE2ETest: true,
     ...overrides
   });
 
-  // 1. Cliente pública tentando 09:00 às 08:45 (+15 min) -> BLOQUEADO
-  const tooSoon15 = post(makePayload({ time: '09:00' }));
+  // 1. Cliente pública com Angélica tentando 10:00 às 09:45 (+15 min) -> BLOQUEADO (< 30 min)
+  const tooSoon15 = post(makePayload({ time: '10:00', professionalId: 'angelica' }));
   assert.equal(tooSoon15.status, 'error');
   assert.equal(tooSoon15.persisted, false);
   assert.equal(tooSoon15.conflict, true);
   assert.equal(tooSoon15.code, 'MIN_LEAD_TIME_NOT_MET');
-  assert.match(tooSoon15.message, /1 hora de antecedência/i);
+  assert.match(tooSoon15.message, /30 minutos de antecedência/i);
   assert.equal(appointmentsSheet._rows.length, baseRows);
 
-  // 2. Cliente pública tentando 09:30 às 08:45 (+45 min) -> BLOQUEADO
-  const tooSoon45 = post(makePayload({ time: '09:30' }));
-  assert.equal(tooSoon45.status, 'error');
-  assert.equal(tooSoon45.code, 'MIN_LEAD_TIME_NOT_MET');
-  assert.equal(appointmentsSheet._rows.length, baseRows);
-
-  // 3. Cliente pública tentando 09:45 às 08:45 (+60 min exatos) -> PERMITIDO
-  const allowed60 = post(makePayload({ time: '09:45' }));
-  assert.equal(allowed60.status, 'success', allowed60.message);
-  assert.equal(allowed60.persisted, true);
+  // 2. Cliente pública com Angélica tentando 10:15 às 09:45 (+30 min exatos) -> PERMITIDO
+  const allowed30 = post(makePayload({ time: '10:15', professionalId: 'angelica' }));
+  assert.equal(allowed30.status, 'success', allowed30.message);
+  assert.equal(allowed30.persisted, true);
   assert.equal(appointmentsSheet._rows.length, baseRows + 1);
 
-  // 4. Encaixe manual administrativo (Angélica autenticada) às 09:00 (+15 min) -> PERMITIDO
+  // 3. Cliente pública com Angelina tentando 10:00 às 09:45 (+15 min) -> PERMITIDO DIRETO!
+  const angelinaDirect = post(makePayload({ time: '10:00', professionalId: 'angelina' }));
+  assert.equal(angelinaDirect.status, 'success', angelinaDirect.message);
+  assert.equal(angelinaDirect.persisted, true);
+  assert.equal(appointmentsSheet._rows.length, baseRows + 2);
+
+  // 4. Cliente pública com Angelina tentando horário JÁ PASSADO (09:30 às 09:45) -> BLOQUEADO
+  const angelinaPast = post(makePayload({ time: '09:30', professionalId: 'angelina' }));
+  assert.equal(angelinaPast.status, 'error');
+  assert.equal(angelinaPast.code, 'MIN_LEAD_TIME_NOT_MET');
+  assert.equal(appointmentsSheet._rows.length, baseRows + 2);
+
+  // 5. Encaixe manual administrativo (Angélica autenticada) às 10:00 (+15 min) -> PERMITIDO
   const adminWalkIn = post(makePayload({
-    time: '09:00',
+    time: '10:00',
+    professionalId: 'angelica',
     status: 'confirmado',
     adminOverride: true,
+    allowClientOverlap: true,
     token: adminToken
   }));
   assert.equal(adminWalkIn.status, 'success', adminWalkIn.message);
   assert.equal(adminWalkIn.persisted, true);
-  assert.equal(appointmentsSheet._rows.length, baseRows + 2);
+  assert.equal(appointmentsSheet._rows.length, baseRows + 3);
 });
 
-test('Apps Script: respeita virada de meia-noite na antecedência mínima de 1 hora', () => {
+test('Apps Script: respeita virada de meia-noite na antecedência de 30 minutos (Angélica) e direto (Angelina)', () => {
   const { context } = createLeadTimeCodeGsHarness({
     dateKey: '2026-12-10',
-    minutesOfDay: 23 * 60 + 30 // 23:30
+    minutesOfDay: 23 * 60 + 45 // 23:45
   });
 
-  const block0015 = context.validatePublicMinimumLeadTime_('2026-12-11', '00:15', 60);
-  assert.equal(block0015.allowed, false);
+  const block0000 = context.validatePublicMinimumLeadTime_('2026-12-11', '00:00', 30);
+  assert.equal(block0000.allowed, false);
 
-  const allow0030 = context.validatePublicMinimumLeadTime_('2026-12-11', '00:30', 60);
-  assert.equal(allow0030.allowed, true);
+  const allow0015 = context.validatePublicMinimumLeadTime_('2026-12-11', '00:15', 30);
+  assert.equal(allow0015.allowed, true);
+
+  const allowAngelina0000 = context.validatePublicMinimumLeadTime_('2026-12-11', '00:00', 0);
+  assert.equal(allowAngelina0000.allowed, true);
 });

@@ -119,13 +119,31 @@ export function getSaoPauloNowParts(now: Date = new Date()): { dateIso: string; 
   };
 }
 
-export const MIN_PUBLIC_BOOKING_LEAD_MINUTES = 60;
+export const MIN_PUBLIC_BOOKING_LEAD_MINUTES = 30;
+export const ANGELINA_PUBLIC_BOOKING_LEAD_MINUTES = 0;
 
 export const MIN_PUBLIC_BOOKING_LEAD_ERROR =
-  'Agendamentos online exigem pelo menos 1 hora de antecedência. Por favor, escolha um horário mais tarde ou outra data.';
+  'Agendamentos online com a Angélica exigem pelo menos 30 minutos de antecedência. Por favor, escolha um horário mais tarde ou outra data.';
+
+export const PAST_SLOT_BOOKING_ERROR =
+  'Este horário já passou. Por favor, escolha um horário futuro ou outra data.';
 
 /**
- * Verifica se o horário selecionado respeita a antecedência mínima (padrão: 60 minutos)
+ * Regra oficial de antecedência mínima por profissional no agendamento online:
+ * - Angélica (titular): mínimo de 30 minutos de antecedência.
+ * - Angelina: agendamento direto (0 min — bloqueia apenas horários já passados).
+ */
+export function getPublicBookingLeadMinutesForProfessional(professionalId?: string | null): number {
+  const norm = String(professionalId || '').trim().toLowerCase();
+  if (norm === 'angelina') {
+    return ANGELINA_PUBLIC_BOOKING_LEAD_MINUTES;
+  }
+  return MIN_PUBLIC_BOOKING_LEAD_MINUTES;
+}
+
+/**
+ * Verifica se o horário selecionado respeita a antecedência mínima (30 min para Angélica;
+ * direto / 0 min para Angelina, bloqueando apenas horários já passados <= agora)
  * em relação ao horário oficial do estúdio (America/Sao_Paulo), inclusive virada de meia-noite.
  */
 export function isSlotMeetingMinimumLeadTime(
@@ -151,6 +169,9 @@ export function isSlotMeetingMinimumLeadTime(
   if (dayDiff > 1) return true;
 
   const minutesUntilSlot = dayDiff * 1440 + slotMinutes - nowParts.minutesOfDay;
+  if (minLeadMinutes <= 0) {
+    return minutesUntilSlot > 0;
+  }
   return minutesUntilSlot >= minLeadMinutes;
 }
 

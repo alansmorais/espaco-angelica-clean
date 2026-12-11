@@ -1,4 +1,4 @@
-import { Appointment, Service, FinishingAddon, ClientProfile, StudioAddressConfig, BlacklistEntry, WhatsAppConfig, PaymentConfig, RecurrenceConfig } from '../types';
+import { Appointment, Service, FinishingAddon, ClientProfile, StudioAddressConfig, BlacklistEntry, WhatsAppConfig, PaymentConfig, RecurrenceConfig, ProfessionalProfile } from '../types';
 import { normalizeAdditionalServiceIds } from './addonService';
 import { expandRecurringAppointments } from './recurrenceService';
 import {
@@ -51,6 +51,8 @@ export interface EmailNotificationPayload {
   nailCondition?: string;
   notes?: string;
   recurrence?: RecurrenceConfig;
+  professionalId?: string;
+  professionalName?: string;
   timestamp: string;
   isTest?: boolean;
 }
@@ -178,6 +180,8 @@ export function buildPreBookingEmailPayload(apt: Appointment): EmailNotification
       apt.customRequest ? `Pedido personalizado (confirmar preço): ${apt.customRequest}` : ''
     ].filter(Boolean).join('\n') || undefined,
     recurrence: apt.recurrence,
+    professionalId: apt.professionalId || undefined,
+    professionalName: apt.professionalName || undefined,
     timestamp: new Date().toISOString(),
     isTest
   };
@@ -508,22 +512,43 @@ export async function submitManualBooking(
 export interface AdminSessionResult {
   success: boolean;
   token?: string;
+  role?: 'owner' | 'professional';
+  professionalId?: string;
+  professionalName?: string;
+  canViewOwnSummary?: boolean;
   error?: string;
   statusCode?: number;
 }
 
-export async function createAdminSession(password: string): Promise<AdminSessionResult> {
+export async function createAdminSession(
+  password: string,
+  professionalId?: string
+): Promise<AdminSessionResult> {
   try {
     const url = getNotificationWebhookUrl();
     if (!url) return { success: false, error: 'URL do Google Apps Script não configurada.' };
+    const payload: Record<string, any> = { action: 'createAdminSession', password };
+    if (professionalId && professionalId.trim() && professionalId.trim() !== 'angelica') {
+      payload.professionalId = professionalId.trim();
+    }
     const response = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8', Accept: 'application/json' },
-      body: JSON.stringify({ action: 'createAdminSession', password })
+      body: JSON.stringify(payload)
     });
     const data = await response.json().catch(() => ({}));
     if (response.ok && data?.status === 'success' && typeof data.token === 'string' && data.token.length > 0) {
-      return { success: true, token: data.token, statusCode: response.status };
+      return {
+        success: true,
+        token: data.token,
+        role: data.role === 'professional' ? 'professional' : 'owner',
+        professionalId: typeof data.professionalId === 'string' && data.professionalId.trim()
+          ? data.professionalId.trim()
+          : 'angelica',
+        professionalName: typeof data.professionalName === 'string' ? data.professionalName : undefined,
+        canViewOwnSummary: data.canViewOwnSummary === true,
+        statusCode: response.status
+      };
     }
     return { success: false, error: data?.message || 'Falha ao autenticar no Google Apps Script.', statusCode: response.status };
   } catch (error: any) {
@@ -550,6 +575,9 @@ export interface PublicAvailabilityResult {
   success: boolean;
   appointments: Appointment[];
   blockedDates: string[];
+  blockedDatesByProfessional?: Record<string, string[]>;
+  scheduleBlocks?: SavedScheduleBlock[];
+  professionals?: ProfessionalProfile[];
   updatedAt?: string;
   weeklySchedule?: Record<string, any> | null;
   error?: string;
@@ -575,30 +603,68 @@ export async function fetchPublicAvailability(): Promise<PublicAvailabilityResul
       date: String(slot.date || ''),
       time: String(slot.time || ''),
       serviceDuration: String(slot.serviceDuration || ''),
-      status: String(slot.status || 'pendente_pix') as Appointment['status']
+      status: String(slot.status || 'pendente_pix') as Appointment['status'],
+      professionalId: slot.professionalId ? String(slot.professionalId) : 'angelica'
     } as Appointment));
     const blockedDates = new Set<string>((Array.isArray(data.blockedDates) ? data.blockedDates : []).map(String));
+    const blockedDatesByProfessional: Record<string, Set<string>> = {};
+    const addBlockedForProf = (profId: string, d: string) => {
+      const key = String(profId || 'angelica').trim().toLowerCase() || 'angelica';
+      if (!blockedDatesByProfessional[key]) blockedDatesByProfessional[key] = new Set<string>();
+      blockedDatesByProfessional[key].add(d);
+    };
+    if (data.blockedDatesByProfessional && typeof data.blockedDatesByProfessional === 'object') {
+      Object.entries(data.blockedDatesByProfessional).forEach(([profId, list]) => {
+        if (Array.isArray(list)) {
+          list.forEach(d => addBlockedForProf(profId, String(d)));
+        }
+      });
+    } else {
+      blockedDates.forEach(d => addBlockedForProf('angelica', d));
+    }
+
+    const scheduleBlocks: SavedScheduleBlock[] = [];
     if (Array.isArray(data.scheduleBlocks)) {
       data.scheduleBlocks.forEach((block: any) => {
         if (block?.active !== false && block?.date) {
+          const profId = String(block.professionalId || 'angelica').trim().toLowerCase() || 'angelica';
+          scheduleBlocks.push({
+            id: String(block.id || ''),
+            date: String(block.date),
+            allDay: block.allDay === true,
+            startTime: block.startTime ? String(block.startTime) : undefined,
+            endTime: block.endTime ? String(block.endTime) : undefined,
+            reason: block.reason ? String(block.reason) : undefined,
+            active: true,
+            professionalId: profId
+          });
           if (block.allDay === true) {
-            blockedDates.add(String(block.date));
+            if (profId === 'angelica') blockedDates.add(String(block.date));
+            addBlockedForProf(profId, String(block.date));
           } else if (block.startTime && block.endTime) {
             appointments.push({
               id: `block-${block.id || block.date + '-' + block.startTime}`,
               date: String(block.date),
               time: `${block.startTime} às ${block.endTime}`,
               serviceDuration: '30 min',
-              status: 'bloqueado'
+              status: 'bloqueado',
+              professionalId: profId
             } as Appointment);
           }
         }
       });
     }
+    const normalizedBlockedByProf: Record<string, string[]> = {};
+    Object.entries(blockedDatesByProfessional).forEach(([k, setVal]) => {
+      normalizedBlockedByProf[k] = Array.from(setVal);
+    });
     return {
       success: true,
       appointments,
       blockedDates: Array.from(blockedDates),
+      blockedDatesByProfessional: normalizedBlockedByProf,
+      scheduleBlocks,
+      professionals: Array.isArray(data.professionals) ? (data.professionals as ProfessionalProfile[]) : undefined,
       updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : undefined,
       weeklySchedule: data.weeklySchedule && typeof data.weeklySchedule === 'object' ? data.weeklySchedule : null
     };
@@ -861,6 +927,7 @@ export interface SavedScheduleBlock {
   endTime?: string;
   reason?: string;
   active?: boolean;
+  professionalId?: string;
 }
 
 export interface RemoteScheduleConfig {
@@ -966,8 +1033,8 @@ export async function fetchRemoteAppSettings(authToken?: string): Promise<Remote
 }
 
 export async function saveRemoteAppSetting(
-  settingKey: 'STUDIO_ADDRESS' | 'BLACKLIST' | 'WHATSAPP_CONFIG' | 'PAYMENT_CONFIG',
-  value: StudioAddressConfig | BlacklistEntry[] | WhatsAppConfig | PaymentConfig | Record<string, unknown>,
+  settingKey: 'STUDIO_ADDRESS' | 'BLACKLIST' | 'WHATSAPP_CONFIG' | 'PAYMENT_CONFIG' | 'PROFESSIONALS_CONFIG',
+  value: StudioAddressConfig | BlacklistEntry[] | WhatsAppConfig | PaymentConfig | ProfessionalProfile[] | Record<string, unknown>,
   authToken?: string
 ): Promise<{ success: boolean; error?: string }> {
   try {
@@ -977,6 +1044,26 @@ export async function saveRemoteAppSetting(
       : { success: false, error: data.message || 'Apps Script não confirmou a gravação da configuração.' };
   } catch (error: any) {
     return { success: false, error: error?.message || 'Falha ao salvar configuração na planilha oficial.' };
+  }
+}
+
+export async function fetchPublicProfessionals(): Promise<{ success: boolean; professionals?: ProfessionalProfile[]; error?: string }> {
+  try {
+    const endpoint = getNotificationWebhookUrl();
+    if (!endpoint) return { success: false, error: 'URL do Google Apps Script não configurada.' };
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8', Accept: 'application/json' },
+      body: JSON.stringify({ action: 'getPublicProfessionals' }),
+      cache: 'no-store'
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || data?.status !== 'success' || !Array.isArray(data.professionals)) {
+      return { success: false, error: data?.message || 'Lista de profissionais indisponível no backend atual.' };
+    }
+    return { success: true, professionals: data.professionals as ProfessionalProfile[] };
+  } catch (error: any) {
+    return { success: false, error: error?.message || 'Falha ao carregar profissionais.' };
   }
 }
 

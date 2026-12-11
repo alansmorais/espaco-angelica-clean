@@ -227,7 +227,9 @@ export function mergeAvailabilityWithAdminAppointments(
       clientName: existingAdmin.clientName || slot.clientName,
       serviceTitle: existingAdmin.serviceTitle || slot.serviceTitle,
       serviceDuration: slot.serviceDuration || existingAdmin.serviceDuration,
-      recurrence: existingAdmin.recurrence || slot.recurrence
+      recurrence: existingAdmin.recurrence || slot.recurrence,
+      professionalId: slot.professionalId || existingAdmin.professionalId,
+      professionalName: slot.professionalName || existingAdmin.professionalName
     };
   });
 }
@@ -243,6 +245,7 @@ export function findRealClientOverlaps(params: {
   appointments?: Appointment[];
   excludeAppointmentId?: string;
   seriesId?: string;
+  professionalId?: string;
 }): AdminClientOverlapConflict[] {
   const {
     dates,
@@ -250,9 +253,11 @@ export function findRealClientOverlaps(params: {
     durationMinutes,
     appointments = [],
     excludeAppointmentId,
-    seriesId
+    seriesId,
+    professionalId
   } = params;
 
+  const targetProfId = professionalId ? String(professionalId).trim().toLowerCase() : '';
   const startMinutes = timeToMinutes(time);
   if (startMinutes === null || !durationMinutes || durationMinutes <= 0) {
     return [];
@@ -268,6 +273,10 @@ export function findRealClientOverlaps(params: {
       if (excludeAppointmentId && apt.id === excludeAppointmentId) continue;
       if (seriesId && apt.recurrence?.seriesId === seriesId) continue;
       if (!isRealScheduledClientAppointment(apt)) continue;
+      if (targetProfId) {
+        const aptProfId = String(apt.professionalId || 'angelica').trim().toLowerCase();
+        if (aptProfId !== targetProfId) continue;
+      }
       if (!areDatesEqual(apt.date, normalizedDate)) continue;
 
       const aptStart = timeToMinutes(apt.time);

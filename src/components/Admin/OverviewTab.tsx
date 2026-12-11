@@ -1,9 +1,14 @@
 import React, { useMemo, useState } from 'react';
-import { Appointment, FinishingAddon, Service } from '../../types';
+import { Appointment, FinishingAddon, Service, ProfessionalProfile } from '../../types';
 import { formatBRL } from '../../services/notificationTemplates';
 import { resolveAppointmentFinancialSummary } from '../../services/appointmentPriceService';
 import { computeFinancialSummary, DEFAULT_FINANCIAL_PERIOD } from '../../services/financialSummaryService';
 import { groupAppointmentsIntoCombos } from '../../services/appointmentComboService';
+import {
+  filterAppointmentsByProfessional,
+  getProfessionalShortName,
+  resolveAppointmentProfessionalId
+} from '../../services/professionalService';
 import { OverviewCalendar } from './OverviewCalendar';
 import { EditAppointmentModal, EditAppointmentSaveOptions } from '../Modals/EditAppointmentModal';
 import { EditBlockModal } from '../Modals/EditBlockModal';
@@ -11,12 +16,13 @@ import { EditBlockModal } from '../Modals/EditBlockModal';
 interface OverviewTabProps {
   onOpenManualBooking: () => void;
   onNavigateToTab: (tab: any) => void;
-  onOpenAgendaForDate?: (dateIso?: string) => void;
+  onOpenAgendaForDate?: (dateIso?: string, professionalId?: string) => void;
   onSelectAppointmentForReview: (clientName: string) => void;
   todayAppointments: Appointment[];
   allAppointments: Appointment[];
   services?: Service[];
   addons?: FinishingAddon[];
+  professionals?: ProfessionalProfile[];
   onSaveAppointment: (appointment: Appointment, options?: EditAppointmentSaveOptions) => Promise<void> | void;
   onSaveEditedBlock?: (updatedBlock: Appointment) => Promise<void> | void;
   onDeleteAppointment: (appointment: Appointment) => Promise<void> | void;
@@ -31,26 +37,34 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
   allAppointments,
   services = [],
   addons = [],
+  professionals = [],
   onSaveAppointment,
   onSaveEditedBlock,
   onDeleteAppointment
 }) => {
   const [editingAppointment, setEditingAppointment] = useState<Appointment | null>(null);
   const [editingBlock, setEditingBlock] = useState<Appointment | null>(null);
+  const [selectedProfFilter, setSelectedProfFilter] = useState<string>('all');
+
+  const showProfBadges = professionals.length >= 2;
+  const profById = new Map(professionals.map(p => [p.id, p]));
+  const scopedTodayAppointments = selectedProfFilter === 'all'
+    ? todayAppointments
+    : filterAppointmentsByProfessional(todayAppointments, selectedProfFilter);
 
   const startEditing = (apt: Appointment) => {
     setEditingAppointment(apt);
   };
 
-  // Real dynamic metrics calculated from actual appointments (grouped into combos for display & counts)
+  // Real dynamic metrics calculated from actual appointments (grouped into combos & scoped to selected professional)
   const todayGroups = useMemo(
-    () => groupAppointmentsIntoCombos(todayAppointments, services, addons),
-    [todayAppointments, services, addons]
+    () => groupAppointmentsIntoCombos(scopedTodayAppointments, services, addons),
+    [scopedTodayAppointments, services, addons]
   );
-  const confirmedAppointments = todayAppointments.filter(
+  const confirmedAppointments = scopedTodayAppointments.filter(
     a => a.status === 'confirmado' || a.status === 'concluido' || a.depositStatus === 'liquidado'
   );
-  const pendingPixAppointments = todayAppointments.filter(
+  const pendingPixAppointments = scopedTodayAppointments.filter(
     a => a.status === 'pendente_pix' || a.depositStatus === 'pendente'
   );
   const confirmedGroups = useMemo(
@@ -75,7 +89,9 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
     allAppointments,
     services,
     addons,
-    DEFAULT_FINANCIAL_PERIOD
+    DEFAULT_FINANCIAL_PERIOD,
+    undefined,
+    selectedProfFilter
   );
 
   const pendingPixSum = pendingPixGroups.reduce((acc, g) => {
@@ -84,7 +100,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
 
   // Group appointments by procedure
   const procedureCounts: Record<string, number> = {};
-  todayAppointments.forEach(a => {
+  scopedTodayAppointments.forEach(a => {
     procedureCounts[a.serviceTitle] = (procedureCounts[a.serviceTitle] || 0) + 1;
   });
   const procedureEntries = Object.entries(procedureCounts);
@@ -141,9 +157,12 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
         appointments={allAppointments}
         services={services}
         addons={addons}
-        onOpenAgenda={(dateIso) => {
+        professionals={professionals}
+        selectedProfessionalFilter={selectedProfFilter}
+        onSelectProfessionalFilter={setSelectedProfFilter}
+        onOpenAgenda={(dateIso, professionalId) => {
           if (onOpenAgendaForDate) {
-            onOpenAgendaForDate(dateIso);
+            onOpenAgendaForDate(dateIso, professionalId);
           } else {
             onNavigateToTab('agenda-bloqueios');
           }
@@ -296,6 +315,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
               ) : (
                 todayGroups.map(group => {
                   const apt = group.primary;
+                  const aptProf = profById.get(resolveAppointmentProfessionalId(apt));
                   return (
                   <div
                     key={group.id}
@@ -311,6 +331,12 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                           <span className="font-syne text-base text-[#49382E] font-semibold truncate">
                             {group.clientName}
                           </span>
+                          {showProfBadges && aptProf && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white border border-[#E8D9B5] font-jakarta text-[10px] font-bold text-[#49382E]">
+                              <span className="w-2 h-2 rounded-full" style={{ backgroundColor: aptProf.avatarColor || '#D4AF37' }} />
+                              {getProfessionalShortName(aptProf)}
+                            </span>
+                          )}
                           {group.isCombo && (
                             <span className="px-2 py-0.5 rounded-full bg-[#FBF2D5] text-[#6B5000] font-jakarta text-[10px] font-bold border border-[#D4AF37]/60">
                               Combo • {group.procedureCount} proc.
@@ -498,13 +524,13 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                     <div className="flex justify-between font-jakarta text-xs text-[#49382E]">
                       <span className="truncate pr-2">{title}</span>
                       <span className="font-bold text-[#D4AF37]">
-                        {count} ({Math.round((count / todayAppointments.length) * 100)}%)
+                        {count} ({Math.round((count / Math.max(1, scopedTodayAppointments.length)) * 100)}%)
                       </span>
                     </div>
                     <div className="w-full bg-[#F7EFEA] h-1.5 rounded-full overflow-hidden border border-[#E8D9B5]">
                       <div
                         className="bg-[#D4AF37] h-full rounded-full"
-                        style={{ width: `${Math.round((count / todayAppointments.length) * 100)}%` }}
+                        style={{ width: `${Math.round((count / Math.max(1, scopedTodayAppointments.length)) * 100)}%` }}
                       />
                     </div>
                   </div>
@@ -523,6 +549,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
         }}
         services={services}
         addons={addons}
+        professionals={professionals}
       />
 
       <EditBlockModal

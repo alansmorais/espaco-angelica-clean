@@ -1,9 +1,13 @@
 import React, { useState } from 'react';
 import { BRAND_ASSETS } from '../../data/mockData';
+import { AdminSessionRole, ProfessionalProfile } from '../../types';
+import { canAccessTabForRole } from '../../services/professionalService';
 
 export type AdminTab =
   | 'visao-geral'
   | 'agenda-bloqueios'
+  | 'meu-resumo'
+  | 'equipe-profissionais'
   | 'confirmacao-sinais-pix'
   | 'gestao-clientes'
   | 'financeiro-servicos'
@@ -15,6 +19,13 @@ interface AdminSidebarProps {
   onSwitchToPublic: () => void;
   onLogout?: () => void;
   pendingPixCount?: number;
+  professionalsCount?: number;
+  maxProfessionals?: number;
+  sessionRole?: AdminSessionRole;
+  sessionProfessional?: ProfessionalProfile | null;
+  canViewOwnSummary?: boolean;
+  isPreviewSimulation?: boolean;
+  onExitPreviewSimulation?: () => void;
   isOpenMobile: boolean;
   onCloseMobile: () => void;
 }
@@ -25,29 +36,55 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
   onSwitchToPublic,
   onLogout,
   pendingPixCount = 0,
+  professionalsCount = 2,
+  maxProfessionals = 3,
+  sessionRole = 'owner',
+  sessionProfessional = null,
+  canViewOwnSummary = false,
+  isPreviewSimulation = false,
+  onExitPreviewSimulation,
   isOpenMobile,
   onCloseMobile
 }) => {
   const [studioOpen, setStudioOpen] = useState(true);
+  const isProfessionalMode = sessionRole === 'professional';
 
-  const navItems: { id: AdminTab; label: string; icon: string; badge?: string; badgeColor?: string }[] = [
-    { id: 'visao-geral', label: 'Visão Geral', icon: 'grid_view' },
-    { id: 'agenda-bloqueios', label: 'Agenda & Bloqueios', icon: 'calendar_today' },
-    {
-      id: 'confirmacao-sinais-pix',
-      label: 'Confirmação Sinais Pix',
-      icon: 'payments',
-      badge: pendingPixCount > 0 ? `${pendingPixCount} Pendente${pendingPixCount > 1 ? 's' : ''}` : undefined,
-      badgeColor: 'bg-[#93000a] text-[#ffdad6]'
-    },
-    {
-      id: 'gestao-clientes',
-      label: 'Gestão de Clientes',
-      icon: 'group'
-    },
-    { id: 'financeiro-servicos', label: 'Financeiro & Serviços', icon: 'diamond' },
-    { id: 'configuracoes', label: 'Horários & Configurações', icon: 'tune' }
-  ];
+  const allNavItems: { id: AdminTab; label: string; icon: string; badge?: string; badgeColor?: string }[] = isProfessionalMode
+    ? [
+        { id: 'agenda-bloqueios', label: 'Minha Agenda & Bloqueios', icon: 'calendar_today' },
+        ...(canViewOwnSummary
+          ? [{ id: 'meu-resumo' as AdminTab, label: 'Meu Resumo', icon: 'assessment' }]
+          : [])
+      ]
+    : [
+        { id: 'visao-geral', label: 'Visão Geral', icon: 'grid_view' },
+        { id: 'agenda-bloqueios', label: 'Agenda & Bloqueios', icon: 'calendar_today' },
+        {
+          id: 'equipe-profissionais',
+          label: 'Equipe & Profissionais',
+          icon: 'badge',
+          badge: `${professionalsCount}/${maxProfessionals}`,
+          badgeColor: 'bg-[#FBF2D5] text-[#3C2F00] border border-[#D4AF37]/50'
+        },
+        {
+          id: 'confirmacao-sinais-pix',
+          label: 'Confirmação Sinais Pix',
+          icon: 'payments',
+          badge: pendingPixCount > 0 ? `${pendingPixCount} Pendente${pendingPixCount > 1 ? 's' : ''}` : undefined,
+          badgeColor: 'bg-[#93000a] text-[#ffdad6]'
+        },
+        {
+          id: 'gestao-clientes',
+          label: 'Gestão de Clientes',
+          icon: 'group'
+        },
+        { id: 'financeiro-servicos', label: 'Financeiro & Serviços', icon: 'diamond' },
+        { id: 'configuracoes', label: 'Horários & Configurações', icon: 'tune' }
+      ];
+
+  const navItems = allNavItems.filter(item =>
+    canAccessTabForRole(item.id, sessionRole, canViewOwnSummary)
+  );
 
   return (
     <>
@@ -93,39 +130,53 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
             </button>
           </div>
 
-          {/* Studio Live Status Widget */}
+          {/* Studio Live Status Widget or Professional Privacy Badge */}
           <div className="px-4 py-3">
-            <div className="p-3 rounded-2xl bg-[#FDFBF9] flex items-center justify-between border border-[#E8D9B5] shadow-xs">
-              <div className="flex items-center gap-3">
-                <span className="relative flex h-2.5 w-2.5">
-                  {studioOpen && (
-                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#D4AF37] opacity-75" />
-                  )}
-                  <span
-                    className={`relative inline-flex rounded-full h-2.5 w-2.5 ${
-                      studioOpen ? 'bg-[#D4AF37]' : 'bg-[#786C63]'
-                    }`}
-                  />
-                </span>
-                <div className="flex flex-col">
-                  <span className="font-jakarta text-[10px] uppercase text-[#786C63] leading-none font-bold">
-                    Status
-                  </span>
-                  <span className="font-jakarta text-xs text-[#49382E] mt-1 font-semibold">
-                    {studioOpen ? 'Espaço Aberto' : 'Espaço Fechado'}
+            {isProfessionalMode ? (
+              <div className="p-3 rounded-2xl bg-emerald-50/70 border border-emerald-200 shadow-xs space-y-1.5">
+                <div className="flex items-center gap-2 text-emerald-800">
+                  <span className="material-symbols-outlined text-[16px]">verified_user</span>
+                  <span className="font-jakarta text-[10px] uppercase tracking-wider font-bold">
+                    Acesso Profissional Restrito
                   </span>
                 </div>
+                <p className="font-jakarta text-[11px] text-emerald-900/90 leading-snug">
+                  Somente sua agenda individual. Dados financeiros e clientes da Angélica ficam protegidos.
+                </p>
               </div>
+            ) : (
+              <div className="p-3 rounded-2xl bg-[#FDFBF9] flex items-center justify-between border border-[#E8D9B5] shadow-xs">
+                <div className="flex items-center gap-3">
+                  <span className="relative flex h-2.5 w-2.5">
+                    {studioOpen && (
+                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#D4AF37] opacity-75" />
+                    )}
+                    <span
+                      className={`relative inline-flex rounded-full h-2.5 w-2.5 ${
+                        studioOpen ? 'bg-[#D4AF37]' : 'bg-[#786C63]'
+                      }`}
+                    />
+                  </span>
+                  <div className="flex flex-col">
+                    <span className="font-jakarta text-[10px] uppercase text-[#786C63] leading-none font-bold">
+                      Status
+                    </span>
+                    <span className="font-jakarta text-xs text-[#49382E] mt-1 font-semibold">
+                      {studioOpen ? 'Espaço Aberto' : 'Espaço Fechado'}
+                    </span>
+                  </div>
+                </div>
 
-              <button
-                type="button"
-                onClick={() => setStudioOpen(!studioOpen)}
-                title="Alterar status de funcionamento"
-                className="h-7 w-7 rounded-full bg-[#FFFFFF] border border-[#E8D9B5] flex items-center justify-center text-[#786C63] hover:text-[#D4AF37] hover:bg-[#F7EFEA] transition-colors cursor-pointer shadow-xs"
-              >
-                <span className="material-symbols-outlined text-[16px]">more_vert</span>
-              </button>
-            </div>
+                <button
+                  type="button"
+                  onClick={() => setStudioOpen(!studioOpen)}
+                  title="Alterar status de funcionamento"
+                  className="h-7 w-7 rounded-full bg-[#FFFFFF] border border-[#E8D9B5] flex items-center justify-center text-[#786C63] hover:text-[#D4AF37] hover:bg-[#F7EFEA] transition-colors cursor-pointer shadow-xs"
+                >
+                  <span className="material-symbols-outlined text-[16px]">more_vert</span>
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Navigation Items */}
@@ -170,6 +221,20 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
 
         {/* Bottom Profile & Client Switcher */}
         <div className="p-4 flex flex-col gap-2.5 border-t border-[#E8D9B5]">
+          {isPreviewSimulation && onExitPreviewSimulation && (
+            <button
+              type="button"
+              onClick={() => {
+                onExitPreviewSimulation();
+                onCloseMobile();
+              }}
+              className="w-full flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl bg-[#D4AF37] hover:bg-[#E5C158] text-[#3C2F00] font-jakarta text-xs font-bold shadow-xs transition-all cursor-pointer"
+            >
+              <span className="material-symbols-outlined text-[16px]">arrow_back</span>
+              <span>Voltar para Painel da Angélica</span>
+            </button>
+          )}
+
           {/* Switch to Client View (keeps saved admin session active) */}
           <button
             type="button"
@@ -180,7 +245,7 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
             <span>Ver como Cliente</span>
           </button>
 
-          {onLogout && (
+          {onLogout && !isPreviewSimulation && (
             <button
               type="button"
               onClick={onLogout}
@@ -191,17 +256,36 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
             </button>
           )}
 
-          {/* Master Artist Profile card */}
+          {/* Active User Profile card */}
           <div className="p-3 rounded-2xl bg-[#FDFBF9] flex items-center gap-3 border border-[#E8D9B5] shadow-xs">
-            <div className="w-9 h-9 rounded-full bg-[#D4AF37] flex items-center justify-center text-[#3C2F00] font-syne text-sm font-bold shadow-xs">
-              A
-            </div>
+            {isProfessionalMode && sessionProfessional?.photoUrl ? (
+              <img
+                src={sessionProfessional.photoUrl}
+                alt={sessionProfessional.name}
+                referrerPolicy="no-referrer"
+                className="w-9 h-9 rounded-full object-cover border border-[#E8D9B5] shrink-0"
+              />
+            ) : (
+              <div
+                className="w-9 h-9 rounded-full flex items-center justify-center font-syne text-sm font-bold shadow-xs shrink-0"
+                style={{
+                  backgroundColor: isProfessionalMode
+                    ? sessionProfessional?.avatarColor || '#B76E79'
+                    : '#D4AF37',
+                  color: isProfessionalMode ? '#FFFFFF' : '#3C2F00'
+                }}
+              >
+                {isProfessionalMode
+                  ? (sessionProfessional?.name || 'P').charAt(0).toUpperCase()
+                  : 'A'}
+              </div>
+            )}
             <div className="flex flex-col min-w-0">
               <span className="font-jakarta text-xs text-[#49382E] truncate font-semibold">
-                Angelica do Carmo
+                {isProfessionalMode ? sessionProfessional?.name || 'Profissional' : 'Angelica do Carmo'}
               </span>
               <span className="font-jakarta text-[10px] text-[#D4AF37] uppercase tracking-wider font-bold">
-                Master Artist
+                {isProfessionalMode ? 'Agenda Individual' : 'Master Artist • Titular'}
               </span>
             </div>
           </div>

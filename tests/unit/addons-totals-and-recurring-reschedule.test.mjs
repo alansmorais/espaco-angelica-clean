@@ -11,6 +11,7 @@ import {
   countAdditionalServiceOccurrences,
   decrementAdditionalServiceId,
   getEligibleFinishingAddons,
+  getEligiblePublicDepilationAddons,
   incrementAdditionalServiceId,
   normalizeAdditionalServiceIds,
   sortByTitlePtBr
@@ -492,7 +493,7 @@ test('4. Caso Monique Hellen: remarcar Sessão 2 recorrente de 25/12 para 23/12 
   assert.equal(localAfterMove.find(a => a.id === 'apt-monique-1-rec-2')?.time, '19:00');
 });
 
-test('5. Wiring: admin libera todos os procedimentos em ordem alfabética, site público mantém apenas acabamentos, e edição recorrente inicia em "somente esta sessão"', () => {
+test('5. Wiring: admin libera todos os procedimentos em ordem alfabética, site público libera acabamentos + combos de depilação, e edição recorrente inicia em "somente esta sessão"', () => {
   const wizardSource = fs.readFileSync(path.join(repoRoot, 'src', 'components', 'BookingWizard.tsx'), 'utf8');
   const manualModalSource = fs.readFileSync(path.join(repoRoot, 'src', 'components', 'Modals', 'ManualBookingModal.tsx'), 'utf8');
   const editModalSource = fs.readFileSync(path.join(repoRoot, 'src', 'components', 'Modals', 'EditAppointmentModal.tsx'), 'utf8');
@@ -500,9 +501,12 @@ test('5. Wiring: admin libera todos os procedimentos em ordem alfabética, site 
   const overviewTabSource = fs.readFileSync(path.join(repoRoot, 'src', 'components', 'Admin', 'OverviewTab.tsx'), 'utf8');
   const calendarTabSource = fs.readFileSync(path.join(repoRoot, 'src', 'components', 'Admin', 'CalendarTab.tsx'), 'utf8');
 
-  // BookingWizard soma +30 min dos acabamentos mas não expõe catálogo completo como adicional (admin-only)
-  assert.ok(wizardSource.includes('calculateProcedureDuration(selectedService, [], additionalServices)'));
+  // BookingWizard soma duração real dos combos de depilação + 30 min dos acabamentos, sem permitir repetição (admin-only)
+  assert.ok(wizardSource.includes('getEligiblePublicDepilationAddons'));
+  assert.ok(wizardSource.includes('calculateProcedureDuration(selectedService, selectedDepilationAddons, selectedFinishingAddons)'));
+  assert.ok(wizardSource.includes('Depilação • Monte seu Combo (A–Z)'));
   assert.equal(wizardSource.includes('allowRepeatedCatalogServices'), false);
+  assert.equal(wizardSource.includes('setShowAdditionalServices(true)'), false);
 
   // Modais admin ordenam A-Z, permitem repetir procedimento e incluem +30 min
   assert.ok(manualModalSource.includes('sortByTitlePtBr'));
@@ -519,4 +523,59 @@ test('5. Wiring: admin libera todos os procedimentos em ordem alfabética, site 
   assert.ok(overviewTabSource.includes('resolveAppointmentFinancialSummary'));
   assert.ok(calendarTabSource.includes('resolveAppointmentFinancialSummary'));
   assert.ok(calendarTabSource.includes('Valor Total do Procedimento:'));
+});
+
+test('6. Site público: serviços de depilação aparecem como adicionais de combo (A–Z), respeitam profissional e somam tempo e preço no frontend e Apps Script', () => {
+  const catalog = [
+    { id: 'alongamento-fibra-slim', title: 'Alongamento na Fibra de Vidro', category: 'alongamento', price: 180, priceFormatted: 'R$ 180,00', duration: '2h', active: true, specs: [], description: '', note: '', imageUrl: '' },
+    { id: 'manicure-tradicional', title: 'Manicure Tradicional', category: 'manicure', price: 45, priceFormatted: 'R$ 45,00', duration: '45 min', active: true, specs: [], description: '', note: '', imageUrl: '' },
+    { id: 'depilacao-virilha-completa', title: 'Virilha Completa', category: 'depilacao', price: 70, priceFormatted: 'R$ 70,00', duration: '45min', active: true, specs: [], description: '', note: '', imageUrl: '' },
+    { id: 'depilacao-axilas', title: 'Axilas', category: 'depilacao', price: 20, priceFormatted: 'R$ 20,00', duration: '15min', active: true, specs: [], description: '', note: '', imageUrl: '' },
+    { id: 'depilacao-buco', title: 'Buço', category: 'depilacao', price: 12, priceFormatted: 'R$ 12,00', duration: '15min', active: true, specs: [], description: '', note: '', imageUrl: '' },
+    { id: 'depilacao-inativa', title: 'Inativa', category: 'depilacao', price: 10, priceFormatted: 'R$ 10,00', duration: '15min', active: false, specs: [], description: '', note: '', imageUrl: '' }
+  ];
+
+  // Quando principal é Virilha Completa: lista Axilas e Buço (A-Z), exclui a própria Virilha e exclui inativos/não-depilação
+  const depForVirilha = getEligiblePublicDepilationAddons(catalog[2], catalog, { allServices: true });
+  assert.deepEqual(depForVirilha.map(s => s.id), ['depilacao-axilas', 'depilacao-buco']);
+
+  // Quando principal é Alongamento: lista todas as 3 depilações ativas (A-Z), nunca Manicure
+  const depForAlong = getEligiblePublicDepilationAddons(catalog[0], catalog, { allServices: true });
+  assert.deepEqual(depForAlong.map(s => s.id), ['depilacao-axilas', 'depilacao-buco', 'depilacao-virilha-completa']);
+
+  // Quando profissional não faz depilação (allServices: false apenas Manicure): retorna []
+  const depForManicureOnlyProf = getEligiblePublicDepilationAddons(catalog[1], catalog, {
+    allServices: false,
+    serviceIds: ['manicure-tradicional']
+  });
+  assert.deepEqual(depForManicureOnlyProf, []);
+
+  // Soma duração: Virilha (45min) + Axilas (15min) + Buço (15min) = 75min
+  const comboDur = calculateProcedureDuration(catalog[2], depForVirilha, []);
+  assert.equal(comboDur.isValid, true);
+  assert.equal(comboDur.totalMinutes, 75);
+
+  // Apps Script público aceita combo Manicure/Alongamento + Axilas (depilação) somando preço e duração reais
+  const { post } = createFullHarness();
+  const publicDepCombo = post({
+    action: 'createBooking',
+    appointmentId: 'apt-public-dep-combo-1',
+    clientName: 'Camila Ferreira',
+    clientPhone: '(12) 99777-8899',
+    clientBirthDate: '1994-08-12',
+    serviceId: 'alongamento-fibra-slim',
+    serviceTitle: 'Alongamento na Fibra de Vidro + Axilas',
+    servicePrice: 'R$ 180,00',
+    additionalServiceIds: ['depilacao-axilas'],
+    date: '2026-12-23',
+    time: '14:00',
+    depositAmount: 72,
+    paymentMode: 'sinal_40',
+    appointmentLocation: 'salon',
+    isE2ETest: true
+  });
+  assert.equal(publicDepCombo.status, 'success', JSON.stringify(publicDepCombo));
+  assert.equal(publicDepCombo.persisted, true);
+  assert.equal(publicDepCombo.totalPrice, 180);
+  assert.equal(publicDepCombo.durationMinutes, 135, '120 min (Alongamento) + 15 min (Axilas) = 135 min');
 });

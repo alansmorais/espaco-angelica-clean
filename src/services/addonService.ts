@@ -108,6 +108,35 @@ export function getEligibleFinishingAddons(
 }
 
 /**
+ * Retorna os serviços ativos de Depilação que podem ser adicionados como combo
+ * no agendamento público (ordem alfabética A-Z), excluindo o próprio serviço principal
+ * e respeitando os procedimentos habilitados para a profissional selecionada.
+ */
+export function getEligiblePublicDepilationAddons(
+  mainService: Service | null | undefined,
+  catalogServices: Service[] = [],
+  professional?: { active?: boolean; allServices?: boolean; serviceIds?: string[] } | null
+): Service[] {
+  if (!mainService) return [];
+  const mainKey = String(mainService.id || '').trim().toLowerCase();
+  const seen = new Set<string>();
+  const filtered = catalogServices.filter(service => {
+    if (!service || !service.id || service.active === false) return false;
+    if (!Number.isFinite(service.price) || service.price < 0) return false;
+    if (!isServiceInCategory(service, 'depilacao')) return false;
+    const key = service.id.trim().toLowerCase();
+    if (key === mainKey || seen.has(key)) return false;
+    if (professional && professional.allServices !== true) {
+      const allowedIds = Array.isArray(professional.serviceIds) ? professional.serviceIds : [];
+      if (!allowedIds.some(id => String(id || '').trim().toLowerCase() === key)) return false;
+    }
+    seen.add(key);
+    return true;
+  });
+  return sortByTitlePtBr(filtered);
+}
+
+/**
  * Normaliza aliases legados para IDs canônicos.
  * - Por padrão (site público): remove duplicatas e o próprio procedimento principal.
  * - Com `allowRepeatedCatalogServices: true` (painel administrativo): mantém deduplicação

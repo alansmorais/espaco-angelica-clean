@@ -20,13 +20,17 @@ import {
 } from '../services/notificationTemplates';
 import {
   parseDurationMinutes,
+  formatDurationMinutes,
   calculateProcedureDuration,
   calculateEndTime,
   OFFICIAL_DURATION_MISSING_ERROR
 } from '../services/durationService';
 import { triggerNewPreBookingEmailNotification, lookupPublicClientByPhone, fetchPublicAvailability } from '../services/emailNotificationService';
-import { isServiceInCategory } from '../services/catalogService';
-import { getEligibleFinishingAddons, normalizeAdditionalServiceIds } from '../services/addonService';
+import {
+  getEligibleFinishingAddons,
+  getEligiblePublicDepilationAddons,
+  normalizeAdditionalServiceIds
+} from '../services/addonService';
 import {
   normalizeDateOverrides,
   findDateScheduleOverride,
@@ -334,18 +338,20 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
     const hours = Number(match[1]), minutes = Number(match[2]);
     return hours <= 23 && minutes <= 59 ? hours * 60 + minutes : null;
   };
-  const selectedIsExtension = isServiceInCategory(selectedService, 'alongamento');
-  const selectedIsGel = !selectedIsExtension && isServiceInCategory(selectedService, 'gel');
-  const supportsAddons = selectedIsGel || selectedIsExtension;
   useEffect(() => {
     setShowAdditionalServices(false);
   }, [selectedService.id]);
 
-  // Official finishing add-ons come exclusively from the server catalogue (`getServices.addons`).
-  // Prices, canonical IDs, +30 min duration, and active status come from the server catalogue.
+  // Official finishing add-ons come exclusively from the server catalogue (`getServices.addons`),
+  // and active depilation procedures from the official catalogue can also be combined into combos.
   const eligibleAdditionalServices = getEligibleFinishingAddons(selectedService, addons);
+  const eligibleDepilationAddons = getEligiblePublicDepilationAddons(selectedService, services, selectedProfessional);
+  const supportsAddons = eligibleAdditionalServices.length > 0 || eligibleDepilationAddons.length > 0;
   useEffect(() => {
-    const eligibleIds = new Set(eligibleAdditionalServices.map(addon => addon.id));
+    const eligibleIds = new Set([
+      ...eligibleAdditionalServices.map(addon => addon.id),
+      ...eligibleDepilationAddons.map(service => service.id)
+    ]);
     setAdditionalServiceIds(current => {
       const normalized = normalizeAdditionalServiceIds(current, selectedService.id, addons)
         .filter(id => eligibleIds.has(id));
@@ -354,10 +360,12 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
       }
       return normalized;
     });
-  }, [selectedService.id, addons]);
-  const additionalServices = eligibleAdditionalServices.filter(service => additionalServiceIds.includes(service.id));
+  }, [selectedService.id, selectedProfessional.id, addons, services]);
+  const selectedFinishingAddons = eligibleAdditionalServices.filter(service => additionalServiceIds.includes(service.id));
+  const selectedDepilationAddons = eligibleDepilationAddons.filter(service => additionalServiceIds.includes(service.id));
+  const additionalServices = [...selectedFinishingAddons, ...selectedDepilationAddons];
   const canonicalAdditionalServiceIds = additionalServices.map(service => service.id);
-  const procedureDuration = calculateProcedureDuration(selectedService, [], additionalServices);
+  const procedureDuration = calculateProcedureDuration(selectedService, selectedDepilationAddons, selectedFinishingAddons);
   const combinedDurationMinutes = procedureDuration.totalMinutes || 0;
   const isDurationValid = procedureDuration.isValid && combinedDurationMinutes > 0;
 
@@ -1165,30 +1173,58 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                 {supportsAddons ? (
                   <div className="rounded-xl border border-[#E8D9B5] bg-[#FBF7F2] p-4 space-y-3">
                     <div>
-                      <h4 className="font-syne text-sm font-semibold text-[#49382E]">Personalize seu procedimento</h4>
-                      <p className="mt-1 text-xs text-[#786C63]">Selecione um ou mais adicionais no menu abaixo. Os valores são somados automaticamente.</p>
+                      <h4 className="font-syne text-sm font-semibold text-[#49382E]">Personalize seu procedimento ou monte seu combo</h4>
+                      <p className="mt-1 text-xs text-[#786C63]">Selecione adicionais ou serviços de depilação no menu abaixo. Os valores e a duração são somados automaticamente.</p>
                     </div>
                     <div className="relative">
                       <button type="button" aria-expanded={showAdditionalServices} onClick={() => setShowAdditionalServices(value => !value)} className="flex w-full items-center justify-between gap-3 rounded-xl border border-[#D4AF37] bg-white px-4 py-3 text-left text-sm font-semibold text-[#49382E] cursor-pointer">
-                        <span>{additionalServices.length ? `${additionalServices.length} adicional(is) selecionado(s)` : 'Selecionar adicionais (opcional)'}</span>
+                        <span>{additionalServices.length ? `${additionalServices.length} adicional(is) selecionado(s)` : 'Selecionar adicionais / depilação (opcional)'}</span>
                         <span className={`transition-transform ${showAdditionalServices ? 'rotate-180' : ''}`}>▾</span>
                       </button>
                       {showAdditionalServices && (
-                        <div className="absolute left-0 right-0 top-full z-30 mt-2 max-h-72 overflow-y-auto rounded-xl border border-[#E8D9B5] bg-white p-3 shadow-xl">
-                          <p className="mb-2 text-xs text-[#786C63]">Marque todas as opções desejadas:</p>
-                          {eligibleAdditionalServices.length === 0 ? (
-                            <p className="py-3 text-center text-xs text-[#786C63]">Nenhum adicional ativo disponível no catálogo oficial para este procedimento.</p>
-                          ) : eligibleAdditionalServices.map(service => (
-                            <label key={service.id} className="flex cursor-pointer items-start gap-3 border-b border-[#E8D9B5] py-3 text-xs last:border-0">
-                              <input type="checkbox" checked={additionalServiceIds.includes(service.id)} onChange={event => setAdditionalServiceIds(current => event.target.checked ? normalizeAdditionalServiceIds([...current, service.id], selectedService.id, addons) : current.filter(id => id !== service.id))} className="mt-0.5 h-4 w-4 accent-[#D4AF37]" />
-                              <span className="min-w-0 flex-1">
-                                <span className="block font-semibold text-[#49382E]">{service.title}</span>
-                                <span className="block text-[11px] text-[#786C63]">+{service.durationMinutes || 30} min no atendimento</span>
-                              </span>
-                              <strong className="whitespace-nowrap text-[#49382E]">{service.priceFormatted}</strong>
-                            </label>
-                          ))}
-                          <button type="button" onClick={() => setShowAdditionalServices(false)} className="mt-3 w-full rounded-full bg-[#D4AF37] px-5 py-3 text-sm font-bold text-[#3C2F00]">Concluir seleção</button>
+                        <div className="absolute left-0 right-0 top-full z-30 mt-2 max-h-80 overflow-y-auto rounded-xl border border-[#E8D9B5] bg-white p-3 shadow-xl space-y-3">
+                          <p className="text-xs text-[#786C63]">Marque todas as opções desejadas:</p>
+                          {eligibleAdditionalServices.length > 0 && (
+                            <div>
+                              <div className="text-[10px] font-bold uppercase tracking-wider text-[#9A7410] pb-1 border-b border-[#E8D9B5]">
+                                Acabamentos e Decorações (+30 min cada)
+                              </div>
+                              {eligibleAdditionalServices.map(service => (
+                                <label key={service.id} className="flex cursor-pointer items-start gap-3 border-b border-[#E8D9B5] py-3 text-xs last:border-0">
+                                  <input type="checkbox" checked={additionalServiceIds.includes(service.id)} onChange={event => setAdditionalServiceIds(current => event.target.checked ? normalizeAdditionalServiceIds([...current, service.id], selectedService.id, addons) : current.filter(id => id !== service.id))} className="mt-0.5 h-4 w-4 accent-[#D4AF37]" />
+                                  <span className="min-w-0 flex-1">
+                                    <span className="block font-semibold text-[#49382E]">{service.title}</span>
+                                    <span className="block text-[11px] text-[#786C63]">+{service.durationMinutes || 30} min no atendimento</span>
+                                  </span>
+                                  <strong className="whitespace-nowrap text-[#49382E]">{service.priceFormatted}</strong>
+                                </label>
+                              ))}
+                            </div>
+                          )}
+                          {eligibleDepilationAddons.length > 0 && (
+                            <div>
+                              <div className="text-[10px] font-bold uppercase tracking-wider text-[#9A7410] pb-1 border-b border-[#E8D9B5]">
+                                Depilação • Monte seu Combo (A–Z)
+                              </div>
+                              {eligibleDepilationAddons.map(service => {
+                                const parsedDur = parseDurationMinutes(service.duration);
+                                const formattedDur = formatDurationMinutes(parsedDur) || service.duration;
+                                return (
+                                  <label key={service.id} className="flex cursor-pointer items-start gap-3 border-b border-[#E8D9B5] py-3 text-xs last:border-0">
+                                    <input type="checkbox" checked={additionalServiceIds.includes(service.id)} onChange={event => setAdditionalServiceIds(current => event.target.checked ? normalizeAdditionalServiceIds([...current, service.id], selectedService.id, addons) : current.filter(id => id !== service.id))} className="mt-0.5 h-4 w-4 accent-[#D4AF37]" />
+                                    <span className="min-w-0 flex-1">
+                                      <span className="block font-semibold text-[#49382E]">{service.title}</span>
+                                      {formattedDur && (
+                                        <span className="block text-[11px] text-[#786C63]">+{formattedDur} no atendimento</span>
+                                      )}
+                                    </span>
+                                    <strong className="whitespace-nowrap text-[#49382E]">{service.priceFormatted}</strong>
+                                  </label>
+                                );
+                              })}
+                            </div>
+                          )}
+                          <button type="button" onClick={() => setShowAdditionalServices(false)} className="mt-1 w-full rounded-full bg-[#D4AF37] px-5 py-3 text-sm font-bold text-[#3C2F00]">Concluir seleção</button>
                         </div>
                       )}
                     </div>

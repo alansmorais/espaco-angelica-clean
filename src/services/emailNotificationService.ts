@@ -1139,6 +1139,7 @@ export async function lookupPublicAppointmentsByPhone(phone: string): Promise<{
   found: boolean;
   clientName?: string;
   appointments: Appointment[];
+  backendNotUpdated?: boolean;
   error?: string;
 }> {
   const url = getNotificationWebhookUrl();
@@ -1147,7 +1148,8 @@ export async function lookupPublicAppointmentsByPhone(phone: string): Promise<{
       success: false,
       found: false,
       appointments: [],
-      error: 'Consulta de agendamentos indisponível neste ambiente.'
+      backendNotUpdated: true,
+      error: 'A consulta online está temporariamente indisponível.'
     };
   }
   try {
@@ -1160,11 +1162,16 @@ export async function lookupPublicAppointmentsByPhone(phone: string): Promise<{
       appointments: rawList
     };
   } catch (error: any) {
+    const rawMsg = String(error?.message || '');
+    const isAuthOrUnsupported = /token|autorizad|não autorizado|nao autorizado|ação|acao desconhecida|invalid|missing/i.test(rawMsg);
     return {
       success: false,
       found: false,
       appointments: [],
-      error: error?.message || 'Não foi possível consultar seus agendamentos no momento.'
+      backendNotUpdated: isAuthOrUnsupported,
+      error: isAuthOrUnsupported
+        ? 'A consulta automática de horários está sendo atualizada. Fale conosco pelo WhatsApp para confirmar seu agendamento.'
+        : 'Não foi possível consultar seus agendamentos no momento. Tente novamente em instantes ou fale conosco pelo WhatsApp.'
     };
   }
 }

@@ -117,6 +117,11 @@ import { PixReconciliationTab } from './components/Admin/PixReconciliationTab';
 import { ClientsTab } from './components/Admin/ClientsTab';
 import { FinancialTab } from './components/Admin/FinancialTab';
 import { SettingsTab } from './components/Admin/SettingsTab';
+import { SaasMonthlyPixNotice } from './components/Admin/SaasMonthlyPixNotice';
+import {
+  EspacoBillingStatusResponse,
+  fetchEspacoBillingStatus
+} from './services/saasBillingService';
 
 // Modals
 import { ManualBookingModal } from './components/Modals/ManualBookingModal';
@@ -430,6 +435,34 @@ export default function App() {
   const [appointments, setAppointments] = useState<Appointment[]>([]);
 
   const [clients, setClients] = useState<ClientProfile[]>([]);
+  const [saasBillingStatus, setSaasBillingStatus] = useState<EspacoBillingStatusResponse | null>(null);
+  const [isCheckingSaasBilling, setIsCheckingSaasBilling] = useState(false);
+
+  const refreshSaasBillingStatus = React.useCallback(async (): Promise<EspacoBillingStatusResponse | null> => {
+    if (appMode !== 'admin' || !adminSessionToken || adminSessionMeta.role === 'professional' || isPreviewPinSession || READ_ONLY_PREVIEW) {
+      setSaasBillingStatus(null);
+      return null;
+    }
+    setIsCheckingSaasBilling(true);
+    try {
+      const result = await fetchEspacoBillingStatus(adminSessionToken);
+      if (result.ok) {
+        setSaasBillingStatus(result.data);
+        return result.data;
+      }
+      return null;
+    } finally {
+      setIsCheckingSaasBilling(false);
+    }
+  }, [appMode, adminSessionToken, adminSessionMeta.role, isPreviewPinSession]);
+
+  useEffect(() => {
+    if (appMode !== 'admin' || !adminSessionToken || adminSessionMeta.role === 'professional' || isPreviewPinSession || READ_ONLY_PREVIEW) {
+      setSaasBillingStatus(null);
+      return;
+    }
+    void refreshSaasBillingStatus();
+  }, [appMode, adminSessionToken, adminSessionMeta.role, isPreviewPinSession, refreshSaasBillingStatus]);
 
   useEffect(() => {
     // The owner-provided deployed Code.gs may create the schedule-config tab while
@@ -1845,6 +1878,19 @@ export default function App() {
                 </div>
               )}
 
+              {/* Monthly Asaas Pix Notice (Owner only — hidden for Angelina and other professionals) */}
+              {!isProfessionalRestricted && !isPreviewPinSession && saasBillingStatus?.cycle?.showNotice && (
+                <SaasMonthlyPixNotice
+                  status={saasBillingStatus}
+                  adminSessionToken={adminSessionToken}
+                  isChecking={isCheckingSaasBilling}
+                  onStatusUpdated={setSaasBillingStatus}
+                  onRefreshStatus={refreshSaasBillingStatus}
+                />
+              )}
+
+              {!(!isProfessionalRestricted && !isPreviewPinSession && saasBillingStatus?.cycle?.locked) && (
+                <>
               {/* Sync Status Banner */}
               <div className="mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 sm:p-4 rounded-2xl bg-white border border-[#E8D9B5] shadow-sm">
                 <div className="flex items-center gap-3">
@@ -2074,6 +2120,8 @@ export default function App() {
                   whatsappConfig={whatsappConfig}
                   onUpdateWhatsappConfig={handleUpdateWhatsappConfig}
                 />
+              )}
+                </>
               )}
             </main>
           </div>

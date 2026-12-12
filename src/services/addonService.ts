@@ -108,11 +108,11 @@ export function getEligibleFinishingAddons(
 }
 
 /**
- * Retorna os serviços ativos de Depilação que podem ser adicionados como combo
- * no agendamento público (ordem alfabética A-Z), excluindo o próprio serviço principal
- * e respeitando os procedimentos habilitados para a profissional selecionada.
+ * Retorna TODOS os procedimentos ativos do catálogo que podem ser adicionados
+ * no mesmo agendamento público (ordem alfabética A-Z), excluindo o próprio serviço
+ * principal e respeitando os procedimentos habilitados para a profissional selecionada.
  */
-export function getEligiblePublicDepilationAddons(
+export function getEligiblePublicComboServices(
   mainService: Service | null | undefined,
   catalogServices: Service[] = [],
   professional?: { active?: boolean; allServices?: boolean; serviceIds?: string[] } | null
@@ -123,7 +123,6 @@ export function getEligiblePublicDepilationAddons(
   const filtered = catalogServices.filter(service => {
     if (!service || !service.id || service.active === false) return false;
     if (!Number.isFinite(service.price) || service.price < 0) return false;
-    if (!isServiceInCategory(service, 'depilacao')) return false;
     const key = service.id.trim().toLowerCase();
     if (key === mainKey || seen.has(key)) return false;
     if (professional && professional.allServices !== true) {
@@ -134,6 +133,20 @@ export function getEligiblePublicDepilationAddons(
     return true;
   });
   return sortByTitlePtBr(filtered);
+}
+
+/**
+ * Retorna os serviços ativos de Depilação que podem ser adicionados como combo
+ * no agendamento público (ordem alfabética A-Z).
+ */
+export function getEligiblePublicDepilationAddons(
+  mainService: Service | null | undefined,
+  catalogServices: Service[] = [],
+  professional?: { active?: boolean; allServices?: boolean; serviceIds?: string[] } | null
+): Service[] {
+  return getEligiblePublicComboServices(mainService, catalogServices, professional).filter(service =>
+    isServiceInCategory(service, 'depilacao')
+  );
 }
 
 /**

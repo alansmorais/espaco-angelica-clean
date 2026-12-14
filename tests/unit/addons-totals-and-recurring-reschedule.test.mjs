@@ -14,6 +14,7 @@ import {
   getEligiblePublicComboServices,
   getEligiblePublicDepilationAddons,
   incrementAdditionalServiceId,
+  matchesAddonSearch,
   normalizeAdditionalServiceIds,
   sortByTitlePtBr
 } from '../../src/services/addonService.ts';
@@ -584,4 +585,25 @@ test('6. Site público: TODOS os procedimentos ativos aparecem como adicionais n
   assert.equal(publicMultiCombo.persisted, true);
   assert.equal(publicMultiCombo.totalPrice, 220);
   assert.equal(publicMultiCombo.durationMinutes, 180, '120 min (Alongamento) + 45 min (Pedicure) + 15 min (Axilas) = 180 min');
+});
+
+test('7. Busca com lupa nos adicionais ignora acentos/maiúsculas e está integrada nos modais admin e site público', () => {
+  assert.equal(matchesAddonSearch('Degradê', 'degrade'), true);
+  assert.equal(matchesAddonSearch('Esmaltação em Gel', 'esmaltacao'), true);
+  assert.equal(matchesAddonSearch('Pedicure Tradicional (Pé)', 'pe'), true);
+  assert.equal(matchesAddonSearch('Manicure Tradicional (Mão)', 'mao'), true);
+  assert.equal(matchesAddonSearch('Baby boomer', '   '), true);
+  assert.equal(matchesAddonSearch('Baby boomer', 'virilha'), false);
+
+  const manualModalSource = fs.readFileSync(path.join(repoRoot, 'src', 'components', 'Modals', 'ManualBookingModal.tsx'), 'utf8');
+  const editModalSource = fs.readFileSync(path.join(repoRoot, 'src', 'components', 'Modals', 'EditAppointmentModal.tsx'), 'utf8');
+  const wizardSource = fs.readFileSync(path.join(repoRoot, 'src', 'components', 'BookingWizard.tsx'), 'utf8');
+
+  for (const src of [manualModalSource, editModalSource, wizardSource]) {
+    assert.ok(src.includes('matchesAddonSearch'));
+    assert.ok(src.includes('additionalSearchQuery'));
+    assert.ok(src.includes('search'));
+  }
+  assert.ok(manualModalSource.includes('Pesquisar adicional ou procedimento...'));
+  assert.ok(editModalSource.includes('Pesquisar adicional ou procedimento...'));
 });

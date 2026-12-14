@@ -214,6 +214,24 @@ export function decrementAdditionalServiceId(ids: string[] = [], targetId: strin
 }
 
 /**
+ * Normaliza texto para busca rápida nos adicionais (remove acentos e ignora maiúsculas/minúsculas).
+ * Ex.: "degrade" encontra "Degradê", "pe" encontra "Pé", "depilacao" encontra "Depilação".
+ */
+export function normalizeAddonSearchText(value: string): string {
+  return String(value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+export function matchesAddonSearch(title: string, query: string): boolean {
+  const normalizedQuery = normalizeAddonSearchText(query);
+  if (!normalizedQuery) return true;
+  return normalizeAddonSearchText(title).includes(normalizedQuery);
+}
+
+/**
  * Verifica se um ID corresponde a um adicional de acabamento oficial
  * (que não altera a duração do procedimento principal).
  */

@@ -29,6 +29,7 @@ import { triggerNewPreBookingEmailNotification, lookupPublicClientByPhone, fetch
 import {
   getEligibleFinishingAddons,
   getEligiblePublicComboServices,
+  matchesAddonSearch,
   normalizeAdditionalServiceIds
 } from '../services/addonService';
 import {
@@ -368,13 +369,12 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
   const additionalServices = [...selectedFinishingAddons, ...selectedComboServices];
   const canonicalAdditionalServiceIds = additionalServices.map(service => service.id);
   const procedureDuration = calculateProcedureDuration(selectedService, selectedComboServices, selectedFinishingAddons);
-  const normalizedAdditionalSearch = additionalSearchQuery.trim().toLowerCase();
-  const filteredFinishingAddons = normalizedAdditionalSearch
-    ? eligibleAdditionalServices.filter(item => item.title.toLowerCase().includes(normalizedAdditionalSearch))
-    : eligibleAdditionalServices;
-  const filteredComboServices = normalizedAdditionalSearch
-    ? eligibleComboServices.filter(item => item.title.toLowerCase().includes(normalizedAdditionalSearch))
-    : eligibleComboServices;
+  const filteredFinishingAddons = eligibleAdditionalServices.filter(item =>
+    matchesAddonSearch(item.title, additionalSearchQuery)
+  );
+  const filteredComboServices = eligibleComboServices.filter(item =>
+    matchesAddonSearch(item.title, additionalSearchQuery)
+  );
   const combinedDurationMinutes = procedureDuration.totalMinutes || 0;
   const isDurationValid = procedureDuration.isValid && combinedDurationMinutes > 0;
 
@@ -1194,13 +1194,29 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                         <div className="absolute left-0 right-0 top-full z-30 mt-2 max-h-96 overflow-y-auto rounded-xl border border-[#E8D9B5] bg-white p-3 shadow-xl space-y-3">
                           <div className="space-y-2">
                             <p className="text-xs text-[#786C63]">Marque todas as opções desejadas para somar no mesmo horário:</p>
-                            <input
-                              type="text"
-                              value={additionalSearchQuery}
-                              onChange={e => setAdditionalSearchQuery(e.target.value)}
-                              placeholder="Buscar procedimento (ex.: Pedicure, Axilas, Gel...)"
-                              className="w-full rounded-lg border border-[#E8D9B5] bg-[#FDFBF9] px-3 py-2 text-xs text-[#49382E] outline-none focus:border-[#D4AF37]"
-                            />
+                            <div className="relative">
+                              <span className="material-symbols-outlined pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[17px] text-[#9A7410]">
+                                search
+                              </span>
+                              <input
+                                type="text"
+                                value={additionalSearchQuery}
+                                onChange={e => setAdditionalSearchQuery(e.target.value)}
+                                placeholder="Buscar procedimento (ex.: Pedicure, Axilas, Gel...)"
+                                aria-label="Buscar procedimento adicional"
+                                className="w-full rounded-full border border-[#D4AF37] bg-[#FDFBF9] pl-9 pr-9 py-2 text-xs text-[#49382E] outline-none focus:ring-2 focus:ring-[#D4AF37]/30"
+                              />
+                              {additionalSearchQuery && (
+                                <button
+                                  type="button"
+                                  onClick={() => setAdditionalSearchQuery('')}
+                                  aria-label="Limpar busca de procedimento"
+                                  className="absolute right-2.5 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full bg-[#E8D9B5]/70 hover:bg-[#E8D9B5] text-[#49382E] flex items-center justify-center cursor-pointer"
+                                >
+                                  <span className="material-symbols-outlined text-[14px]">close</span>
+                                </button>
+                              )}
+                            </div>
                           </div>
                           {filteredFinishingAddons.length > 0 && (
                             <div>

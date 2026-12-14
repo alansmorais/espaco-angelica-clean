@@ -15,6 +15,7 @@ import {
   decrementAdditionalServiceId,
   getEligibleFinishingAddons,
   incrementAdditionalServiceId,
+  matchesAddonSearch,
   normalizeAdditionalServiceIds,
   sortByTitlePtBr
 } from '../../services/addonService';
@@ -72,6 +73,7 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
   const [discountInput, setDiscountInput] = useState('');
   const [customTotalInput, setCustomTotalInput] = useState('');
   const [editScope, setEditScope] = useState<'single' | 'series'>('single');
+  const [additionalSearchQuery, setAdditionalSearchQuery] = useState('');
   const [cancelWholeSeries, setCancelWholeSeries] = useState(false);
   const [pendingOverlapMessage, setPendingOverlapMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -125,6 +127,7 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
           : ''
       );
       setEditScope('single');
+      setAdditionalSearchQuery('');
       setCancelWholeSeries(false);
       setPendingOverlapMessage(null);
       setSubmitError(null);
@@ -553,10 +556,37 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
 
           <div className="rounded-xl border border-[#E8D9B5] p-3 space-y-3">
             <label className="block text-[#49382E] font-bold mb-1">Serviços adicionais (ordem alfabética A–Z)</label>
+            <div className="relative">
+              <span className="material-symbols-outlined pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[18px] text-[#9A7410]">
+                search
+              </span>
+              <input
+                type="text"
+                value={additionalSearchQuery}
+                onChange={e => setAdditionalSearchQuery(e.target.value)}
+                placeholder="Pesquisar adicional ou procedimento..."
+                aria-label="Pesquisar adicional ou procedimento"
+                className="w-full rounded-full border border-[#D4AF37] bg-[#FDFBF9] pl-9 pr-9 py-1.5 text-xs text-[#49382E] placeholder-[#786C63] focus:outline-none focus:ring-2 focus:ring-[#D4AF37]/30"
+              />
+              {additionalSearchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setAdditionalSearchQuery('')}
+                  aria-label="Limpar pesquisa de adicionais"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full bg-[#E8D9B5]/70 hover:bg-[#E8D9B5] text-[#49382E] flex items-center justify-center cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-[14px]">close</span>
+                </button>
+              )}
+            </div>
             {(() => {
               const currentMain = services.find(s => s.id === selectedServiceId);
-              const currentFinishingAddons = getEligibleFinishingAddons(currentMain, addons);
-              const sortedCatalog = sortByTitlePtBr(services.filter(service => service.active !== false));
+              const currentFinishingAddons = getEligibleFinishingAddons(currentMain, addons).filter(addon =>
+                matchesAddonSearch(addon.title, additionalSearchQuery)
+              );
+              const sortedCatalog = sortByTitlePtBr(services.filter(service => service.active !== false)).filter(service =>
+                matchesAddonSearch(service.title, additionalSearchQuery)
+              );
               return (
                 <div className="space-y-3 max-h-64 overflow-y-auto pr-1">
                   {currentFinishingAddons.length > 0 && (
@@ -586,53 +616,60 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
                       ))}
                     </div>
                   )}
-                  <div className="space-y-1.5">
-                    <div className="text-[10px] font-bold uppercase tracking-wider text-[#9A7410]">
-                      Todos os Procedimentos (pode repetir o principal)
-                    </div>
-                    {sortedCatalog.map(service => {
-                      const qty = countAdditionalServiceOccurrences(additionalServiceIds, service.id);
-                      return (
-                        <div key={service.id} className="flex items-center gap-2 py-1 border-b border-[#E8D9B5]/60">
-                          <span className="flex-1 min-w-0">
-                            <span className="block truncate font-medium text-[#49382E]">{service.title}</span>
-                            <span className="block text-[10px] text-[#786C63]">
-                              {service.duration ? `${service.duration} • ` : ''}{service.priceFormatted}
+                  {sortedCatalog.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-[#9A7410]">
+                        Todos os Procedimentos (pode repetir o principal)
+                      </div>
+                      {sortedCatalog.map(service => {
+                        const qty = countAdditionalServiceOccurrences(additionalServiceIds, service.id);
+                        return (
+                          <div key={service.id} className="flex items-center gap-2 py-1 border-b border-[#E8D9B5]/60">
+                            <span className="flex-1 min-w-0">
+                              <span className="block truncate font-medium text-[#49382E]">{service.title}</span>
+                              <span className="block text-[10px] text-[#786C63]">
+                                {service.duration ? `${service.duration} • ` : ''}{service.priceFormatted}
+                              </span>
                             </span>
-                          </span>
-                          <div className="flex items-center gap-1 shrink-0">
-                            <button
-                              type="button"
-                              aria-label={`Remover ${service.title}`}
-                              disabled={qty === 0}
-                              onClick={() => setAdditionalServiceIds(current => decrementAdditionalServiceId(current, service.id))}
-                              className="w-6 h-6 rounded-full border border-[#E8D9B5] bg-white text-[#49382E] font-bold flex items-center justify-center disabled:opacity-35 cursor-pointer"
-                            >
-                              −
-                            </button>
-                            <span className="w-5 text-center font-bold text-[#49382E]">{qty}</span>
-                            <button
-                              type="button"
-                              aria-label={`Adicionar ${service.title}`}
-                              onClick={() =>
-                                setAdditionalServiceIds(current =>
-                                  normalizeAdditionalServiceIds(
-                                    incrementAdditionalServiceId(current, service.id),
-                                    selectedServiceId,
-                                    addons,
-                                    { allowRepeatedCatalogServices: true }
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                aria-label={`Remover ${service.title}`}
+                                disabled={qty === 0}
+                                onClick={() => setAdditionalServiceIds(current => decrementAdditionalServiceId(current, service.id))}
+                                className="w-6 h-6 rounded-full border border-[#E8D9B5] bg-white text-[#49382E] font-bold flex items-center justify-center disabled:opacity-35 cursor-pointer"
+                              >
+                                −
+                              </button>
+                              <span className="w-5 text-center font-bold text-[#49382E]">{qty}</span>
+                              <button
+                                type="button"
+                                aria-label={`Adicionar ${service.title}`}
+                                onClick={() =>
+                                  setAdditionalServiceIds(current =>
+                                    normalizeAdditionalServiceIds(
+                                      incrementAdditionalServiceId(current, service.id),
+                                      selectedServiceId,
+                                      addons,
+                                      { allowRepeatedCatalogServices: true }
+                                    )
                                   )
-                                )
-                              }
-                              className="w-6 h-6 rounded-full border border-[#D4AF37] bg-[#FBF2D5] text-[#3C2F00] font-bold flex items-center justify-center cursor-pointer"
-                            >
-                              +
-                            </button>
+                                }
+                                className="w-6 h-6 rounded-full border border-[#D4AF37] bg-[#FBF2D5] text-[#3C2F00] font-bold flex items-center justify-center cursor-pointer"
+                              >
+                                +
+                              </button>
+                            </div>
                           </div>
-                        </div>
-                      );
-                    })}
-                  </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                  {currentFinishingAddons.length === 0 && sortedCatalog.length === 0 && (
+                    <p className="text-xs text-[#786C63] py-3 text-center">
+                      Nenhum procedimento encontrado para &quot;{additionalSearchQuery.trim()}&quot;.
+                    </p>
+                  )}
                 </div>
               );
             })()}

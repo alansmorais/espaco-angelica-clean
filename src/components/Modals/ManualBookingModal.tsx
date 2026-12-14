@@ -34,6 +34,7 @@ import {
   decrementAdditionalServiceId,
   getEligibleFinishingAddons,
   incrementAdditionalServiceId,
+  matchesAddonSearch,
   normalizeAdditionalServiceIds,
   sortByTitlePtBr
 } from '../../services/addonService';
@@ -96,6 +97,7 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
   const [selectedServiceId, setSelectedServiceId] = useState(initialForm.selectedServiceId);
   const [additionalServiceIds, setAdditionalServiceIds] = useState<string[]>(initialForm.additionalServiceIds);
   const [showAdditionalServices, setShowAdditionalServices] = useState(initialForm.showAdditionalServices);
+  const [additionalSearchQuery, setAdditionalSearchQuery] = useState('');
   const [customRequest, setCustomRequest] = useState(initialForm.customRequest);
   const [appointmentLocation, setAppointmentLocation] = useState<'salon' | 'home'>(initialForm.appointmentLocation);
   const [homeAddress, setHomeAddress] = useState(initialForm.homeAddress);
@@ -129,6 +131,7 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
     setSelectedServiceId(clean.selectedServiceId);
     setAdditionalServiceIds(clean.additionalServiceIds);
     setShowAdditionalServices(clean.showAdditionalServices);
+    setAdditionalSearchQuery('');
     setCustomRequest(clean.customRequest);
     setAppointmentLocation(clean.appointmentLocation);
     setHomeAddress(clean.homeAddress);
@@ -720,7 +723,7 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
           <div className="space-y-2 rounded-xl border border-[#E8D9B5] p-3">
             <div className="flex items-center justify-between gap-3">
               <label className="block text-[#49382E] font-semibold">Serviços adicionais</label>
-              <button type="button" onClick={() => setShowAdditionalServices(true)} disabled={isSubmitting || !selectedService}
+              <button type="button" onClick={() => { setAdditionalSearchQuery(''); setShowAdditionalServices(true); }} disabled={isSubmitting || !selectedService}
                 className="rounded-full border border-[#D4AF37] px-3 py-2 font-bold text-[#49382E] hover:bg-[#F7EFEA] disabled:opacity-50">
                 {additionalServiceIds.length ? `Revisar (${additionalServiceIds.length})` : 'Ver opções'}
               </button>
@@ -740,16 +743,51 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
                 ))}
               </div>
             )}
-            {showAdditionalServices && selectedService && <div className="fixed inset-0 z-[70] bg-[#49382E]/50 backdrop-blur-sm flex items-center justify-center p-4">
+            {showAdditionalServices && selectedService && (() => {
+              const filteredFinishingAddons = eligibleFinishingAddons.filter(addon =>
+                matchesAddonSearch(addon.title, additionalSearchQuery)
+              );
+              const filteredCatalogServices = sortedActiveCatalogServices.filter(service =>
+                matchesAddonSearch(service.title, additionalSearchQuery)
+              );
+              return <div className="fixed inset-0 z-[70] bg-[#49382E]/50 backdrop-blur-sm flex items-center justify-center p-4">
               <div role="dialog" aria-modal="true" aria-label="Serviços adicionais" className="w-full max-w-md max-h-[80vh] overflow-y-auto rounded-2xl bg-white border border-[#E8D9B5] p-5 shadow-2xl">
-                <div className="flex items-center justify-between gap-3 mb-3"><h4 className="font-bold text-sm text-[#49382E]">Adicionar serviços ao agendamento</h4><button type="button" onClick={() => setShowAdditionalServices(false)} className="rounded-full px-3 py-2 border border-[#E8D9B5]">Fechar</button></div>
-                <p className="text-xs text-[#786C63] mb-3">Em ordem alfabética (A–Z). Todos os procedimentos ativos podem ser somados — inclusive repetir o mesmo procedimento (ex.: mãe + filha). Cada acabamento/decoração soma +30 min.</p>
-                {eligibleFinishingAddons.length > 0 && (
+                <div className="sticky top-0 z-10 -mx-5 -mt-5 px-5 pt-5 pb-3 mb-3 bg-white border-b border-[#E8D9B5]/80">
+                  <div className="flex items-center justify-between gap-3 mb-2">
+                    <h4 className="font-bold text-sm text-[#49382E]">Adicionar serviços ao agendamento</h4>
+                    <button type="button" onClick={() => { setAdditionalSearchQuery(''); setShowAdditionalServices(false); }} className="rounded-full px-3 py-2 border border-[#E8D9B5] cursor-pointer">Fechar</button>
+                  </div>
+                  <p className="text-xs text-[#786C63] mb-3">Em ordem alfabética (A–Z). Todos os procedimentos ativos podem ser somados — inclusive repetir o mesmo procedimento (ex.: mãe + filha). Cada acabamento/decoração soma +30 min.</p>
+                  <div className="relative">
+                    <span className="material-symbols-outlined pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[18px] text-[#9A7410]">
+                      search
+                    </span>
+                    <input
+                      type="text"
+                      value={additionalSearchQuery}
+                      onChange={event => setAdditionalSearchQuery(event.target.value)}
+                      placeholder="Pesquisar adicional ou procedimento..."
+                      aria-label="Pesquisar adicional ou procedimento"
+                      className="w-full rounded-full border border-[#D4AF37] bg-[#FDFBF9] pl-9 pr-9 py-2 text-xs text-[#49382E] placeholder-[#786C63] focus:outline-none focus:ring-2 focus:ring-[#D4AF37]/30"
+                    />
+                    {additionalSearchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setAdditionalSearchQuery('')}
+                        aria-label="Limpar pesquisa de adicionais"
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full bg-[#E8D9B5]/70 hover:bg-[#E8D9B5] text-[#49382E] flex items-center justify-center cursor-pointer"
+                      >
+                        <span className="material-symbols-outlined text-[14px]">close</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {filteredFinishingAddons.length > 0 && (
                   <div className="mb-3">
                     <div className="text-[11px] font-bold uppercase tracking-wider text-[#9A7410] pb-1 border-b border-[#E8D9B5]">
                       Acabamentos e Decorações (+30 min cada)
                     </div>
-                    {eligibleFinishingAddons.map(addon => (
+                    {filteredFinishingAddons.map(addon => (
                       <label key={addon.id} className="flex items-start gap-2 py-2.5 border-b border-[#E8D9B5] text-xs cursor-pointer">
                         <input
                           type="checkbox"
@@ -775,7 +813,7 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
                   <div className="text-[11px] font-bold uppercase tracking-wider text-[#9A7410] pb-1 border-b border-[#E8D9B5]">
                     Todos os Procedimentos (A–Z)
                   </div>
-                  {sortedActiveCatalogServices.map(service => {
+                  {filteredCatalogServices.map(service => {
                     const qty = countAdditionalServiceOccurrences(normalizedAdditionalIds, service.id);
                     const isSameAsMain = service.id === selectedService.id;
                     return (
@@ -825,11 +863,18 @@ export const ManualBookingModal: React.FC<ManualBookingModalProps> = ({
                       </div>
                     );
                   })}
-                  {sortedActiveCatalogServices.length === 0 && <p className="text-xs text-[#786C63] py-3">Não há outros serviços ativos cadastrados.</p>}
+                  {filteredFinishingAddons.length === 0 && filteredCatalogServices.length === 0 && (
+                    <p className="text-xs text-[#786C63] py-4 text-center">
+                      {additionalSearchQuery.trim()
+                        ? `Nenhum procedimento encontrado para "${additionalSearchQuery.trim()}".`
+                        : 'Não há outros serviços ativos cadastrados.'}
+                    </p>
+                  )}
                 </div>
-                <button type="button" onClick={() => setShowAdditionalServices(false)} className="mt-4 w-full rounded-full bg-[#D4AF37] px-4 py-3 font-bold text-[#49382E]">Confirmar seleção</button>
+                <button type="button" onClick={() => { setAdditionalSearchQuery(''); setShowAdditionalServices(false); }} className="mt-4 w-full rounded-full bg-[#D4AF37] px-4 py-3 font-bold text-[#49382E] cursor-pointer">Confirmar seleção</button>
               </div>
-            </div>}
+            </div>;
+            })()}
             <label className="block font-semibold pt-2">Pedido personalizado (preço sujeito à confirmação)
               <textarea value={customRequest} onChange={event => setCustomRequest(event.target.value)} rows={2}
                 className="mt-1 w-full rounded-lg border border-[#E8D9B5] bg-[#FDFBF9] p-2" />

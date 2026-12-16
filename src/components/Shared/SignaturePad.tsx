@@ -6,6 +6,39 @@ interface SignaturePadProps {
   label?: string;
 }
 
+const UNINITIALIZED_SIGNATURE = Symbol('uninitialized');
+const MAX_COMPACT_SIGNATURE_CHARS = 18000;
+
+/**
+ * Exports a crisp white-background PNG data URL sized safely for Google Sheets
+ * cell persistence (keeping both Gel + Depilação signatures well below the 50k limit).
+ */
+function exportCompactSignaturePng(canvas: HTMLCanvasElement): string {
+  const full = canvas.toDataURL('image/png');
+  if (full.length <= MAX_COMPACT_SIGNATURE_CHARS || typeof document === 'undefined') {
+    return full;
+  }
+  const steps: Array<[number, number]> = [
+    [360, 104],
+    [280, 80]
+  ];
+  for (const [w, h] of steps) {
+    const tmp = document.createElement('canvas');
+    tmp.width = w;
+    tmp.height = h;
+    const tCtx = tmp.getContext('2d');
+    if (!tCtx) continue;
+    tCtx.fillStyle = '#FFFFFF';
+    tCtx.fillRect(0, 0, w, h);
+    tCtx.drawImage(canvas, 0, 0, w, h);
+    const candidate = tmp.toDataURL('image/png');
+    if (candidate.length <= MAX_COMPACT_SIGNATURE_CHARS || w === 280) {
+      return candidate;
+    }
+  }
+  return full;
+}
+
 export const SignaturePad: React.FC<SignaturePadProps> = ({
   value,
   onChange,
@@ -14,20 +47,28 @@ export const SignaturePad: React.FC<SignaturePadProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const isDrawingRef = useRef(false);
   const hasStrokeRef = useRef(Boolean(value));
+  const lastEmittedValueRef = useRef<string | undefined | typeof UNINITIALIZED_SIGNATURE>(UNINITIALIZED_SIGNATURE);
   const [hasSignature, setHasSignature] = useState(Boolean(value));
 
   useEffect(() => {
+    // Ignore updates triggered by our own onChange(dataUrl) emission so we never
+    // clear/flash the canvas or race against the user's next stroke.
+    if (value === lastEmittedValueRef.current) return;
+    lastEmittedValueRef.current = value;
+
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    let cancelled = false;
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
     if (value && value.startsWith('data:image/')) {
       const img = new Image();
       img.onload = () => {
+        if (cancelled || isDrawingRef.current) return;
         ctx.fillStyle = '#FFFFFF';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
@@ -39,14 +80,18 @@ export const SignaturePad: React.FC<SignaturePadProps> = ({
       hasStrokeRef.current = false;
       setHasSignature(false);
     }
+
+    return () => {
+      cancelled = true;
+    };
   }, [value]);
 
   const getPoint = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
     if (!canvas) return { x: 0, y: 0 };
     const rect = canvas.getBoundingClientRect();
-    const scaleX = canvas.width / rect.width;
-    const scaleY = canvas.height / rect.height;
+    const scaleX = rect.width > 0 ? canvas.width / rect.width : 1;
+    const scaleY = rect.height > 0 ? canvas.height / rect.height : 1;
     return {
       x: (e.clientX - rect.left) * scaleX,
       y: (e.clientY - rect.top) * scaleY
@@ -58,7 +103,9 @@ export const SignaturePad: React.FC<SignaturePadProps> = ({
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    canvas.setPointerCapture(e.pointerId);
+    try {
+      canvas.setPointerCapture(e.pointerId);
+    } catch {}
     const { x, y } = getPoint(e);
     ctx.strokeStyle = '#3D2E25';
     ctx.lineWidth = 2.4;
@@ -66,8 +113,11 @@ export const SignaturePad: React.FC<SignaturePadProps> = ({
     ctx.lineJoin = 'round';
     ctx.beginPath();
     ctx.moveTo(x, y);
+    ctx.lineTo(x + 0.1, y + 0.1);
+    ctx.stroke();
     isDrawingRef.current = true;
     hasStrokeRef.current = true;
+    setHasSignature(true);
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -91,7 +141,9 @@ export const SignaturePad: React.FC<SignaturePadProps> = ({
     } catch {}
     if (hasStrokeRef.current) {
       setHasSignature(true);
-      onChange(canvas.toDataURL('image/png'));
+      const dataUrl = exportCompactSignaturePng(canvas);
+      lastEmittedValueRef.current = dataUrl;
+      onChange(dataUrl);
     }
   };
 
@@ -104,6 +156,7 @@ export const SignaturePad: React.FC<SignaturePadProps> = ({
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     hasStrokeRef.current = false;
     setHasSignature(false);
+    lastEmittedValueRef.current = undefined;
     onChange(undefined);
   };
 
@@ -125,8 +178,8 @@ export const SignaturePad: React.FC<SignaturePadProps> = ({
       <div className="rounded-2xl border-2 border-dashed border-[#D4AF37]/70 bg-white overflow-hidden relative">
         <canvas
           ref={canvasRef}
-          width={520}
-          height={150}
+          width={440}
+          height={130}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={finishStroke}

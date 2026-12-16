@@ -96,7 +96,16 @@ export function mergeClients(
       // A partial duplicate must never overwrite a complete profile with weaker data.
       const current = list[existingIndex];
       const profileCompleteness = (profile: ClientProfile) =>
-        [profile.phone, profile.email, profile.birthDate, profile.lastVisit, profile.lastService, profile.privateNotes]
+        [
+          profile.phone,
+          profile.email,
+          profile.birthDate,
+          profile.lastVisit,
+          profile.lastService,
+          profile.privateNotes,
+          profile.anamnese?.gel ? 'gel' : '',
+          profile.anamnese?.depilacao ? 'depilacao' : ''
+        ]
           .filter(value => String(value || '').trim()).length;
       const incomingPreferred =
         resolvedName.length > current.name.length ||
@@ -105,6 +114,15 @@ export function mergeClients(
       const primary = incomingPreferred ? normalizedProfile : current;
       const secondary = incomingPreferred ? current : normalizedProfile;
       const bestName = resolvedName.length > current.name.length ? resolvedName : current.name;
+      const mergedGel = primary.anamnese?.gel || secondary.anamnese?.gel;
+      const mergedDep = primary.anamnese?.depilacao || secondary.anamnese?.depilacao;
+      const mergedAnamnese =
+        mergedGel || mergedDep
+          ? {
+              ...(mergedGel ? { gel: mergedGel } : {}),
+              ...(mergedDep ? { depilacao: mergedDep } : {})
+            }
+          : undefined;
       list[existingIndex] = {
         ...secondary,
         ...primary,
@@ -120,7 +138,8 @@ export function mergeClients(
         birthDate: primary.birthDate || secondary.birthDate,
         lastVisit: primary.lastVisit || secondary.lastVisit,
         lastService: primary.lastService || secondary.lastService,
-        privateNotes: primary.privateNotes || secondary.privateNotes
+        privateNotes: primary.privateNotes || secondary.privateNotes,
+        anamnese: mergedAnamnese
       };
     } else {
       list.push(normalizedProfile);

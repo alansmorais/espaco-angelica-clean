@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AnamneseType,
   ClientProfile,
@@ -73,9 +73,20 @@ export const AnamneseModal: React.FC<AnamneseModalProps> = ({
   const [depForm, setDepForm] = useState<DepilacaoAnamneseForm>(() => createEmptyDepilacaoAnamnese());
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const initializedSessionKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!isOpen || !client) return;
+    if (!isOpen || !client) {
+      initializedSessionKeyRef.current = null;
+      return;
+    }
+    const sessionKey = `${client.id}::${type}`;
+    if (initializedSessionKeyRef.current === sessionKey) {
+      // Never wipe in-progress form edits, notes, or client signature when the
+      // 30-second background client sync creates a new `client` object reference.
+      return;
+    }
+    initializedSessionKeyRef.current = sessionKey;
     if (type === 'gel') {
       setGelForm(
         client.anamnese?.gel
@@ -109,8 +120,12 @@ export const AnamneseModal: React.FC<AnamneseModalProps> = ({
     }
 
     const nowIso = new Date().toISOString();
+    const resolvedName = client.name?.trim() || activeForm.clientFullName.trim();
+    const resolvedPhone = client.phone?.trim() || activeForm.clientPhone.trim();
     const updatedClient: ClientProfile = {
       ...client,
+      name: resolvedName,
+      phone: resolvedPhone,
       anamnese: {
         ...(client.anamnese || {}),
         ...(type === 'gel'
@@ -431,6 +446,12 @@ export const AnamneseModal: React.FC<AnamneseModalProps> = ({
               }
             />
           </div>
+
+          {error && (
+            <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 font-jakarta text-xs font-semibold">
+              {error}
+            </div>
+          )}
 
           <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2 border-t border-[#E8D9B5]">
             <button

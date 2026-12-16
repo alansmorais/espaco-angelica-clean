@@ -435,6 +435,9 @@ export default function App() {
   const [appointments, setAppointments] = useState<Appointment[]>([]);
 
   const [clients, setClients] = useState<ClientProfile[]>([]);
+  // Monotonic version incremented before/after every client/anamnese mutation so
+  // stale 30-second background polls started before a save can never overwrite it.
+  const clientsSyncVersionRef = useRef<number>(0);
   const [saasBillingStatus, setSaasBillingStatus] = useState<EspacoBillingStatusResponse | null>(null);
   const [isCheckingSaasBilling, setIsCheckingSaasBilling] = useState(false);
 
@@ -517,9 +520,13 @@ export default function App() {
     if (appMode !== 'admin' || !adminSessionToken || adminSessionMeta.role === 'professional' || isPreviewPinSession) return;
     let active = true;
     const syncClients = async () => {
+      const versionAtStart = clientsSyncVersionRef.current;
       const result = await fetchRemoteClients(adminSessionToken);
-      if (active && result.success) setClients(mergeClients(result.clients));
-      else if (active && !result.success) console.error('[Official clients] Read failed:', result.error);
+      if (active && result.success && clientsSyncVersionRef.current === versionAtStart) {
+        setClients(mergeClients(result.clients));
+      } else if (active && !result.success) {
+        console.error('[Official clients] Read failed:', result.error);
+      }
     };
     void syncClients();
     const interval = setInterval(() => { void syncClients(); }, 30000);
@@ -1298,21 +1305,38 @@ export default function App() {
 
   const handleDeleteClient = async (client: ClientProfile) => {
     if (READ_ONLY_PREVIEW) { window.alert('Exclusão de clientes desativada na pré-visualização.'); return; }
+    clientsSyncVersionRef.current += 1;
     const token = getStoredAdminSessionToken(adminSessionToken);
     const result = await deleteRemoteClient(client.id, token);
     if (!result.success && result.error) {
       console.warn('[Exclusão de cliente] Aviso:', result.error);
     }
+    clientsSyncVersionRef.current += 1;
     setClients(prev => prev.filter(c => c.id !== client.id && normalizeClientPhoneKey(c.phone) !== normalizeClientPhoneKey(client.phone)));
   };
 
   const handleUpdateClient = async (updated: ClientProfile) => {
     if (READ_ONLY_PREVIEW) { throw new Error('Alterações de clientes desativadas na pré-visualização.'); }
+    clientsSyncVersionRef.current += 1;
     const result = await saveRemoteClient(updated, adminSessionToken);
     if (!result.success) {
       throw new Error('Não foi possível salvar o perfil da cliente na planilha oficial. ' + (result.error || ''));
     }
-    setClients(prev => prev.map(c => (c.id === updated.id || c.phone.replace(/\D/g, '') === updated.phone.replace(/\D/g, '') ? updated : c)));
+    clientsSyncVersionRef.current += 1;
+    const updatedPhoneKey = normalizeClientPhoneKey(updated.phone);
+    setClients(prev => {
+      let matched = false;
+      const next = prev.map(c => {
+        const sameId = c.id === updated.id;
+        const samePhone = Boolean(updatedPhoneKey && normalizeClientPhoneKey(c.phone) === updatedPhoneKey);
+        if (sameId || samePhone) {
+          matched = true;
+          return updated;
+        }
+        return c;
+      });
+      return matched ? next : mergeClients([updated, ...next]);
+    });
   };
 
   const handleOverviewAppointmentSave = async (
@@ -1363,11 +1387,13 @@ export default function App() {
   };
 
   const handleNewClientSave = async (newClient: ClientProfile) => {
+    clientsSyncVersionRef.current += 1;
     const result = await saveRemoteClient(newClient, adminSessionToken);
     if (!result.success) {
       window.alert('Não foi possível cadastrar a cliente na planilha oficial. ' + (result.error || ''));
       return;
     }
+    clientsSyncVersionRef.current += 1;
     setClients(prev => mergeClients([newClient, ...prev]));
     setNewClientModalOpen(false);
   };

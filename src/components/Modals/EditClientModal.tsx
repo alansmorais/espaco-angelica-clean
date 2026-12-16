@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ClientProfile } from '../../types';
 import { FULL_NAME_REQUIRED_ERROR, hasFullNameWithSurname } from '../../services/notificationTemplates';
 
@@ -35,9 +35,17 @@ export const EditClientModal: React.FC<EditClientModalProps> = ({
   const [blacklistReason, setBlacklistReason] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const initializedClientIdRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!isOpen || !client) return;
+    if (!isOpen || !client) {
+      initializedClientIdRef.current = null;
+      return;
+    }
+    if (initializedClientIdRef.current === client.id) {
+      return;
+    }
+    initializedClientIdRef.current = client.id;
     setName(client.name || '');
     setPhone(client.phone || '');
     setEmail(client.email || '');

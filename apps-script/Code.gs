@@ -1578,9 +1578,36 @@ function validateAgainstGoogleCalendar(dateKey, timeKey, durationMinutes, profes
   }
 }
 
+function buildScheduleBlockProfessionalMap_(blocksList) {
+  var map = {};
+  var blocks = Array.isArray(blocksList) ? blocksList : ((getScheduleConfigData().blocks) || []);
+  for (var i = 0; i < blocks.length; i++) {
+    var b = blocks[i];
+    if (!b || !b.id) continue;
+    map[String(b.id).trim().toLowerCase()] = normalizeProfessionalIdServer_(b.professionalId);
+  }
+  return map;
+}
+
+function resolveEffectiveRowProfessionalId_(row, scheduleBlockProfById) {
+  var rowStatus = String(row[8] || "").trim().toLowerCase();
+  var rowId = String(row[9] || "").trim().toLowerCase();
+  if (rowStatus === "bloqueado" && rowId && scheduleBlockProfById && scheduleBlockProfById[rowId]) {
+    return scheduleBlockProfById[rowId];
+  }
+  return normalizeProfessionalIdServer_(row[22]);
+}
+
 function getPublicAvailabilityData() {
   var sheet = getOfficialSheet();
   if (!sheet) return { status: "error", success: false, message: "Aba 'Agendamentos' não encontrada na planilha oficial." };
+
+  var schedule = getPublicScheduleData();
+  if (schedule.status !== "success") {
+    return { status: "error", success: false, message: schedule.message || "Configuração da agenda indisponível." };
+  }
+  var scheduleBlocks = schedule.blocks || [];
+  var scheduleBlockProfById = buildScheduleBlockProfessionalMap_(scheduleBlocks);
 
   var values = sheet.getDataRange().getValues();
   var durationLookup = buildServiceDurationLookup_();
@@ -1599,7 +1626,7 @@ function getPublicAvailabilityData() {
     var dateKey = normalizeBookingDate(row[5]);
     var timeKey = normalizeBookingTime(row[6]);
     var status = String(row[8] || "pendente_pix").trim();
-    var rowProfId = normalizeProfessionalIdServer_(row[22]);
+    var rowProfId = resolveEffectiveRowProfessionalId_(row, scheduleBlockProfById);
     if (!dateKey) continue;
     if (status.toLowerCase() === "cancelado") continue;
     if (status.toLowerCase() === "bloqueado" && (!timeKey || timeKey.toLowerCase() === "dia inteiro")) {
@@ -1665,11 +1692,6 @@ function getPublicAvailabilityData() {
     return { status: "error", success: false, message: "Não foi possível confirmar a disponibilidade no Google Agenda. Tente novamente mais tarde." };
   }
 
-  var schedule = getPublicScheduleData();
-  if (schedule.status !== "success") {
-    return { status: "error", success: false, message: schedule.message || "Configuração da agenda indisponível." };
-  }
-  var scheduleBlocks = schedule.blocks || [];
   scheduleBlocks.forEach(function(block) {
     if (block && block.active !== false && block.date) {
       var blockProfId = normalizeProfessionalIdServer_(block.professionalId);
@@ -3525,6 +3547,7 @@ function doPost(e) {
           return responseJSON({ status: "error", success: false, message: "Aba 'Agendamentos' não encontrada na planilha oficial." });
         }
 
+        var deleteBlockProfMap = buildScheduleBlockProfessionalMap_();
         var appointmentRows = deleteSheet.getDataRange().getValues();
         var rowsToDelete = [];
         var calendarEventIdsToDelete = [];
@@ -3532,7 +3555,7 @@ function doPost(e) {
           var rowAppointmentId = appointmentRows[rowIndex][9] ? String(appointmentRows[rowIndex][9]).trim() : "";
           var generatedSheetId = "apt-sheet-" + rowIndex;
           if (rowAppointmentId === appointmentIdToDelete || generatedSheetId === appointmentIdToDelete) {
-            if (isProfessionalSession && normalizeProfessionalIdServer_(appointmentRows[rowIndex][22]) !== auth.professionalId) {
+            if (isProfessionalSession && resolveEffectiveRowProfessionalId_(appointmentRows[rowIndex], deleteBlockProfMap) !== auth.professionalId) {
               return responseJSON({
                 status: "error",
                 success: false,
@@ -3675,7 +3698,8 @@ function doPost(e) {
         }
 
         if (isProfessionalSession) {
-          var existingOwnerProfId = normalizeProfessionalIdServer_(existingRowData[22]);
+          var updateBlockProfMap = buildScheduleBlockProfessionalMap_();
+          var existingOwnerProfId = resolveEffectiveRowProfessionalId_(existingRowData, updateBlockProfMap);
           if (existingOwnerProfId !== auth.professionalId) {
             return responseJSON({
               status: "error",
@@ -4390,7 +4414,23 @@ function doPost(e) {
           }
         }
 
-        var blockProfId = normalizeProfessionalIdServer_(data.professionalId);
+        var scheduleBlockProfByIdForSave = buildScheduleBlockProfessionalMap_();
+        var rawIncomingBlockProf = data.professionalId !== undefined && String(data.professionalId || "").trim()
+          ? normalizeProfessionalIdServer_(data.professionalId)
+          : "";
+        if (isProfessionalSession) {
+          if (rawIncomingBlockProf && rawIncomingBlockProf !== auth.professionalId) {
+            return responseJSON({
+              status: "error",
+              success: false,
+              persisted: false,
+              code: "FORBIDDEN_FOR_PROFESSIONAL",
+              message: "Você só pode criar bloqueios na sua própria agenda."
+            });
+          }
+          rawIncomingBlockProf = auth.professionalId;
+        }
+        var blockProfId = rawIncomingBlockProf || scheduleBlockProfByIdForSave[rawBlockId.toLowerCase()] || "angelica";
         var blockProfObj = resolveBookingProfessional_(blockProfId);
         var blockProfName = data.professionalName ? String(data.professionalName).trim() : (blockProfObj ? blockProfObj.name : "Angélica do Carmo");
         ensureOptionalBookingHeaders(blockSheet);
@@ -4898,6 +4938,7 @@ function doPost(e) {
 
       // 9. Proteção anti-duplicidade atômica na planilha (Coluna J: ID Agendamento)
       ensureOptionalBookingHeaders(sheet);
+      var bookingBlockProfMap = buildScheduleBlockProfessionalMap_();
       var existing = sheet.getDataRange().getValues();
       for (var i = 1; i < existing.length; i++) {
         var existingId = existing[i][9] ? String(existing[i][9]).trim() : "";
@@ -4924,7 +4965,7 @@ function doPost(e) {
           });
         }
         var existingStatus = String(existing[i][8] || 'pendente_pix').toLowerCase();
-        var existingProfId = normalizeProfessionalIdServer_(existing[i][22]);
+        var existingProfId = resolveEffectiveRowProfessionalId_(existing[i], bookingBlockProfMap);
         if (existingProfId !== bookingProfessional.id) continue;
         var existingDateKey = normalizeBookingDate(existing[i][5]);
         var existingTimeRaw = String(existing[i][6] || '').trim();
@@ -5545,6 +5586,7 @@ function fetchAppointmentsFromSheet(calendarSyncMeta, restrictToProfessionalId) 
   }
 
   var restrictedProfNorm = restrictToProfessionalId ? normalizeProfessionalIdServer_(restrictToProfessionalId) : "";
+  var scheduleBlockProfById = buildScheduleBlockProfessionalMap_();
   var values = sheet.getDataRange().getValues();
   var durationLookup = buildServiceDurationLookup_();
   var priceLookup = buildServicePriceLookup_();
@@ -5554,7 +5596,8 @@ function fetchAppointmentsFromSheet(calendarSyncMeta, restrictToProfessionalId) 
   for (var i = 1; i < values.length; i++) {
     var row = values[i];
     if (!row[9] && !row[1]) continue;
-    if (restrictedProfNorm && normalizeProfessionalIdServer_(row[22]) !== restrictedProfNorm) continue;
+    var effectiveRowProfId = resolveEffectiveRowProfessionalId_(row, scheduleBlockProfById);
+    if (restrictedProfNorm && effectiveRowProfId !== restrictedProfNorm) continue;
 
     var dateStr = row[5] instanceof Date ? Utilities.formatDate(row[5], tz, "dd/MM/yyyy") : String(row[5] || "");
     var timeStr = row[6] instanceof Date ? Utilities.formatDate(row[6], tz, "HH:mm") : String(row[6] || "");
@@ -5598,8 +5641,12 @@ function fetchAppointmentsFromSheet(calendarSyncMeta, restrictToProfessionalId) 
     if (rawClientName.toLowerCase() === 'josefina') resolvedClientName = 'Josefina Calderón';
     var durationFormatted = totalDur > 0 ? (totalDur + ' min') : '';
     var calendarEventId = String(row[19] || '').trim();
-    var rowProfessionalId = normalizeProfessionalIdServer_(row[22]);
-    var rowProfessionalName = String(row[23] || '').trim() || (rowProfessionalId === 'angelica' ? 'Angélica do Carmo' : (rowProfessionalId === 'angelina' ? 'Angelina' : ''));
+    var rawRowProfId = normalizeProfessionalIdServer_(row[22]);
+    var rowProfessionalId = effectiveRowProfId;
+    var profObjForRow = rowProfessionalId !== rawRowProfId ? resolveBookingProfessional_(rowProfessionalId) : null;
+    var rowProfessionalName = (profObjForRow && profObjForRow.name)
+      ? String(profObjForRow.name)
+      : (String(row[23] || '').trim() || (rowProfessionalId === 'angelica' ? 'Angélica do Carmo' : (rowProfessionalId === 'angelina' ? 'Angelina' : '')));
 
     appointments.push({
       id: String(row[9] || ('apt-sheet-' + i)),

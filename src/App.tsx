@@ -67,7 +67,7 @@ import {
   broadcastNewBookingToAdminTabs,
   subscribeToCrossTabBookings
 } from './services/bookingAlertService';
-import { calculateDeposit40, formatBRL } from './services/notificationTemplates';
+import { calculateDeposit40, formatBRL, normalizeCanonicalAppointmentDate } from './services/notificationTemplates';
 import {
   deleteRemoteAppointment,
   deleteRemoteGoogleCalendarBlock,
@@ -76,7 +76,6 @@ import {
   fetchRemoteAppointmentsDetailed,
   fetchPublicAvailability,
   submitBlockSchedule,
-  fetchRemoteBlockedDates,
   fetchRemoteCatalog,
   saveRemoteService,
   deleteRemoteService,
@@ -815,49 +814,7 @@ export default function App() {
     return () => { isMounted = false; clearInterval(interval); };
   }, [applyRemoteWeeklySchedule]);
 
-  // Availability response already contains authoritative blocked dates; no extra call needed.
-  useEffect(() => {
-    if (READ_ONLY_PREVIEW) return;
-    let isMounted = true;
-    const syncPublicBlockedDates = async () => {
-      try {
-        const blocked = await fetchRemoteBlockedDates();
-        if (!isMounted || !Array.isArray(blocked)) return;
-        const blockedDateKeys = new Set(blocked.map(String));
-        setAppointments(prev => {
-          // Remove stale display-only blocks when the authoritative backend says a date is unblocked.
-          const withoutStaleRemoteBlocks = prev.filter(a =>
-            !a.id.startsWith('apt-block-remote-') || blockedDateKeys.has(String(a.date))
-          );
-          const newBlocks: Appointment[] = blocked.map(bDate => ({
-            id: `apt-block-remote-${String(bDate).replace(/[^a-zA-Z0-9]/g, '')}`,
-            clientName: 'Dia Bloqueado',
-            clientPhone: '',
-            date: String(bDate),
-            time: 'Dia Inteiro',
-            serviceTitle: 'Bloqueio de Agenda',
-            servicePrice: 'R$ 0,00',
-            serviceDuration: 'Dia Inteiro',
-            status: 'bloqueado' as const,
-            paymentMode: 'sinal_40' as const,
-            depositAmount: 0,
-            depositStatus: 'liquidado' as const
-          }));
-          const existingIds = new Set(withoutStaleRemoteBlocks.map(a => a.id));
-          const existingDates = new Set(withoutStaleRemoteBlocks.filter(a => a.status === 'bloqueado').map(a => String(a.date)));
-          const toAdd = newBlocks.filter(b => !existingIds.has(b.id) && !existingDates.has(String(b.date)));
-          return toAdd.length > 0 ? [...toAdd, ...withoutStaleRemoteBlocks] : withoutStaleRemoteBlocks;
-        });
-      } catch {}
-    };
-
-    syncPublicBlockedDates();
-    const interval = setInterval(syncPublicBlockedDates, 60000);
-    return () => {
-      isMounted = false;
-      clearInterval(interval);
-    };
-  }, []);
+  // Authoritative blocked dates per professional are synced below after session role derivation.
 
   const refreshOfficialCatalog = React.useCallback(async (isMountedCheck?: () => boolean) => {
     const remoteCatalog = await fetchRemoteCatalog();
@@ -1110,6 +1067,80 @@ export default function App() {
   const visibleAdminAppointments = isProfessionalRestricted
     ? filterAppointmentsByProfessional(appointments, effectiveSessionProfessionalId)
     : appointments;
+
+  // Merge authoritative remote all-day blocked dates per professional (without ever duplicating
+  // existing sheet blocks whose date is formatted DD/MM/YYYY, and never leaking another professional's block).
+  useEffect(() => {
+    if (READ_ONLY_PREVIEW || appMode !== 'admin') return;
+    const targetProfEntries: Array<[string, string[]]> = isProfessionalRestricted
+      ? [[effectiveSessionProfessionalId, publicBlockedDatesByProfessional[effectiveSessionProfessionalId] || []]]
+      : Object.keys(publicBlockedDatesByProfessional).length > 0
+      ? Object.entries(publicBlockedDatesByProfessional)
+      : [[OWNER_PROFESSIONAL_ID, publicBlockedDates]];
+
+    const activeRemoteKeySet = new Set<string>();
+    const desiredRemoteBlocks: Appointment[] = [];
+
+    for (const [profId, dates] of targetProfEntries) {
+      const normalizedProfId = String(profId || OWNER_PROFESSIONAL_ID).trim().toLowerCase() || OWNER_PROFESSIONAL_ID;
+      const profName = resolveProfessionalName(normalizedProfId, professionals);
+      for (const rawDate of dates || []) {
+        const canonicalDate = normalizeCanonicalAppointmentDate(String(rawDate || ''));
+        if (!canonicalDate) continue;
+        const compositeKey = `${normalizedProfId}::${canonicalDate}`;
+        if (activeRemoteKeySet.has(compositeKey)) continue;
+        activeRemoteKeySet.add(compositeKey);
+        desiredRemoteBlocks.push({
+          id: `apt-block-remote-${normalizedProfId}-${canonicalDate.replace(/[^a-zA-Z0-9]/g, '')}`,
+          clientName: 'Dia Bloqueado',
+          clientPhone: '',
+          date: canonicalDate,
+          time: 'Dia Inteiro',
+          serviceTitle: 'Bloqueio de Agenda',
+          servicePrice: 'R$ 0,00',
+          serviceDuration: 'Dia Inteiro',
+          status: 'bloqueado' as const,
+          paymentMode: 'sinal_40' as const,
+          depositAmount: 0,
+          depositStatus: 'liquidado' as const,
+          professionalId: normalizedProfId,
+          professionalName: profName
+        });
+      }
+    }
+
+    setAppointments(prev => {
+      const nonSynthetic = prev.filter(a => !a.id.startsWith('apt-block-remote-'));
+      const existingBlockKeys = new Set(
+        nonSynthetic
+          .filter(a => a.status === 'bloqueado')
+          .map(a => {
+            const profKey = resolveAppointmentProfessionalId(a);
+            const dateKey = normalizeCanonicalAppointmentDate(String(a.date || ''));
+            return dateKey ? `${profKey}::${dateKey}` : '';
+          })
+          .filter(Boolean)
+      );
+      const toAdd = desiredRemoteBlocks.filter(
+        b => !existingBlockKeys.has(`${b.professionalId}::${b.date}`)
+      );
+      const next = toAdd.length > 0 ? [...toAdd, ...nonSynthetic] : nonSynthetic;
+      if (
+        next.length === prev.length &&
+        next.every((item, idx) => item.id === prev[idx]?.id)
+      ) {
+        return prev;
+      }
+      return next;
+    });
+  }, [
+    appMode,
+    isProfessionalRestricted,
+    effectiveSessionProfessionalId,
+    publicBlockedDates,
+    publicBlockedDatesByProfessional,
+    professionals
+  ]);
 
   useEffect(() => {
     if (appMode !== 'admin') return;

@@ -818,8 +818,11 @@ export async function submitBlockSchedule(
       headers: { 'Content-Type': 'text/plain;charset=utf-8', Accept: 'application/json' },
       body: JSON.stringify({
         action: 'blockSchedule', token, appointmentId: blockApt.id, date: blockApt.date, time: blockApt.time,
+        serviceTitle: blockApt.serviceTitle || 'Bloqueio de Agenda',
         blockReason: blockApt.blockReason || blockApt.serviceTitle, notes: blockApt.notes,
-        clientName: blockApt.clientName || 'Protocolo Ateliê'
+        clientName: blockApt.clientName || 'Protocolo Ateliê',
+        professionalId: blockApt.professionalId || undefined,
+        professionalName: blockApt.professionalName || undefined
       })
     });
     const data = await response.json().catch(() => ({}));

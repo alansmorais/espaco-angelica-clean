@@ -1,4 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
+
+export interface SignaturePadHandle {
+  getSignatureDataUrl: () => string | undefined;
+}
 
 interface SignaturePadProps {
   value?: string;
@@ -39,16 +43,29 @@ function exportCompactSignaturePng(canvas: HTMLCanvasElement): string {
   return full;
 }
 
-export const SignaturePad: React.FC<SignaturePadProps> = ({
+export const SignaturePad = forwardRef<SignaturePadHandle, SignaturePadProps>(({
   value,
   onChange,
   label = 'Assinatura Digital (use o dedo na tela ou o mouse)'
-}) => {
+}, ref) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const isDrawingRef = useRef(false);
   const hasStrokeRef = useRef(Boolean(value));
   const lastEmittedValueRef = useRef<string | undefined | typeof UNINITIALIZED_SIGNATURE>(UNINITIALIZED_SIGNATURE);
   const [hasSignature, setHasSignature] = useState(Boolean(value));
+
+  useImperativeHandle(ref, () => ({
+    getSignatureDataUrl: () => {
+      if (!hasStrokeRef.current) return undefined;
+      const canvas = canvasRef.current;
+      if (!canvas) {
+        return typeof lastEmittedValueRef.current === 'string' ? lastEmittedValueRef.current : value;
+      }
+      const dataUrl = exportCompactSignaturePng(canvas);
+      lastEmittedValueRef.current = dataUrl;
+      return dataUrl;
+    }
+  }), [value]);
 
   useEffect(() => {
     // Ignore updates triggered by our own onChange(dataUrl) emission so we never
@@ -184,6 +201,7 @@ export const SignaturePad: React.FC<SignaturePadProps> = ({
           onPointerMove={handlePointerMove}
           onPointerUp={finishStroke}
           onPointerCancel={finishStroke}
+          onLostPointerCapture={finishStroke}
           className="w-full h-[140px] touch-none cursor-crosshair block"
         />
         {!hasSignature && (
@@ -197,4 +215,6 @@ export const SignaturePad: React.FC<SignaturePadProps> = ({
       </p>
     </div>
   );
-};
+});
+
+SignaturePad.displayName = 'SignaturePad';

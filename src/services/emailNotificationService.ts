@@ -1191,11 +1191,11 @@ export async function fetchRemoteClients(authToken?: string): Promise<{ success:
 export async function saveRemoteClient(
   client: ClientProfile,
   authToken?: string
-): Promise<{ success: boolean; error?: string }> {
+): Promise<{ success: boolean; client?: ClientProfile; error?: string }> {
   try {
     const data = await callScheduleAction('saveClient', { client }, authToken);
     return data.saved === true
-      ? { success: true }
+      ? { success: true, client: data.client && typeof data.client === 'object' ? (data.client as ClientProfile) : undefined }
       : { success: false, error: data.message || 'Apps Script não confirmou a gravação da cliente.' };
   } catch (error: any) {
     return { success: false, error: error?.message || 'Falha ao salvar perfil na planilha oficial.' };

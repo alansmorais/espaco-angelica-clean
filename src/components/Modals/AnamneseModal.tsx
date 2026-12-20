@@ -15,7 +15,7 @@ import {
   openPrintableAnamneseWindow
 } from '../../services/anamneseService';
 import { FULL_NAME_REQUIRED_ERROR, hasFullNameWithSurname } from '../../services/notificationTemplates';
-import { SignaturePad } from '../Shared/SignaturePad';
+import { SignaturePad, SignaturePadHandle } from '../Shared/SignaturePad';
 
 interface AnamneseModalProps {
   isOpen: boolean;
@@ -73,11 +73,20 @@ export const AnamneseModal: React.FC<AnamneseModalProps> = ({
   const [depForm, setDepForm] = useState<DepilacaoAnamneseForm>(() => createEmptyDepilacaoAnamnese());
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [savedSummary, setSavedSummary] = useState<{
+    clientName: string;
+    observacoes: string;
+    assinaturaDataUrl?: string;
+    savedForm: GelAnamneseForm | DepilacaoAnamneseForm;
+    updatedClient: ClientProfile;
+  } | null>(null);
   const initializedSessionKeyRef = useRef<string | null>(null);
+  const signaturePadRef = useRef<SignaturePadHandle | null>(null);
 
   useEffect(() => {
     if (!isOpen || !client) {
       initializedSessionKeyRef.current = null;
+      setSavedSummary(null);
       return;
     }
     const sessionKey = `${client.id}::${type}`;
@@ -87,6 +96,7 @@ export const AnamneseModal: React.FC<AnamneseModalProps> = ({
       return;
     }
     initializedSessionKeyRef.current = sessionKey;
+    setSavedSummary(null);
     if (type === 'gel') {
       setGelForm(
         client.anamnese?.gel
@@ -122,6 +132,20 @@ export const AnamneseModal: React.FC<AnamneseModalProps> = ({
     const nowIso = new Date().toISOString();
     const resolvedName = client.name?.trim() || activeForm.clientFullName.trim();
     const resolvedPhone = client.phone?.trim() || activeForm.clientPhone.trim();
+    const liveSignature = signaturePadRef.current?.getSignatureDataUrl() ?? activeForm.assinaturaDataUrl;
+    const savedGelRecord: GelAnamneseForm = {
+      ...gelForm,
+      assinaturaDataUrl: liveSignature,
+      updatedAt: nowIso,
+      assinadoEm: liveSignature ? (gelForm.assinadoEm || nowIso) : undefined
+    };
+    const savedDepRecord: DepilacaoAnamneseForm = {
+      ...depForm,
+      assinaturaDataUrl: liveSignature,
+      updatedAt: nowIso,
+      assinadoEm: liveSignature ? (depForm.assinadoEm || nowIso) : undefined
+    };
+    const savedFormRecord = type === 'gel' ? savedGelRecord : savedDepRecord;
     const updatedClient: ClientProfile = {
       ...client,
       name: resolvedName,
@@ -129,20 +153,8 @@ export const AnamneseModal: React.FC<AnamneseModalProps> = ({
       anamnese: {
         ...(client.anamnese || {}),
         ...(type === 'gel'
-          ? {
-              gel: {
-                ...gelForm,
-                updatedAt: nowIso,
-                assinadoEm: gelForm.assinaturaDataUrl ? (gelForm.assinadoEm || nowIso) : undefined
-              }
-            }
-          : {
-              depilacao: {
-                ...depForm,
-                updatedAt: nowIso,
-                assinadoEm: depForm.assinaturaDataUrl ? (depForm.assinadoEm || nowIso) : undefined
-              }
-            })
+          ? { gel: savedGelRecord }
+          : { depilacao: savedDepRecord })
       }
     };
 
@@ -150,7 +162,15 @@ export const AnamneseModal: React.FC<AnamneseModalProps> = ({
     setError(null);
     try {
       await onSave(updatedClient);
-      onClose();
+      if (type === 'gel') setGelForm(savedGelRecord);
+      else setDepForm(savedDepRecord);
+      setSavedSummary({
+        clientName: resolvedName,
+        observacoes: savedFormRecord.observacoes || '',
+        assinaturaDataUrl: liveSignature,
+        savedForm: savedFormRecord,
+        updatedClient
+      });
     } catch (err: any) {
       setError(err?.message || 'Não foi possível salvar a ficha de anamnese.');
     } finally {
@@ -196,6 +216,71 @@ export const AnamneseModal: React.FC<AnamneseModalProps> = ({
           </div>
         )}
 
+        {savedSummary ? (
+          <div className="p-5 sm:p-6 rounded-2xl bg-white border-2 border-emerald-300 space-y-4 font-jakarta text-xs">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                <span className="material-symbols-outlined text-[24px]">check_circle</span>
+              </div>
+              <div>
+                <h4 className="font-syne text-base font-bold text-emerald-950">
+                  Ficha salva na nuvem com sucesso!
+                </h4>
+                <p className="text-[#49382E] mt-1 leading-relaxed">
+                  A ficha de <strong>{type === 'gel' ? 'Área em Gel' : 'Depilação'}</strong> de{' '}
+                  <strong>{savedSummary.clientName}</strong> foi gravada permanentemente em:
+                </p>
+                <ul className="mt-1.5 space-y-1 text-[11px] text-[#6B5B4E] list-disc list-inside">
+                  <li><strong>No painel:</strong> Gestão de Clientes → <strong>{savedSummary.clientName}</strong> → Fichas de Anamnese → <em>Ver / Editar</em></li>
+                  <li><strong>Na planilha oficial:</strong> abas <em>Perfis de Clientes</em> e <em>Fichas de Anamnese</em></li>
+                </ul>
+              </div>
+            </div>
+
+            {savedSummary.observacoes && (
+              <div className="p-3 rounded-xl bg-[#FDFBF9] border border-[#E8D9B5]">
+                <span className="block text-[10px] uppercase tracking-wider font-bold text-[#9A7410] mb-1">
+                  Observações Adicionais Salvas
+                </span>
+                <p className="text-xs text-[#49382E] whitespace-pre-wrap">{savedSummary.observacoes}</p>
+              </div>
+            )}
+
+            {savedSummary.assinaturaDataUrl && (
+              <div className="p-3 rounded-xl bg-[#FDFBF9] border border-[#E8D9B5]">
+                <span className="block text-[10px] uppercase tracking-wider font-bold text-[#9A7410] mb-1.5">
+                  Assinatura Digital Salva ✓
+                </span>
+                <img
+                  src={savedSummary.assinaturaDataUrl}
+                  alt="Assinatura salva da cliente"
+                  className="max-h-24 w-auto rounded-lg border border-[#E8D9B5] bg-white p-1"
+                />
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2 border-t border-[#E8D9B5]">
+              <button
+                type="button"
+                onClick={() => openPrintableAnamneseWindow({ type, form: savedSummary.savedForm, client: savedSummary.updatedClient })}
+                className="px-4 py-2 rounded-full bg-white hover:bg-[#F7EFEA] border border-[#E8D9B5] text-[#49382E] font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-[16px] text-[#D4AF37]">print</span>
+                <span>Imprimir / Salvar PDF</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSavedSummary(null);
+                  onClose();
+                }}
+                className="px-6 py-2.5 rounded-full bg-[#D4AF37] hover:bg-[#E5C158] text-[#3C2F00] font-bold shadow-sm cursor-pointer"
+              >
+                Concluir e voltar à cliente
+              </button>
+            </div>
+          </div>
+        ) : (
         <form onSubmit={handleSave} className="space-y-4 font-jakarta text-xs">
           {/* Dados Básicos */}
           <div className="p-4 rounded-2xl bg-white border border-[#E8D9B5] grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -438,6 +523,7 @@ export const AnamneseModal: React.FC<AnamneseModalProps> = ({
             </label>
 
             <SignaturePad
+              ref={signaturePadRef}
               value={activeForm.assinaturaDataUrl}
               onChange={sig =>
                 type === 'gel'
@@ -471,6 +557,7 @@ export const AnamneseModal: React.FC<AnamneseModalProps> = ({
             </button>
           </div>
         </form>
+        )}
       </div>
     </div>
   );

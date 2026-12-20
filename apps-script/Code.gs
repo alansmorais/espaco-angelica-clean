@@ -2837,6 +2837,135 @@ function getOrCreateClientsSheet() {
   return sheet;
 }
 
+function getOrCreateAnamneseLogSheet_() {
+  var ss = SpreadsheetApp.openById(TARGET_SPREADSHEET_ID);
+  var sheet = ss.getSheetByName("Fichas de Anamnese");
+  if (!sheet) {
+    sheet = ss.insertSheet("Fichas de Anamnese");
+    sheet.getRange(1, 1, 1, 10).setValues([[
+      "Atualizado em", "ID Cliente", "Nome da Cliente", "Telefone",
+      "Tipo", "Origem", "Assinada", "Procedimento / Áreas", "Observações Adicionais", "Alertas Clínicos"
+    ]]);
+    sheet.setFrozenRows(1);
+  }
+  return sheet;
+}
+
+function mergeAnamneseObjects_(primary, secondary) {
+  var p = primary && typeof primary === "object" && !Array.isArray(primary) ? primary : null;
+  var s = secondary && typeof secondary === "object" && !Array.isArray(secondary) ? secondary : null;
+  if (!p && !s) return undefined;
+  var pickRecord = function(a, b) {
+    if (a && !b) return a;
+    if (!a && b) return b;
+    if (!a && !b) return undefined;
+    var aTime = String(a.updatedAt || a.assinadoEm || "");
+    var bTime = String(b.updatedAt || b.assinadoEm || "");
+    if (bTime && (!aTime || bTime > aTime)) return b;
+    return a;
+  };
+  var gel = pickRecord(p && p.gel, s && s.gel);
+  var dep = pickRecord(p && p.depilacao, s && s.depilacao);
+  if (!gel && !dep) return undefined;
+  var out = {};
+  if (gel) out.gel = gel;
+  if (dep) out.depilacao = dep;
+  return out;
+}
+
+function mergeClientProfilesServer_(primary, secondary) {
+  var p = primary && typeof primary === "object" && !Array.isArray(primary) ? primary : {};
+  var s = secondary && typeof secondary === "object" && !Array.isArray(secondary) ? secondary : {};
+  var merged = {};
+  Object.keys(s).forEach(function(k) { merged[k] = s[k]; });
+  Object.keys(p).forEach(function(k) {
+    if (p[k] !== undefined && p[k] !== null && p[k] !== "") {
+      merged[k] = p[k];
+    } else if (merged[k] === undefined) {
+      merged[k] = p[k];
+    }
+  });
+  var mergedAnamnese = mergeAnamneseObjects_(p.anamnese, s.anamnese);
+  if (mergedAnamnese) merged.anamnese = mergedAnamnese;
+  else delete merged.anamnese;
+  return merged;
+}
+
+function summarizeAnamneseAlertsServer_(type, form) {
+  if (!form || typeof form !== "object") return "";
+  var alerts = [];
+  if (type === "gel") {
+    if (form.gestanteOuLactante === "sim") alerts.push("Gestante/Lactante");
+    if (form.diabetes === "sim") alerts.push("Diabetes");
+    if (form.alergiaProdutosQuimicos === "sim") alerts.push("Alergia" + (form.alergiaDetalhes ? ": " + form.alergiaDetalhes : ""));
+    if (form.micoseOuFungoAtual === "sim") alerts.push("Micose/Fungo");
+    if (form.onicoliseOuDescolamento === "sim") alerts.push("Onicólise");
+  } else {
+    if (form.usaAcidosOuRetinoides === "sim") alerts.push("Ácidos/Roacutan" + (form.acidosDetalhes ? ": " + form.acidosDetalhes : ""));
+    if (form.exposicaoSolarRecente === "sim") alerts.push("Sol <48h");
+    if (form.alergiaCeraOuCosmeticos === "sim") alerts.push("Alergia" + (form.alergiaDetalhes ? ": " + form.alergiaDetalhes : ""));
+    if (form.feridasLesoesOuDermatite === "sim") alerts.push("Lesões/Dermatite");
+    if (form.diabetes === "sim") alerts.push("Diabetes");
+  }
+  return alerts.join(" • ");
+}
+
+function recordAnamneseLogEntry_(profile, anamneseType, formObj) {
+  try {
+    if (!profile || !formObj || typeof formObj !== "object") return;
+    var sheet = getOrCreateAnamneseLogSheet_();
+    var typeLabel = anamneseType === "gel" ? "Área em Gel" : "Depilação";
+    var originLabel = formObj.filledBy === "client" ? "Link público (Cliente)" : "Painel Admin (Angélica)";
+    var signedLabel = formObj.assinaturaDataUrl ? "Sim" : "Não";
+    var procOrAreas = anamneseType === "gel"
+      ? String(formObj.procedimentoInteresse || "")
+      : (Array.isArray(formObj.areasDesejadas) ? formObj.areasDesejadas.join(", ") : "");
+    var obs = String(formObj.observacoes || "").trim();
+    var alerts = summarizeAnamneseAlertsServer_(anamneseType, formObj);
+    var clientId = String(profile.id || "");
+    var clientName = String(formObj.clientFullName || profile.name || "").trim();
+    var clientPhone = String(formObj.clientPhone || profile.phone || "").trim();
+    var rowVals = [[new Date(), clientId, clientName, clientPhone, typeLabel, originLabel, signedLabel, procOrAreas, obs, alerts]];
+    var rows = sheet.getDataRange().getValues();
+    for (var i = 1; i < rows.length; i++) {
+      var sameClient = String(rows[i][1] || "") === clientId || phonesMatch(rows[i][3], clientPhone);
+      var sameType = String(rows[i][4] || "") === typeLabel;
+      if (sameClient && sameType) {
+        sheet.getRange(i + 1, 1, 1, 10).setValues(rowVals);
+        return;
+      }
+    }
+    sheet.getRange(sheet.getLastRow() + 1, 1, 1, 10).setValues(rowVals);
+  } catch (logErr) {
+    console.error("Failed to record anamnese log entry: " + logErr);
+  }
+}
+
+function findMatchingSavedProfile_(profilesByPhone, phoneKey, clientName) {
+  if (phoneKey && profilesByPhone[phoneKey]) {
+    return { key: phoneKey, profile: profilesByPhone[phoneKey] };
+  }
+  var keys = Object.keys(profilesByPhone);
+  if (phoneKey) {
+    for (var i = 0; i < keys.length; i++) {
+      if (phonesMatch(keys[i], phoneKey)) {
+        return { key: keys[i], profile: profilesByPhone[keys[i]] };
+      }
+    }
+  }
+  var normName = String(clientName || "").trim().toLowerCase().replace(/\s+/g, " ");
+  if (normName && normName.indexOf(" ") !== -1) {
+    for (var j = 0; j < keys.length; j++) {
+      var p = profilesByPhone[keys[j]];
+      var pName = String((p && p.name) || "").trim().toLowerCase().replace(/\s+/g, " ");
+      if (pName && pName === normName) {
+        return { key: keys[j], profile: p };
+      }
+    }
+  }
+  return null;
+}
+
 function getClientsData() {
   var profilesByPhone = {};
   var ss = SpreadsheetApp.openById(TARGET_SPREADSHEET_ID);
@@ -2846,7 +2975,15 @@ function getClientsData() {
     var savedPhone = normalizeClientPhoneKey(savedRows[i][1]);
     var rawProfile = String(savedRows[i][2] || "");
     if (!savedPhone || !rawProfile) continue;
-    try { profilesByPhone[savedPhone] = JSON.parse(rawProfile); } catch (parseError) {
+    try {
+      var parsedSaved = JSON.parse(rawProfile);
+      var existingMatch = findMatchingSavedProfile_(profilesByPhone, savedPhone, parsedSaved && parsedSaved.name);
+      if (existingMatch) {
+        profilesByPhone[existingMatch.key] = mergeClientProfilesServer_(parsedSaved, existingMatch.profile);
+      } else {
+        profilesByPhone[savedPhone] = parsedSaved;
+      }
+    } catch (parseError) {
       console.error("Invalid client profile JSON on row " + (i + 1));
     }
   }
@@ -2863,17 +3000,19 @@ function getClientsData() {
       if (name.toLowerCase() === "kristine") name = "Kristine Sorensen";
       if (name.toLowerCase() === "josefina") name = "Josefina Calderón";
       if (!phoneKey || !name || String(row[8] || "").toLowerCase() === "bloqueado") continue;
-      var profile = derived[phoneKey];
+      var savedMatch = findMatchingSavedProfile_(profilesByPhone, phoneKey, name);
+      var targetKey = savedMatch ? savedMatch.key : phoneKey;
+      var profile = derived[targetKey];
       if (!profile) {
-        var saved = profilesByPhone[phoneKey] || {};
+        var saved = (savedMatch && savedMatch.profile) ? savedMatch.profile : {};
         var preferSavedName = Boolean(saved.updatedManually === true && String(saved.name || "").trim());
         var initialName = preferSavedName ? String(saved.name || "").trim() : name;
         var initials = initialName.split(/\s+/).map(function(part) { return part.charAt(0); }).slice(0, 2).join("").toUpperCase();
         profile = {
-          id: saved.id || ("client-" + phoneKey),
+          id: saved.id || ("client-" + targetKey),
           name: initialName,
           initials: initials,
-          phone: (saved.updatedManually === true && saved.phone) ? String(saved.phone) : phone,
+          phone: (saved.updatedManually === true && saved.phone) ? String(saved.phone) : (saved.phone || phone),
           email: saved.email || "",
           birthDate: saved.birthDate ? normalizeBirthDateToISO(saved.birthDate) : "",
           tier: saved.tier || "1ª Sessão",
@@ -2898,7 +3037,7 @@ function getClientsData() {
           anamnese: saved.anamnese && typeof saved.anamnese === "object" ? saved.anamnese : undefined,
           updatedManually: saved.updatedManually === true
         };
-        derived[phoneKey] = profile;
+        derived[targetKey] = profile;
       }
       if (!profile.updatedManually && (!profile.name || name.length >= profile.name.length)) {
         profile.name = name;
@@ -2919,11 +3058,16 @@ function getClientsData() {
         if (bd) profile.birthDate = bd;
       }
       profile._bookingCount = Number(profile._bookingCount || 0) + 1;
-      if (profile._bookingCount > 1 && !profilesByPhone[phoneKey]?.tier) {
-        profile.tier = "Frequente";        profile.status = "frequente";
+      if (profile._bookingCount > 1 && !(profilesByPhone[targetKey] && profilesByPhone[targetKey].tier)) {
+        profile.tier = "Frequente";
+        profile.status = "frequente";
       }
     }
-    Object.keys(derived).forEach(function(key) { profilesByPhone[key] = derived[key]; });
+    Object.keys(derived).forEach(function(key) {
+      profilesByPhone[key] = profilesByPhone[key]
+        ? mergeClientProfilesServer_(derived[key], profilesByPhone[key])
+        : derived[key];
+    });
   }
 
   var rawClientList = Object.keys(profilesByPhone).map(function(key) {
@@ -2939,13 +3083,17 @@ function getClientsData() {
   });
 
   var deduplicated = [];
-  var seenKeys = {};
+  var seenIndexByName = {};
   for (var cIdx = 0; cIdx < rawClientList.length; cIdx++) {
     var cObj = rawClientList[cIdx];
     var nName = cObj.name.toLowerCase().trim();
     if (nName === "kristine" || nName === "josefina") continue; // elimina fantasmas sem sobrenome
-    if (seenKeys[nName]) continue;
-    seenKeys[nName] = true;
+    if (seenIndexByName[nName] !== undefined) {
+      var prevIdx = seenIndexByName[nName];
+      deduplicated[prevIdx] = mergeClientProfilesServer_(cObj, deduplicated[prevIdx]);
+      continue;
+    }
+    seenIndexByName[nName] = deduplicated.length;
     deduplicated.push(cObj);
   }
 
@@ -2968,14 +3116,56 @@ function saveClientProfile(profile) {
   lock.waitLock(15000);
   try {
     var rows = sheet.getDataRange().getValues();
+    var matchingRowIndices = [];
+    var existingMerged = null;
     for (var i = 1; i < rows.length; i++) {
-      if (String(rows[i][0] || "") === id || normalizeClientPhoneKey(rows[i][1]) === phoneKey) {
-        sheet.getRange(i + 1, 1, 1, 4).setValues([[id, phoneKey, JSON.stringify(profile), new Date()]]);
-        return { status: "success", saved: true, clientId: id };
+      var rowId = String(rows[i][0] || "").trim();
+      var rowPhone = rows[i][1];
+      if (rowId === id || normalizeClientPhoneKey(rowPhone) === phoneKey || phonesMatch(rowPhone, phoneKey)) {
+        matchingRowIndices.push(i + 1);
+        try {
+          var parsedExisting = JSON.parse(String(rows[i][2] || "{}"));
+          existingMerged = existingMerged
+            ? mergeClientProfilesServer_(parsedExisting, existingMerged)
+            : parsedExisting;
+        } catch (parseErr) {}
       }
     }
-    sheet.getRange(sheet.getLastRow() + 1, 1, 1, 4).setValues([[id, phoneKey, JSON.stringify(profile), new Date()]]);
-  return { status: "success", saved: true, clientId: id };
+
+    var finalProfile = existingMerged
+      ? mergeClientProfilesServer_(profile, existingMerged)
+      : JSON.parse(JSON.stringify(profile));
+    finalProfile.id = id;
+    finalProfile.name = name;
+    finalProfile.phone = phone;
+
+    var serialized = JSON.stringify(finalProfile);
+    if (serialized.length > 49000) {
+      return {
+        status: "error",
+        saved: false,
+        message: "A ficha com assinatura excedeu o limite de tamanho do Google Sheets. Limpe a assinatura, assine novamente e clique em Salvar."
+      };
+    }
+
+    if (matchingRowIndices.length > 0) {
+      var primaryRow = matchingRowIndices[0];
+      sheet.getRange(primaryRow, 1, 1, 4).setValues([[id, phoneKey, serialized, new Date()]]);
+      // Remove duplicate older rows for this client so they can never overwrite the saved anamnese on read.
+      for (var d = matchingRowIndices.length - 1; d >= 1; d--) {
+        sheet.deleteRow(matchingRowIndices[d]);
+      }
+    } else {
+      sheet.getRange(sheet.getLastRow() + 1, 1, 1, 4).setValues([[id, phoneKey, serialized, new Date()]]);
+    }
+
+    if (finalProfile.anamnese && typeof finalProfile.anamnese === "object") {
+      if (finalProfile.anamnese.gel) recordAnamneseLogEntry_(finalProfile, "gel", finalProfile.anamnese.gel);
+      if (finalProfile.anamnese.depilacao) recordAnamneseLogEntry_(finalProfile, "depilacao", finalProfile.anamnese.depilacao);
+    }
+
+    SpreadsheetApp.flush();
+    return { status: "success", saved: true, clientId: id, client: finalProfile };
   } finally {
     lock.releaseLock();
   }
@@ -3078,10 +3268,10 @@ function submitPublicAnamnese(payload) {
   }
   var signature = String(form.assinaturaDataUrl || "").trim();
   if (signature) {
-    if (signature.indexOf("data:image/png;base64,") !== 0) {
+    if (signature.indexOf("data:image/png;base64,") !== 0 && signature.indexOf("data:image/jpeg;base64,") !== 0) {
       return { status: "error", saved: false, message: "Formato da assinatura digital inválido." };
     }
-    if (signature.length > 200000) {
+    if (signature.length > 42000) {
       return { status: "error", saved: false, message: "A imagem da assinatura excede o tamanho permitido. Limpe e assine novamente." };
     }
   }
@@ -3102,19 +3292,20 @@ function submitPublicAnamnese(payload) {
   lock.waitLock(15000);
   try {
     var rows = sheet.getDataRange().getValues();
-    var targetRow = -1;
+    var matchingRowIndices = [];
     var existingProfile = null;
     for (var i = 1; i < rows.length; i++) {
-      if (normalizeClientPhoneKey(rows[i][1]) === phoneKey) {
-        targetRow = i + 1;
+      if (normalizeClientPhoneKey(rows[i][1]) === phoneKey || phonesMatch(rows[i][1], phoneKey)) {
+        matchingRowIndices.push(i + 1);
         try {
-          existingProfile = JSON.parse(String(rows[i][2] || "{}"));
-        } catch (e) {
-          existingProfile = {};
-        }
-        break;
+          var parsedRow = JSON.parse(String(rows[i][2] || "{}"));
+          existingProfile = existingProfile
+            ? mergeClientProfilesServer_(parsedRow, existingProfile)
+            : parsedRow;
+        } catch (e) {}
       }
     }
+    var targetRow = matchingRowIndices.length > 0 ? matchingRowIndices[0] : -1;
 
     var initials = clientName.split(/\s+/).map(function(part) { return part.charAt(0); }).slice(0, 2).join("").toUpperCase();
     var mergedProfile = existingProfile && typeof existingProfile === "object" ? existingProfile : {
@@ -3163,12 +3354,25 @@ function submitPublicAnamnese(payload) {
     }
     mergedProfile.anamnese[anamneseType] = sanitizedForm;
 
-    var rowValues = [[mergedProfile.id, phoneKey, JSON.stringify(mergedProfile), new Date()]];
+    var serializedPublic = JSON.stringify(mergedProfile);
+    if (serializedPublic.length > 49000) {
+      return {
+        status: "error",
+        saved: false,
+        message: "A ficha com assinatura excedeu o tamanho máximo permitido. Limpe a assinatura e assine novamente."
+      };
+    }
+
+    var rowValues = [[mergedProfile.id, phoneKey, serializedPublic, new Date()]];
     if (targetRow !== -1) {
       sheet.getRange(targetRow, 1, 1, 4).setValues(rowValues);
+      for (var dup = matchingRowIndices.length - 1; dup >= 1; dup--) {
+        sheet.deleteRow(matchingRowIndices[dup]);
+      }
     } else {
       sheet.getRange(sheet.getLastRow() + 1, 1, 1, 4).setValues(rowValues);
     }
+    recordAnamneseLogEntry_(mergedProfile, anamneseType, sanitizedForm);
     SpreadsheetApp.flush();
     return {
       status: "success",

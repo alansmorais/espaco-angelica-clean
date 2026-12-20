@@ -1354,19 +1354,20 @@ export default function App() {
       throw new Error('Não foi possível salvar o perfil da cliente na planilha oficial. ' + (result.error || ''));
     }
     clientsSyncVersionRef.current += 1;
-    const updatedPhoneKey = normalizeClientPhoneKey(updated.phone);
+    const confirmedClient: ClientProfile = result.client ? { ...updated, ...result.client } : updated;
+    const updatedPhoneKey = normalizeClientPhoneKey(confirmedClient.phone);
     setClients(prev => {
       let matched = false;
       const next = prev.map(c => {
-        const sameId = c.id === updated.id;
+        const sameId = c.id === confirmedClient.id || c.id === updated.id;
         const samePhone = Boolean(updatedPhoneKey && normalizeClientPhoneKey(c.phone) === updatedPhoneKey);
         if (sameId || samePhone) {
           matched = true;
-          return updated;
+          return confirmedClient;
         }
         return c;
       });
-      return matched ? next : mergeClients([updated, ...next]);
+      return matched ? next : mergeClients([confirmedClient, ...next]);
     });
   };
 

@@ -194,3 +194,116 @@ test('5. Apps Script saveClientProfile + getClientsData roundtrips Gel anamnese 
   assert.equal(carla.anamnese?.gel?.observacoes, 'Prefere formato amendoado curto; cutícula sensível.');
   assert.equal(carla.anamnese?.gel?.assinaturaDataUrl, 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==');
 });
+
+test('6. Apps Script getClientsData & saveClientProfile survive phone-format mismatch (9 vs 11 digits), duplicate Perfis rows, and write Fichas de Anamnese backup', () => {
+  const sheets = {};
+  const makeSheet = (name, rows) => ({
+    getName: () => name,
+    getLastRow: () => rows.length,
+    getDataRange: () => ({ getValues: () => rows.map(r => [...r]) }),
+    deleteRow: (idx) => { rows.splice(idx - 1, 1); },
+    getRange: (r, c, numRows, numCols) => ({
+      setValues: (vals) => {
+        for (let i = 0; i < numRows; i++) {
+          const idx = r - 1 + i;
+          while (rows.length <= idx) rows.push([]);
+          for (let j = 0; j < numCols; j++) {
+            rows[idx][c - 1 + j] = vals[i][j];
+          }
+        }
+      }
+    }),
+    setFrozenRows: () => {}
+  });
+
+  // Agendamentos has 9-digit phone without DDD; Perfis de Clientes has 11-digit phone WITH anamnese + a stale duplicate row below it WITHOUT anamnese
+  const agendamentosRows = [
+    ['Timestamp', 'Nome', 'Telefone', 'Email', 'Servico', 'Data', 'Hora', 'Sinal', 'Status', 'ID', 'Notas', 'Local', 'End', 'Add', 'Custom', 'SvcId', 'Nasc'],
+    [new Date(), 'Beatriz Almeida', '99444-5566', '', 'Alongamento na Fibra de Vidro', '2026-12-20', '10:00', 64, 'confirmado', 'apt-bea-1', '', 'salon', '', '[]', '', 'alongamento-fibra-slim', '']
+  ];
+  const savedWithAnamnese = {
+    id: 'client-12994445566',
+    name: 'Beatriz Almeida',
+    phone: '(12) 99444-5566',
+    anamnese: {
+      gel: {
+        ...createEmptyGelAnamnese({ name: 'Beatriz Almeida', phone: '(12) 99444-5566' }),
+        observacoes: 'Unha fina, usar fibra delicada.',
+        termoAceito: true,
+        assinaturaDataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==',
+        assinadoEm: '2026-12-20T13:00:00.000Z',
+        updatedAt: '2026-12-20T13:00:00.000Z'
+      }
+    }
+  };
+  const staleDuplicateWithoutAnamnese = {
+    id: 'client-994445566',
+    name: 'Beatriz Almeida',
+    phone: '99444-5566'
+  };
+  const perfisRows = [
+    ['ID', 'Telefone Normalizado', 'Perfil JSON', 'Atualizado em'],
+    ['client-12994445566', '12994445566', JSON.stringify(savedWithAnamnese), new Date()],
+    ['client-994445566', '994445566', JSON.stringify(staleDuplicateWithoutAnamnese), new Date()]
+  ];
+
+  sheets['Agendamentos'] = makeSheet('Agendamentos', agendamentosRows);
+  sheets['Perfis de Clientes'] = makeSheet('Perfis de Clientes', perfisRows);
+  let flushed = 0;
+
+  const sandbox = {
+    console,
+    JSON,
+    Date,
+    Math,
+    SpreadsheetApp: {
+      openById: () => ({
+        getSheetByName: (n) => sheets[n] || null,
+        insertSheet: (n) => {
+          const r = [];
+          sheets[n] = makeSheet(n, r);
+          return sheets[n];
+        }
+      }),
+      flush: () => { flushed += 1; }
+    },
+    LockService: { getScriptLock: () => ({ waitLock: () => {}, releaseLock: () => {} }) },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: () => '' }) },
+    CacheService: { getScriptCache: () => ({ get: () => null, put: () => {} }) }
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(codeGsSrc, sandbox);
+  sandbox.getOfficialSheet = () => sheets['Agendamentos'];
+
+  // 1. Even BEFORE re-saving, getClientsData MUST recover the saved anamnese across phone mismatch & duplicate row!
+  const beforeSave = sandbox.getClientsData();
+  const beaBefore = beforeSave.clients.find(c => c.name === 'Beatriz Almeida');
+  assert.ok(beaBefore, 'Beatriz must appear in clients list');
+  assert.equal(beaBefore.anamnese?.gel?.observacoes, 'Unha fina, usar fibra delicada.');
+  assert.equal(beaBefore.anamnese?.gel?.assinaturaDataUrl, 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==');
+
+  // 2. Saving cleans up duplicate row in Perfis de Clientes, flushes, and records readable backup in Fichas de Anamnese
+  const saveRes = sandbox.saveClientProfile(savedWithAnamnese);
+  assert.equal(saveRes.status, 'success');
+  assert.equal(saveRes.saved, true);
+  assert.equal(flushed >= 1, true);
+  assert.equal(perfisRows.length, 2, 'Duplicate Perfis de Clientes row must be collapsed into 1 row');
+  assert.ok(sheets['Fichas de Anamnese'], 'Backup tab Fichas de Anamnese must be created');
+  const logRows = sheets['Fichas de Anamnese'].getDataRange().getValues();
+  assert.equal(logRows.length, 2);
+  assert.equal(logRows[1][2], 'Beatriz Almeida');
+  assert.equal(logRows[1][4], 'Área em Gel');
+  assert.equal(logRows[1][6], 'Sim');
+  assert.equal(logRows[1][8], 'Unha fina, usar fibra delicada.');
+});
+
+test('7. UI confirmation & preview wiring: SignaturePad ref flush, AnamneseModal saved summary screen, and ClientsTab inline preview', () => {
+  const clientsTabSrc = fs.readFileSync(path.join(repoRoot, 'src', 'components', 'Admin', 'ClientsTab.tsx'), 'utf8');
+  assert.match(signaturePadSrc, /getSignatureDataUrl/);
+  assert.match(signaturePadSrc, /onLostPointerCapture=\{finishStroke\}/);
+  assert.match(anamneseModalSrc, /Ficha salva na nuvem com sucesso!/);
+  assert.match(anamneseModalSrc, /signaturePadRef\.current\?\.getSignatureDataUrl\(\)/);
+  assert.match(clientsTabSrc, /selectedClientPhoneKey/);
+  assert.match(clientsTabSrc, /Observações salvas/);
+  assert.match(clientsTabSrc, /Assinatura salva ✓/);
+});

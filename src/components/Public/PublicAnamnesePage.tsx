@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   AnamneseType,
   DepilacaoAnamneseForm,
@@ -15,7 +15,7 @@ import {
 } from '../../services/anamneseService';
 import { submitPublicAnamnese } from '../../services/emailNotificationService';
 import { FULL_NAME_REQUIRED_ERROR, hasFullNameWithSurname } from '../../services/notificationTemplates';
-import { SignaturePad } from '../Shared/SignaturePad';
+import { SignaturePad, SignaturePadHandle } from '../Shared/SignaturePad';
 
 interface PublicAnamnesePageProps {
   initialType: AnamneseType;
@@ -74,6 +74,7 @@ export const PublicAnamnesePage: React.FC<PublicAnamnesePageProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState(false);
+  const signaturePadRef = useRef<SignaturePadHandle | null>(null);
 
   const activeForm = type === 'gel' ? gelForm : depForm;
 
@@ -93,7 +94,8 @@ export const PublicAnamnesePage: React.FC<PublicAnamnesePageProps> = ({
       setError('Por favor, leia e concorde com o termo de veracidade e consentimento.');
       return;
     }
-    if (!activeForm.assinaturaDataUrl) {
+    const liveSignature = signaturePadRef.current?.getSignatureDataUrl() ?? activeForm.assinaturaDataUrl;
+    if (!liveSignature) {
       setError('Por favor, assine no campo de assinatura digital antes de enviar.');
       return;
     }
@@ -103,6 +105,7 @@ export const PublicAnamnesePage: React.FC<PublicAnamnesePageProps> = ({
       const nowIso = new Date().toISOString();
       const payloadForm = {
         ...activeForm,
+        assinaturaDataUrl: liveSignature,
         filledBy: 'client' as const,
         updatedAt: nowIso,
         assinadoEm: activeForm.assinadoEm || nowIso
@@ -425,6 +428,7 @@ export const PublicAnamnesePage: React.FC<PublicAnamnesePageProps> = ({
               </label>
 
               <SignaturePad
+                ref={signaturePadRef}
                 value={activeForm.assinaturaDataUrl}
                 onChange={sig =>
                   type === 'gel'
@@ -432,6 +436,13 @@ export const PublicAnamnesePage: React.FC<PublicAnamnesePageProps> = ({
                     : setDepForm(p => ({ ...p, assinaturaDataUrl: sig, assinadoEm: sig ? new Date().toISOString() : undefined }))
                 }
               />
+
+              {error && (
+                <div className="p-3.5 rounded-2xl bg-red-50 border border-red-200 text-red-800 text-xs font-semibold flex items-center gap-2">
+                  <span className="material-symbols-outlined text-red-600 text-[18px]">error</span>
+                  <span>{error}</span>
+                </div>
+              )}
 
               <button
                 type="submit"

@@ -7,6 +7,7 @@ import {
   buildPublicAnamneseUrl,
   openPrintableAnamneseWindow
 } from '../../services/anamneseService';
+import { normalizeClientPhoneKey } from '../../services/clientReconciliationService';
 
 interface ClientsTabProps {
   onOpenNewClientModal: () => void;
@@ -25,6 +26,9 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
 }) => {
   const [selectedClientId, setSelectedClientId] = useState<string | null>(
     clients.length > 0 ? clients[0].id : null
+  );
+  const [selectedClientPhoneKey, setSelectedClientPhoneKey] = useState<string>(
+    clients.length > 0 ? normalizeClientPhoneKey(clients[0].phone) : ''
   );
   const [activeFilter, setActiveFilter] = useState<'all' | 'frequentes' | 'novas' | 'atraso' | 'vip'>('all');
   const [searchTerm, setSearchTerm] = useState<string>('');
@@ -56,7 +60,13 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
     return m ? `${m[3]}/${m[2]}/${m[1]}` : iso;
   };
 
-  const selectedClient = clients.find(c => c.id === selectedClientId) || clients[0] || null;
+  const selectedClient =
+    clients.find(c => c.id === selectedClientId) ||
+    (selectedClientPhoneKey
+      ? clients.find(c => normalizeClientPhoneKey(c.phone) === selectedClientPhoneKey)
+      : undefined) ||
+    clients[0] ||
+    null;
 
   const filteredClients = clients.filter(c => {
     const matchesSearch =
@@ -270,7 +280,10 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
                 return (
                   <div
                     key={client.id}
-                    onClick={() => setSelectedClientId(client.id)}
+                    onClick={() => {
+                      setSelectedClientId(client.id);
+                      setSelectedClientPhoneKey(normalizeClientPhoneKey(client.phone));
+                    }}
                     className={`p-3.5 rounded-xl border transition-all cursor-pointer flex items-center justify-between gap-3 ${
                       isSelected
                         ? 'bg-[#FBF2D5] border-[#D4AF37] shadow-xs'
@@ -462,8 +475,26 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
                           <p className="text-[11px] text-[#786C63]">{subtitle}</p>
                           {record && (
                             <p className="text-[10px] text-[#786C63]">
-                              Atualizada em <strong className="text-[#49382E]">{formatShortDate(record.updatedAt)}</strong> ({record.filledBy === 'client' ? 'preenchida pela cliente via link' : 'preenchida no painel'})
+                              Salva na nuvem em <strong className="text-[#49382E]">{formatShortDate(record.updatedAt)}</strong> ({record.filledBy === 'client' ? 'preenchida pela cliente via link' : 'preenchida no painel'})
                             </p>
+                          )}
+                          {record?.observacoes && (
+                            <div className="mt-1.5 p-2 rounded-lg bg-white border border-[#E8D9B5] text-[11px] text-[#49382E]">
+                              <span className="block text-[9px] uppercase tracking-wider font-bold text-[#9A7410]">Observações salvas</span>
+                              <p className="line-clamp-3 whitespace-pre-wrap">{record.observacoes}</p>
+                            </div>
+                          )}
+                          {record?.assinaturaDataUrl && (
+                            <div className="mt-1.5 p-2 rounded-lg bg-white border border-emerald-200 flex items-center gap-2">
+                              <img
+                                src={record.assinaturaDataUrl}
+                                alt={`Assinatura ${title}`}
+                                className="h-10 w-auto max-w-[140px] object-contain bg-white rounded border border-[#E8D9B5] px-1"
+                              />
+                              <span className="text-[10px] text-emerald-800 font-semibold">
+                                Assinatura salva ✓
+                              </span>
+                            </div>
                           )}
                           {alerts.length > 0 && (
                             <div className="mt-1.5 p-2 rounded-lg bg-amber-50 border border-amber-200 text-[10px] text-amber-900 font-semibold">
@@ -607,7 +638,9 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
         onSave={async updated => {
           if (onUpdateClient) {
             await onUpdateClient(updated);
-            showNotice(`Ficha de anamnese (${anamneseModalState.type === 'gel' ? 'Área em Gel' : 'Depilação'}) de ${updated.name} salva com sucesso!`);
+            setSelectedClientId(updated.id);
+            setSelectedClientPhoneKey(normalizeClientPhoneKey(updated.phone));
+            showNotice(`Ficha de anamnese (${anamneseModalState.type === 'gel' ? 'Área em Gel' : 'Depilação'}) de ${updated.name} salva na nuvem com sucesso!`);
           }
         }}
       />

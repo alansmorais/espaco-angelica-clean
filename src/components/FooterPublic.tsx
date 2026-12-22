@@ -136,7 +136,20 @@ export const FooterPublic: React.FC<FooterPublicProps> = ({
 
         {/* Bottom copyright bar */}
         <div className="mt-8 pt-6 border-t border-[#E8D9B5] flex flex-col md:flex-row items-center justify-between gap-4 text-[#786C63] font-jakarta text-xs">
-          <p>© 2024 Espaço Angelica do Carmo • São Sebastião SP. Todos os direitos reservados.</p>
+          <p>
+            © 2024 Espaço Angelica do Carmo • São Sebastião SP. Todos os direitos reservados.{' '}
+            <span className="inline-block sm:ml-2">
+              Agendamentos online •{' '}
+              <a
+                href="https://bookei.app.br/"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-[#49382E] hover:text-[#D4AF37] font-semibold underline transition-colors"
+              >
+                Teste grátis no Bookei
+              </a>
+            </span>
+          </p>
           <div className="flex items-center gap-4 sm:gap-6 flex-wrap">
             <button type="button" onClick={onOpenAbout} className="hover:text-[#D4AF37] transition-colors cursor-pointer min-h-[36px] flex items-center">
               Sobre o Espaço

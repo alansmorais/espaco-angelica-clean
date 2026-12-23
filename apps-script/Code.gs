@@ -1188,16 +1188,28 @@ function parseDurationMinutes(value) {
 function getServiceDurationMinutes(serviceId, serviceTitle) {
   try {
     var sheets = getServicesSheets();
+    var trimmedId = String(serviceId || "").trim();
+    var trimmedIdLower = trimmedId.toLowerCase();
+    var trimmedTitleLower = String(serviceTitle || "").trim().toLowerCase();
+    var firstSegmentLower = trimmedTitleLower.indexOf("+") >= 0
+      ? String(serviceTitle || "").split(/\s*\+\s*/)[0].trim().toLowerCase()
+      : "";
+    var fallbackSegmentDuration = null;
     for (var sh = 0; sh < sheets.length; sh++) {
       var rows = sheets[sh].getDataRange().getValues();
       for (var i = 1; i < rows.length; i++) {
         var rowId = String(rows[i][0] || "").trim();
         var rowTitle = String(rows[i][1] || "").trim();
-        var idMatches = serviceId && (rowId === String(serviceId).trim() || (String(serviceId).trim().toLowerCase() === "blindagem" && rowId === "blindagem-homens-incolor"));
-        var titleMatches = serviceTitle && (rowTitle.toLowerCase() === String(serviceTitle).trim().toLowerCase() || (String(serviceTitle).trim().toLowerCase() === "blindagem" && (rowId === "blindagem-homens-incolor" || rowTitle.toLowerCase().indexOf("blindagem") >= 0)));
+        var rowTitleLower = rowTitle.toLowerCase();
+        var idMatches = trimmedId && (rowId === trimmedId || (trimmedIdLower === "blindagem" && rowId === "blindagem-homens-incolor"));
+        var titleMatches = trimmedTitleLower && (rowTitleLower === trimmedTitleLower || (trimmedTitleLower === "blindagem" && (rowId === "blindagem-homens-incolor" || rowTitleLower.indexOf("blindagem") >= 0)));
         if (idMatches || titleMatches) return parseDurationMinutes(rows[i][5]);
+        if (!trimmedId && firstSegmentLower && fallbackSegmentDuration === null && rowTitleLower === firstSegmentLower) {
+          fallbackSegmentDuration = parseDurationMinutes(rows[i][5]);
+        }
       }
     }
+    if (fallbackSegmentDuration !== null) return fallbackSegmentDuration;
   } catch (e) {
     console.error("Unable to read service duration: " + e);
   }
@@ -3952,11 +3964,36 @@ function doPost(e) {
           }
         }
         var targetDuration = null;
+        var previousDuration = null;
+        var normalizedTargetAdditionalIds = null;
         var linkedCalendarEventId = isMaterializingVirtualOccurrence ? "" : String(existingRowData[19] || "").trim();
         var currentDateKey = normalizeBookingDate(existingRowData[5]);
         var currentTimeKey = normalizeBookingTime(existingRowData[6]);
 
         if (finalStatus !== "cancelado" && finalStatus !== "bloqueado" && finalDate && finalTimeKey) {
+          var prevServiceId = String(existingRowData[15] || "").trim();
+          var prevServiceTitle = String(existingRowData[4] || "").trim();
+          var prevMainDur = getServiceDurationMinutes(prevServiceId, prevServiceTitle);
+          if (prevMainDur && prevMainDur > 0) {
+            previousDuration = prevMainDur;
+            try {
+              var prevAdds = existingRowData[13] ? JSON.parse(String(existingRowData[13])) : [];
+              if (Array.isArray(prevAdds)) {
+                for (var pa = 0; pa < prevAdds.length; pa++) {
+                  var pAddId = String(prevAdds[pa] || "").trim();
+                  if (!pAddId) continue;
+                  var pFinishing = resolveOfficialFinishingAddon_(pAddId, true);
+                  if (pFinishing) {
+                    previousDuration += Number(pFinishing.durationMinutes || FINISHING_ADDON_DURATION_MINUTES);
+                    continue;
+                  }
+                  var pAddDur = getServiceDurationMinutes(pAddId, "");
+                  if (pAddDur && pAddDur > 0) previousDuration += pAddDur;
+                }
+              }
+            } catch (prevErr) {}
+          }
+
           var targetServiceId = data.serviceId !== undefined ? String(data.serviceId).trim() : String(existingRowData[15] || "").trim();
           var targetServiceTitle = data.serviceTitle !== undefined ? String(data.serviceTitle).trim() : String(existingRowData[4] || "").trim();
           targetDuration = getServiceDurationMinutes(targetServiceId, targetServiceTitle);
@@ -3971,9 +4008,10 @@ function doPost(e) {
           var targetAdditionalIds = [];
           try {
             targetAdditionalIds = data.additionalServiceIds !== undefined
-              ? (Array.isArray(data.additionalServiceIds) ? data.additionalServiceIds : [])
-              : (existingRowData[13] ? JSON.parse(String(existingRowData[13])) : []);
+              ? (Array.isArray(data.additionalServiceIds) ? normalizeAdditionalServiceIdsForStorage_(data.additionalServiceIds) : [])
+              : (existingRowData[13] ? normalizeAdditionalServiceIdsForStorage_(JSON.parse(String(existingRowData[13]))) : []);
           } catch (e) {}
+          normalizedTargetAdditionalIds = targetAdditionalIds;
           if (Array.isArray(targetAdditionalIds)) {
             for (var td = 0; td < targetAdditionalIds.length; td++) {
               var rawTargetAddId = String(targetAdditionalIds[td] || "").trim();
@@ -4061,8 +4099,13 @@ function doPost(e) {
         }
 
         // Calendar-first consistency: update a linked Calendar event before committing the Sheet row.
-        // If Calendar cannot be updated, abort without changing the Sheet so a later sync cannot revert it.
+        // If Calendar cannot be updated on a date/time move, abort without changing the Sheet so a later sync cannot revert it.
         var appointmentDateTimeChanged = !isMaterializingVirtualOccurrence && (finalDate !== currentDateKey || finalTimeKey !== currentTimeKey);
+        var appointmentDurationChanged = !isMaterializingVirtualOccurrence && !appointmentDateTimeChanged &&
+          finalStatus !== "cancelado" && finalStatus !== "bloqueado" &&
+          targetDuration !== null && targetDuration > 0 &&
+          (previousDuration === null || targetDuration !== previousDuration) &&
+          (data.serviceId !== undefined || data.serviceTitle !== undefined || data.additionalServiceIds !== undefined);
         if (appointmentDateTimeChanged && linkedCalendarEventId) {
           if (typeof Calendar === "undefined" || !Calendar.Events ||
               typeof Calendar.Events.get !== "function" || typeof Calendar.Events.patch !== "function") {
@@ -4100,6 +4143,30 @@ function doPost(e) {
               message: "Não foi possível atualizar o evento no Google Agenda. A planilha não foi alterada. " +
                 String(calendarUpdateError && (calendarUpdateError.message || calendarUpdateError) || "")
             });
+          }
+        } else if (appointmentDurationChanged && linkedCalendarEventId) {
+          // When only procedure/additionals changed, update the linked Google Calendar event end time safely
+          // so public availability and Calendar match the new duration immediately without blocking Sheet edits.
+          try {
+            if (typeof Calendar !== "undefined" && Calendar.Events &&
+                typeof Calendar.Events.get === "function" && typeof Calendar.Events.patch === "function" &&
+                isValidBookingDateKey(finalDate) && isValidBookingTime(finalTimeKey)) {
+              var durCalendarId = getBookingCalendarId_();
+              var durCalendarEvent = Calendar.Events.get(durCalendarId, linkedCalendarEventId);
+              if (durCalendarEvent && durCalendarEvent.status !== "cancelled") {
+                var durTimeZone = Session.getScriptTimeZone() || "America/Sao_Paulo";
+                var durStart = Utilities.parseDate(finalDate + " " + finalTimeKey, durTimeZone, "yyyy-MM-dd HH:mm");
+                var durEnd = new Date(durStart.getTime() + targetDuration * 60000);
+                try {
+                  CacheService.getScriptCache().put("CFS_INTERNAL_SYNC_LOCK", String(new Date().getTime()), 20);
+                } catch (cacheLockErr) {}
+                Calendar.Events.patch({
+                  end: { dateTime: durEnd.toISOString(), timeZone: durTimeZone }
+                }, durCalendarId, linkedCalendarEventId);
+              }
+            }
+          } catch (durCalendarErr) {
+            console.warn("updateAppointment Calendar duration patch skipped: " + String(durCalendarErr));
           }
         }
 
@@ -4267,6 +4334,14 @@ function doPost(e) {
 
         SpreadsheetApp.flush();
 
+        var persistedServiceId = data.serviceId !== undefined ? String(data.serviceId).trim() : String(existingRowData[15] || "").trim();
+        var persistedServiceTitle = data.serviceTitle !== undefined ? String(data.serviceTitle).trim() : String(existingRowData[4] || "").trim();
+        var persistedAdditionalIds = normalizedTargetAdditionalIds !== null
+          ? normalizedTargetAdditionalIds
+          : (data.additionalServiceIds !== undefined
+            ? normalizeAdditionalServiceIdsForStorage_(data.additionalServiceIds)
+            : (function() { try { var parsed = JSON.parse(String(existingRowData[13] || "[]")); return Array.isArray(parsed) ? normalizeAdditionalServiceIdsForStorage_(parsed) : []; } catch (e) { return []; } })());
+
         return responseJSON({
           status: "success",
           updated: true,
@@ -4276,6 +4351,10 @@ function doPost(e) {
           appointmentId: rawUpdateId,
           date: finalDate,
           time: finalStatus === "bloqueado" ? String(finalTimeSource || "").trim() : finalTimeKey,
+          serviceId: persistedServiceId,
+          serviceTitle: persistedServiceTitle,
+          additionalServiceIds: persistedAdditionalIds,
+          serviceDuration: targetDuration && targetDuration > 0 ? (targetDuration + " min") : undefined,
           recurrence: finalRecurrenceObj || undefined,
           message: "Agendamento atualizado com sucesso na planilha oficial."
         });

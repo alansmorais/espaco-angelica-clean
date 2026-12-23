@@ -739,17 +739,24 @@ export function updateSingleRecurringOccurrence(
 }
 
 /**
- * Atualiza todas as ocorrências de uma série recorrente (ex: alteração de horário ou serviço).
+ * Atualiza todas as ocorrências futuras (ou todas, se fromDate omitido) de uma série recorrente
+ * (ex: alteração de horário ou serviço) sem alterar sessões anteriores.
  */
 export function updateRecurringSeries(
   appointments: Appointment[],
   seriesId: string,
-  updates: Partial<Appointment>
+  updates: Partial<Appointment>,
+  options?: { fromDate?: string }
 ): Appointment[] {
   if (!seriesId || !Array.isArray(appointments)) return appointments;
+  const normalizedFromDate = options?.fromDate ? normalizeToISODate(options.fromDate) : '';
 
   return appointments.map(apt => {
     if (apt.recurrence?.seriesId === seriesId) {
+      const aptDate = normalizeToISODate(apt.date);
+      if (normalizedFromDate && aptDate && aptDate < normalizedFromDate) {
+        return apt;
+      }
       return {
         ...apt,
         ...updates,

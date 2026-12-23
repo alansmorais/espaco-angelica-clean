@@ -133,14 +133,19 @@ export function markAppointmentAsNotified(appointmentId: string): void {
 /**
  * Monta o payload padronizado da notificação para a Angélica partindo da conta autorizada kontakt@alansmsolutions.com.
  */
-export function buildPreBookingEmailPayload(apt: Appointment): EmailNotificationPayload {
+export function buildPreBookingEmailPayload(
+  apt: Appointment,
+  options?: { allowRepeatedCatalogServices?: boolean }
+): EmailNotificationPayload {
   const isTest = Boolean(
     apt.status === 'teste_sistema' ||
     (typeof apt.id === 'string' && apt.id.startsWith('test-')) ||
     (typeof apt.clientName === 'string' && apt.clientName.toLowerCase().includes('teste_sistema'))
   );
   const normalizedAdditionalServiceIds = Array.isArray(apt.additionalServiceIds)
-    ? normalizeAdditionalServiceIds(apt.additionalServiceIds, apt.serviceId)
+    ? normalizeAdditionalServiceIds(apt.additionalServiceIds, apt.serviceId, [], {
+        allowRepeatedCatalogServices: Boolean(options?.allowRepeatedCatalogServices)
+      })
     : undefined;
 
   return {
@@ -400,7 +405,9 @@ export async function triggerNewPreBookingEmailNotification(
   authToken?: string,
   options?: ManualBookingSubmitOptions
 ): Promise<EmailDispatchResult> {
-  const payload = buildPreBookingEmailPayload(apt);
+  const payload = buildPreBookingEmailPayload(apt, {
+    allowRepeatedCatalogServices: Boolean(options?.adminOverride)
+  });
   const url = getNotificationWebhookUrl();
 
   // GitHub Pages is explicitly configured to call the official Apps Script endpoint.
@@ -901,6 +908,10 @@ export async function updateRemoteAppointment(
         ...(typeof fields.time === 'string' ? { time: fields.time } : {}),
         ...(typeof data.date === 'string' && data.date ? { date: data.date } : {}),
         ...(typeof data.time === 'string' && data.time ? { time: data.time } : {}),
+        ...(typeof data.serviceId === 'string' ? { serviceId: data.serviceId || undefined } : {}),
+        ...(typeof data.serviceTitle === 'string' && data.serviceTitle ? { serviceTitle: data.serviceTitle } : {}),
+        ...(Array.isArray(data.additionalServiceIds) ? { additionalServiceIds: data.additionalServiceIds } : {}),
+        ...(typeof data.serviceDuration === 'string' && data.serviceDuration ? { serviceDuration: data.serviceDuration } : {}),
         ...(data.recurrence ? { recurrence: data.recurrence } : {})
       } as Appointment;
       return { success: true, persisted: true, appointment: persistedAppointment, statusCode: response.status };

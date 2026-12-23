@@ -540,17 +540,20 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
           </div>
         </div>
       </div>
-      <EditAppointmentModal
-        isOpen={Boolean(editingAppointment)}
-        appointment={editingAppointment}
-        onClose={() => setEditingAppointment(null)}
-        onSave={async (updated, options) => {
-          await onSaveAppointment(updated, options);
-        }}
-        services={services}
-        addons={addons}
-        professionals={professionals}
-      />
+      {editingAppointment && (
+        <EditAppointmentModal
+          key={editingAppointment.id}
+          isOpen={true}
+          appointment={editingAppointment}
+          onClose={() => setEditingAppointment(null)}
+          onSave={async (updated, options) => {
+            await onSaveAppointment(updated, options);
+          }}
+          services={services}
+          addons={addons}
+          professionals={professionals}
+        />
+      )}
 
       <EditBlockModal
         isOpen={Boolean(editingBlock)}

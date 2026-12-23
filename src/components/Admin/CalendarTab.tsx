@@ -1045,7 +1045,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
           {/* Schedule Slots Rows */}
           <div className="space-y-2.5 overflow-y-auto max-h-[650px] pr-1">
             {timeSlots.filter(s => s.active).map(slot => {
-              const dayBlockApt = appointments.find(
+              const dayBlockApt = scopedAppointments.find(
                 a => a.status === 'bloqueado' &&
                      (String(a.time || '').toLocaleLowerCase('pt-BR') === 'dia inteiro' || String(a.serviceDuration || '').toLocaleLowerCase('pt-BR') === 'dia inteiro') &&
                      areDatesEqual(a.date, selectedDayLabel)
@@ -1057,7 +1057,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                   ) || null
                 : null;
               const matchingBlock = !matchingCombo && !continuationCombo
-                ? appointments.find(a => a.status === 'bloqueado' && a.time === slot.time && areDatesEqual(a.date, selectedDayLabel)) || dayBlockApt
+                ? scopedAppointments.find(a => a.status === 'bloqueado' && a.time === slot.time && areDatesEqual(a.date, selectedDayLabel)) || dayBlockApt
                 : null;
               const matchingApt = matchingCombo?.primary || matchingBlock || null;
               const isBlocked = slot.status === 'bloqueado' || slot.status === 'autoclave' || slot.status === 'almoco' || Boolean(matchingBlock);
@@ -1593,16 +1593,19 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
         </div>
       </div>
 
-      <EditAppointmentModal
-        isOpen={Boolean(editingAppointment)}
-        appointment={editingAppointment}
-        onClose={() => setEditingAppointment(null)}
-        onSave={handleSaveEditedAppointment}
-        services={services}
-        addons={addons}
-        professionals={professionals}
-        lockedProfessionalId={restrictedToProfessionalId}
-      />
+      {editingAppointment && (
+        <EditAppointmentModal
+          key={editingAppointment.id}
+          isOpen={true}
+          appointment={editingAppointment}
+          onClose={() => setEditingAppointment(null)}
+          onSave={handleSaveEditedAppointment}
+          services={services}
+          addons={addons}
+          professionals={professionals}
+          lockedProfessionalId={restrictedToProfessionalId}
+        />
+      )}
 
       <EditBlockModal
         isOpen={Boolean(editingBlock)}

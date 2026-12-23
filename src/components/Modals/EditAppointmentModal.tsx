@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Appointment, Service, FinishingAddon, SlotStatus, ProfessionalProfile } from '../../types';
 import {
   OWNER_PROFESSIONAL_ID,
@@ -78,62 +78,100 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
   const [pendingOverlapMessage, setPendingOverlapMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const modalScrollRef = useRef<HTMLDivElement | null>(null);
+  const errorBannerRef = useRef<HTMLDivElement | null>(null);
+  const initializedKeyRef = useRef<string | null>(null);
+
+  const initialClientNameTrimmed = String(appointment?.clientName || '').trim();
+  const initialClientPhoneTrimmed = String(appointment?.clientPhone || '').trim();
 
   useEffect(() => {
-    if (appointment && isOpen) {
-      setProfessionalId(lockedProfessionalId || resolveAppointmentProfessionalId(appointment));
-      setClientName(appointment.clientName || '');
-      setClientPhone(appointment.clientPhone || '');
-      setClientEmail(appointment.clientEmail || '');
-
-      const initialTitle = (appointment.serviceTitle || '').trim();
-      const firstSegment = initialTitle.split(/\s*\+\s*/)[0]?.trim() || initialTitle;
-      const matchedInitial =
-        (appointment.serviceId ? services.find(s => s.id === appointment.serviceId) : undefined) ||
-        services.find(s => s.title.trim().toLowerCase() === initialTitle.toLowerCase()) ||
-        services.find(s => s.title.trim().toLowerCase() === firstSegment.toLowerCase());
-
-      if (matchedInitial) {
-        setSelectedServiceId(matchedInitial.id);
-        setServiceTitle(matchedInitial.title);
-      } else {
-        setSelectedServiceId('__custom__');
-        setServiceTitle(initialTitle);
-      }
-
-      setAdditionalServiceIds(
-        normalizeAdditionalServiceIds(
-          appointment.additionalServiceIds || [],
-          matchedInitial?.id || appointment.serviceId,
-          addons,
-          { allowRepeatedCatalogServices: true }
-        )
-      );
-      setCustomRequest(appointment.customRequest || '');
-      setAppointmentLocation(appointment.appointmentLocation || 'salon');
-      setHomeAddress(appointment.homeAddress || '');
-      setDate(appointment.date || '');
-      setTime(appointment.time || '');
-      setStatus(appointment.status || 'pendente_pix');
-      setNotes(appointment.notes || '');
-      setDiscountInput(
-        appointment.discountAmount && appointment.discountAmount > 0
-          ? appointment.discountAmount.toFixed(2).replace('.', ',')
-          : ''
-      );
-      setCustomTotalInput(
-        appointment.customTotalPrice && appointment.customTotalPrice > 0
-          ? appointment.customTotalPrice.toFixed(2).replace('.', ',')
-          : ''
-      );
-      setEditScope('single');
+    if (!isOpen || !appointment) {
+      initializedKeyRef.current = null;
+      setSelectedServiceId('');
+      setServiceTitle('');
+      setAdditionalServiceIds([]);
       setAdditionalSearchQuery('');
+      setDiscountInput('');
+      setCustomTotalInput('');
+      setEditScope('single');
       setCancelWholeSeries(false);
       setPendingOverlapMessage(null);
       setSubmitError(null);
       setIsSubmitting(false);
+      return;
     }
-  }, [appointment, isOpen, services, addons]);
+
+    const catalogStateKey = services.length > 0 ? 'ready' : 'loading';
+    const sessionKey = `${appointment.id}::${catalogStateKey}`;
+    if (initializedKeyRef.current === sessionKey) {
+      return;
+    }
+    initializedKeyRef.current = sessionKey;
+
+    setProfessionalId(lockedProfessionalId || resolveAppointmentProfessionalId(appointment));
+    setClientName(appointment.clientName || '');
+    setClientPhone(appointment.clientPhone || '');
+    setClientEmail(appointment.clientEmail || '');
+
+    const initialTitle = (appointment.serviceTitle || '').trim();
+    const firstSegment = initialTitle.split(/\s*\+\s*/)[0]?.trim() || initialTitle;
+    const rawServiceIdLower = String(appointment.serviceId || '').trim().toLowerCase();
+    const matchedInitial =
+      (rawServiceIdLower ? services.find(s => s.id.trim().toLowerCase() === rawServiceIdLower) : undefined) ||
+      services.find(s => s.title.trim().toLowerCase() === initialTitle.toLowerCase()) ||
+      services.find(s => s.title.trim().toLowerCase() === firstSegment.toLowerCase());
+
+    if (matchedInitial) {
+      setSelectedServiceId(matchedInitial.id);
+      setServiceTitle(matchedInitial.title);
+    } else {
+      setSelectedServiceId('__custom__');
+      setServiceTitle(initialTitle);
+    }
+
+    setAdditionalServiceIds(
+      normalizeAdditionalServiceIds(
+        appointment.additionalServiceIds || [],
+        matchedInitial?.id || appointment.serviceId,
+        addons,
+        { allowRepeatedCatalogServices: true }
+      )
+    );
+    setCustomRequest(appointment.customRequest || '');
+    setAppointmentLocation(appointment.appointmentLocation || 'salon');
+    setHomeAddress(appointment.homeAddress || '');
+    setDate(appointment.date || '');
+    setTime(appointment.time || '');
+    setStatus(appointment.status || 'pendente_pix');
+    setNotes(appointment.notes || '');
+    setDiscountInput(
+      appointment.discountAmount && appointment.discountAmount > 0
+        ? appointment.discountAmount.toFixed(2).replace('.', ',')
+        : ''
+    );
+    setCustomTotalInput(
+      appointment.customTotalPrice && appointment.customTotalPrice > 0
+        ? appointment.customTotalPrice.toFixed(2).replace('.', ',')
+        : ''
+    );
+    setEditScope('single');
+    setAdditionalSearchQuery('');
+    setCancelWholeSeries(false);
+    setPendingOverlapMessage(null);
+    setSubmitError(null);
+    setIsSubmitting(false);
+  }, [appointment, isOpen, services, addons, lockedProfessionalId]);
+
+  useEffect(() => {
+    if (submitError) {
+      if (errorBannerRef.current?.scrollIntoView) {
+        errorBannerRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      } else if (modalScrollRef.current) {
+        modalScrollRef.current.scrollTop = 0;
+      }
+    }
+  }, [submitError]);
 
   if (!isOpen || !appointment) return null;
 
@@ -143,7 +181,24 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
     const found = services.find(s => s.id === val);
     if (found) {
       setServiceTitle(found.title);
+      const nextEligibleFinishingIds = new Set(
+        getEligibleFinishingAddons(found, addons).map(a => a.id.toLowerCase())
+      );
+      const allFinishingIds = new Set(addons.map(a => a.id.toLowerCase()));
+      setAdditionalServiceIds(current =>
+        current.filter(id => {
+          const lower = String(id || '').trim().toLowerCase();
+          if (allFinishingIds.has(lower) && !nextEligibleFinishingIds.has(lower)) {
+            return false;
+          }
+          return true;
+        })
+      );
     }
+  };
+
+  const removeAdditionalAtIndex = (indexToRemove: number) => {
+    setAdditionalServiceIds(current => current.filter((_, idx) => idx !== indexToRemove));
   };
 
   const submitChanges = async (allowClientOverlap: boolean) => {
@@ -151,11 +206,15 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
       setSubmitError('O nome da cliente é obrigatório.');
       return;
     }
-    if (status !== 'bloqueado' && !hasFullNameWithSurname(clientName)) {
+    const nameWasAlreadySingleWord =
+      Boolean(initialClientNameTrimmed) &&
+      !hasFullNameWithSurname(initialClientNameTrimmed) &&
+      clientName.trim().toLowerCase() === initialClientNameTrimmed.toLowerCase();
+    if (status !== 'bloqueado' && !nameWasAlreadySingleWord && !hasFullNameWithSurname(clientName)) {
       setSubmitError(FULL_NAME_REQUIRED_ERROR);
       return;
     }
-    if (!clientPhone.trim()) {
+    if (!clientPhone.trim() && Boolean(initialClientPhoneTrimmed)) {
       setSubmitError('O telefone/WhatsApp é obrigatório.');
       return;
     }
@@ -340,7 +399,10 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200">
-      <div className="w-full max-w-lg bg-[#FAF8F5] border border-[#E8D9B5] rounded-3xl p-6 sm:p-7 shadow-2xl space-y-5 text-[#49382E] relative max-h-[90vh] overflow-y-auto">
+      <div
+        ref={modalScrollRef}
+        className="w-full max-w-lg bg-[#FAF8F5] border border-[#E8D9B5] rounded-3xl p-6 sm:p-7 shadow-2xl space-y-5 text-[#49382E] relative max-h-[90vh] overflow-y-auto"
+      >
         <button
           type="button"
           onClick={onClose}
@@ -365,7 +427,11 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
         </div>
 
         {submitError && (
-          <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-800 font-jakarta text-xs flex items-start gap-2 shadow-xs">
+          <div
+            ref={errorBannerRef}
+            role="alert"
+            className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-800 font-jakarta text-xs flex items-start gap-2 shadow-xs"
+          >
             <span className="material-symbols-outlined text-[18px] text-red-600 shrink-0">error</span>
             <div className="flex-1">
               <strong>Erro ao salvar:</strong> {submitError}
@@ -388,10 +454,10 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
             </div>
 
             <div>
-              <label className="block text-[#49382E] font-bold mb-1">WhatsApp / Telefone *</label>
+              <label className="block text-[#49382E] font-bold mb-1">WhatsApp / Telefone{initialClientPhoneTrimmed ? ' *' : ''}</label>
               <input
                 type="text"
-                required
+                required={Boolean(initialClientPhoneTrimmed)}
                 value={clientPhone}
                 onChange={e => setClientPhone(e.target.value)}
                 className="w-full px-3.5 py-2.5 rounded-xl bg-[#FFFFFF] border border-[#E8D9B5] text-[#49382E] outline-none focus:border-[#D4AF37]"
@@ -435,7 +501,7 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
           )}
 
           <div>
-            <label className="block text-[#49382E] font-bold mb-1">Procedimento *</label>
+            <label className="block text-[#49382E] font-bold mb-1">Procedimento Principal *</label>
             <div className="space-y-1.5">
               <select
                 value={selectedServiceId}
@@ -452,6 +518,112 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
                 )}
               </select>
             </div>
+            {(() => {
+              const currentMain = services.find(s => s.id === selectedServiceId) || null;
+              const finishingById = new Map(addons.map(a => [a.id.toLowerCase(), a]));
+              const serviceById = new Map(services.map(s => [s.id.toLowerCase(), s]));
+              const selectedFinishingForSummary: FinishingAddon[] = [];
+              const selectedCatalogForSummary: Service[] = [];
+              const selectedAdditionalEntries = additionalServiceIds.map((rawId, idx) => {
+                const lower = String(rawId || '').trim().toLowerCase();
+                const fa = finishingById.get(lower);
+                if (fa) {
+                  selectedFinishingForSummary.push(fa);
+                  return {
+                    idx,
+                    id: rawId,
+                    title: fa.title,
+                    meta: `+${fa.durationMinutes || 30} min • ${fa.priceFormatted}`,
+                    inactive: false
+                  };
+                }
+                const sv = serviceById.get(lower);
+                if (sv) {
+                  selectedCatalogForSummary.push(sv);
+                  return {
+                    idx,
+                    id: rawId,
+                    title: sv.title,
+                    meta: `${sv.duration ? `${sv.duration} • ` : ''}${sv.priceFormatted}`,
+                    inactive: sv.active === false
+                  };
+                }
+                return {
+                  idx,
+                  id: rawId,
+                  title: rawId,
+                  meta: 'Adicional legado',
+                  inactive: true
+                };
+              });
+              const liveDuration = currentMain
+                ? calculateProcedureDuration(currentMain, selectedCatalogForSummary, selectedFinishingForSummary)
+                : null;
+              const liveBasePrice = currentMain
+                ? Math.round((
+                    currentMain.price +
+                    selectedFinishingForSummary.reduce((sum, item) => sum + item.price, 0) +
+                    selectedCatalogForSummary.reduce((sum, item) => sum + item.price, 0)
+                  ) * 100) / 100
+                : null;
+              return (
+                <div className="mt-2 rounded-xl border border-[#E8D9B5] bg-[#FDFBF9] p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <span className="font-bold text-[#49382E]">
+                      Resumo neste agendamento: {1 + selectedAdditionalEntries.length}{' '}
+                      {selectedAdditionalEntries.length === 0 ? 'procedimento' : 'procedimentos'}
+                    </span>
+                    <span className="font-bold text-[#9A7410]">
+                      {liveDuration?.isValid && liveDuration.formatted ? `Duração: ${liveDuration.formatted}` : ''}
+                      {liveDuration?.isValid && liveDuration.formatted && liveBasePrice !== null ? ' • ' : ''}
+                      {liveBasePrice !== null ? `R$ ${formatBRL(liveBasePrice)}` : ''}
+                    </span>
+                  </div>
+                  {selectedAdditionalEntries.length > 0 ? (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] uppercase tracking-wider font-bold text-[#786C63]">
+                          Adicionais incluídos (clique no X para tirar):
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setAdditionalServiceIds([])}
+                          className="text-[11px] font-bold text-red-700 hover:text-red-900 underline cursor-pointer"
+                        >
+                          Remover todos os adicionais
+                        </button>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {selectedAdditionalEntries.map(entry => (
+                          <span
+                            key={`${entry.id}-${entry.idx}`}
+                            className="inline-flex items-center gap-1.5 rounded-full bg-white border border-[#D4AF37]/70 px-2.5 py-1 text-[11px] text-[#49382E]"
+                          >
+                            <span className="font-semibold">
+                              + {entry.title}
+                              {entry.inactive ? ' (inativo)' : ''}
+                            </span>
+                            <button
+                              type="button"
+                              aria-label={`Remover adicional ${entry.title}`}
+                              onClick={() => removeAdditionalAtIndex(entry.idx)}
+                              className="w-4 h-4 rounded-full bg-red-100 hover:bg-red-200 text-red-800 font-bold flex items-center justify-center leading-none cursor-pointer"
+                              title={`Remover ${entry.title}`}
+                            >
+                              ×
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-[#786C63]">
+                      Somente o procedimento principal selecionado acima (sem adicionais extras).
+                    </p>
+                  )}
+                </div>
+              );
+            })()}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
@@ -623,10 +795,18 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
                       </div>
                       {sortedCatalog.map(service => {
                         const qty = countAdditionalServiceOccurrences(additionalServiceIds, service.id);
+                        const isSameAsMain = service.id === selectedServiceId;
                         return (
                           <div key={service.id} className="flex items-center gap-2 py-1 border-b border-[#E8D9B5]/60">
                             <span className="flex-1 min-w-0">
-                              <span className="block truncate font-medium text-[#49382E]">{service.title}</span>
+                              <span className="block truncate font-medium text-[#49382E]">
+                                {service.title}
+                                {isSameAsMain && (
+                                  <span className="ml-1.5 text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-[#FBF2D5] text-[#9A7410] border border-[#E8D9B5]">
+                                    +1 igual ao principal
+                                  </span>
+                                )}
+                              </span>
                               <span className="block text-[10px] text-[#786C63]">
                                 {service.duration ? `${service.duration} • ` : ''}{service.priceFormatted}
                               </span>
@@ -820,6 +1000,15 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
                 >
                   Confirmar Remarcação Mesmo Assim
                 </button>
+              </div>
+            </div>
+          )}
+
+          {submitError && (
+            <div role="alert" className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 font-jakarta text-xs flex items-start gap-2">
+              <span className="material-symbols-outlined text-[18px] text-red-600 shrink-0">error</span>
+              <div className="flex-1">
+                <strong>Não foi possível salvar:</strong> {submitError}
               </div>
             </div>
           )}

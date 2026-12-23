@@ -1285,13 +1285,23 @@ export default function App() {
         if (finalized.status === 'cancelado') {
           return cancelRecurringSeries(prev, finalized.recurrence.seriesId, { fromDate: finalized.date });
         }
-        return updateRecurringSeries(prev, finalized.recurrence.seriesId, {
-          time: finalized.time,
-          serviceTitle: finalized.serviceTitle,
-          servicePrice: finalized.servicePrice,
-          totalPrice: finalized.totalPrice,
-          serviceDuration: finalized.serviceDuration
-        });
+        return updateRecurringSeries(
+          prev,
+          finalized.recurrence.seriesId,
+          {
+            time: finalized.time,
+            serviceId: finalized.serviceId,
+            serviceTitle: finalized.serviceTitle,
+            additionalServiceIds: finalized.additionalServiceIds,
+            servicePrice: finalized.servicePrice,
+            totalPrice: finalized.totalPrice,
+            originalPrice: finalized.originalPrice,
+            discountAmount: finalized.discountAmount,
+            customTotalPrice: finalized.customTotalPrice,
+            serviceDuration: finalized.serviceDuration
+          },
+          { fromDate: finalized.date }
+        );
       }
       if (finalized.recurrence?.seriesId) {
         return updateSingleRecurringOccurrence(prev, finalized, options?.originalDate);

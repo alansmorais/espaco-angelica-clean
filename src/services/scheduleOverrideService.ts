@@ -243,9 +243,10 @@ export function resolveOperatingHoursForDate(
   }
 
   if (daySchedules && daySchedules.length > 0 && isValidIsoDateKey(dateKey)) {
-    const date = new Date(`${dateKey}T12:00:00`);
+    const [year, month, day] = dateKey.split('-').map(Number);
+    const utcDate = new Date(Date.UTC(year, month - 1, day));
     const keys = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sab'];
-    const dayConfig = daySchedules.find(day => day.dayKey === keys[date.getDay()]);
+    const dayConfig = daySchedules.find(d => d.dayKey === keys[utcDate.getUTCDay()]);
     if (dayConfig) {
       if (!dayConfig.isOpen) {
         return { isOpen: false, intervals: [], source: 'weekly', label: dayConfig.dayLabel };
@@ -288,9 +289,22 @@ export function formatDateOverrideIntervals(intervals: ScheduleInterval[]): stri
 export function formatIsoDateWithWeekdayBR(dateKey: string): string {
   if (!isValidIsoDateKey(dateKey)) return dateKey;
   const [y, m, d] = dateKey.split('-');
-  const date = new Date(`${dateKey}T12:00:00`);
-  const weekday = date.toLocaleDateString('pt-BR', { weekday: 'short' }).replace(/\.$/, '');
+  const utcDate = new Date(Date.UTC(Number(y), Number(m) - 1, Number(d), 12, 0, 0));
+  const weekday = utcDate
+    .toLocaleDateString('pt-BR', { weekday: 'short', timeZone: 'UTC' })
+    .replace(/\.$/, '');
   return `${d}/${m}/${y} (${weekday}.)`;
+}
+
+export function getUpcomingOpenDateOverrides(
+  overrides: DateScheduleOverride[] | undefined,
+  todayIso: string
+): DateScheduleOverride[] {
+  const normalized = normalizeDateOverrides(overrides);
+  const cleanToday = isValidIsoDateKey(todayIso) ? todayIso : '';
+  return normalized.filter(
+    item => item.isOpen && item.intervals.length > 0 && (!cleanToday || item.date >= cleanToday)
+  );
 }
 
 function formatMinutesToScheduleTime(totalMinutes: number): string {

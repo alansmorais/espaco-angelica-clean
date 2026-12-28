@@ -2103,6 +2103,7 @@ export default function App() {
                   onUpdateAppointment={handleUpdateAppointment}
                   onSaveEditedBlock={handleSaveEditedBlock}
                   onDeleteAppointment={handleDeleteAppointment}
+                  onSaveProfessionals={isProfessionalRestricted ? undefined : handleSaveProfessionals}
                   onSyncCalendar={isProfessionalRestricted ? undefined : () => void refreshRemoteAppointments(true)}
                   isSyncingCalendar={isLoadingRemoteAppointments}
                 />

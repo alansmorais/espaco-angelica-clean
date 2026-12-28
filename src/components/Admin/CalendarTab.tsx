@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Appointment, TimeSlotConfig, Service, FinishingAddon, DayScheduleConfig, DateScheduleOverride, ProfessionalProfile } from '../../types';
+import { Appointment, TimeSlotConfig, Service, FinishingAddon, DayScheduleConfig, DateScheduleOverride, ProfessionalProfile, ScheduleInterval } from '../../types';
 import { sendAppointmentWhatsAppConfirmation } from '../../services/whatsappService';
 import { formatBRL, areDatesEqual, buildAdminConfirmationWhatsAppMessage } from '../../services/notificationTemplates';
 import {
@@ -29,9 +29,20 @@ import {
   filterAppointmentsByProfessional,
   getDefaultProfessionals,
   getEffectiveScheduleForProfessional,
+  hasProfessionalAnyConfiguredAvailability,
   MAX_PROFESSIONALS,
-  OWNER_PROFESSIONAL_ID
+  OWNER_PROFESSIONAL_ID,
+  removeProfessionalDateOverride,
+  upsertProfessionalDateOverride
 } from '../../services/professionalService';
+import {
+  appendNextScheduleInterval,
+  findDateScheduleOverride,
+  formatDateOverrideIntervals,
+  formatIsoDateWithWeekdayBR,
+  getUpcomingOpenDateOverrides,
+  validateDateOverrideDraft
+} from '../../services/scheduleOverrideService';
 
 interface CalendarTabProps {
   onOpenBlockModal: (date?: string, startTime?: string, endTime?: string, professionalId?: string) => void;
@@ -56,6 +67,7 @@ interface CalendarTabProps {
   onUpdateAppointment?: (apt: Appointment, options?: EditAppointmentSaveOptions & { skipRefresh?: boolean }) => Promise<void> | void;
   onSaveEditedBlock?: (updatedBlock: Appointment) => Promise<void> | void;
   onDeleteAppointment?: (apt: Appointment, options?: { skipRefresh?: boolean }) => Promise<void>;
+  onSaveProfessionals?: (nextList: ProfessionalProfile[]) => Promise<{ success: boolean; localOnly?: boolean; error?: string }>;
   onSyncCalendar?: () => Promise<void> | void;
   isSyncingCalendar?: boolean;
 }
@@ -83,6 +95,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
   onUpdateAppointment,
   onSaveEditedBlock,
   onDeleteAppointment,
+  onSaveProfessionals,
   onSyncCalendar,
   isSyncingCalendar = false
 }) => {
@@ -128,10 +141,98 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
       : getTodaySaoPauloIso()
   );
   const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [manualHoursEditorOpen, setManualHoursEditorOpen] = useState(false);
+  const [manualEditorIsOpen, setManualEditorIsOpen] = useState(true);
+  const [manualEditorIntervals, setManualEditorIntervals] = useState<ScheduleInterval[]>([
+    { openTime: '14:00', closeTime: '18:00' }
+  ]);
+  const [manualEditorLabel, setManualEditorLabel] = useState('');
+  const [manualEditorError, setManualEditorError] = useState<string | null>(null);
+  const [isSavingManualHours, setIsSavingManualHours] = useState(false);
+
+  const canManageManualProfDate = Boolean(
+    !isOwnerCalendar && !isRestrictedMode && activeProfessional && onSaveProfessionals
+  );
+
+  const openManualDateEditorForDay = (dateIso: string) => {
+    const existing = findDateScheduleOverride(effectiveSchedule.dateOverrides, dateIso);
+    if (existing) {
+      setManualEditorIsOpen(existing.isOpen);
+      setManualEditorIntervals(
+        existing.isOpen && existing.intervals.length > 0
+          ? existing.intervals.map(item => ({ ...item }))
+          : [{ openTime: '14:00', closeTime: '18:00' }]
+      );
+      setManualEditorLabel(existing.label || '');
+    } else {
+      setManualEditorIsOpen(true);
+      setManualEditorIntervals([{ openTime: '14:00', closeTime: '18:00' }]);
+      setManualEditorLabel('');
+    }
+    setManualEditorError(null);
+    setManualHoursEditorOpen(true);
+  };
+
+  const handleSaveManualProfDateOverride = async () => {
+    if (!canManageManualProfDate || !activeProfessional || !onSaveProfessionals) return;
+    setManualEditorError(null);
+    const validation = validateDateOverrideDraft({
+      date: selectedDayLabel,
+      isOpen: manualEditorIsOpen,
+      intervals: manualEditorIsOpen ? manualEditorIntervals : [],
+      label: manualEditorLabel
+    });
+    if (!validation.valid || !validation.normalized) {
+      setManualEditorError(validation.error || 'Verifique os horários informados.');
+      return;
+    }
+    setIsSavingManualHours(true);
+    try {
+      const nextList = upsertProfessionalDateOverride(
+        professionals,
+        activeProfessional.id,
+        validation.normalized
+      );
+      const res = await onSaveProfessionals(nextList);
+      if (!res.success) {
+        setManualEditorError(res.error || 'Não foi possível salvar os horários desta data.');
+        return;
+      }
+      setManualHoursEditorOpen(false);
+      showNotice(
+        validation.normalized.isOpen
+          ? `Horários de ${activeProfessional.shortName} liberados em ${formatIsoDateWithWeekdayBR(selectedDayLabel)} (${formatDateOverrideIntervals(validation.normalized.intervals)})!`
+          : `Data ${formatIsoDateWithWeekdayBR(selectedDayLabel)} marcada como fechada para ${activeProfessional.shortName}.`
+      );
+    } finally {
+      setIsSavingManualHours(false);
+    }
+  };
+
+  const handleRemoveManualProfDateOverride = async (dateIso: string) => {
+    if (!canManageManualProfDate || !activeProfessional || !onSaveProfessionals) return;
+    setIsSavingManualHours(true);
+    try {
+      const nextList = removeProfessionalDateOverride(professionals, activeProfessional.id, dateIso);
+      const res = await onSaveProfessionals(nextList);
+      if (!res.success) {
+        setManualEditorError(res.error || 'Não foi possível remover a regra manual desta data.');
+        return;
+      }
+      if (dateIso === selectedDayLabel) {
+        setManualHoursEditorOpen(false);
+      }
+      showNotice(`Regra manual de ${formatIsoDateWithWeekdayBR(dateIso)} removida da agenda de ${activeProfessional.shortName}.`);
+    } finally {
+      setIsSavingManualHours(false);
+    }
+  };
 
   const handleSelectDay = (nextDate: string) => {
     setSelectedDayLabel(nextDate);
     setSelectedSlotKey(null);
+    setManualHoursEditorOpen(false);
+    setManualEditorError(null);
     onSelectedDateChange?.(nextDate);
   };
 
@@ -331,6 +432,17 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
   const monthCells = [...Array(monthStart).fill(null), ...Array.from({ length: daysInMonth }, (_, i) => i + 1)] as (number | null)[];
   const todayKey = getTodaySaoPauloIso();
   const isSelectedDayPast = Boolean(selectedDayLabel && selectedDayLabel < todayKey);
+  const selectedDayManualOverride = findDateScheduleOverride(effectiveSchedule.dateOverrides, selectedDayLabel);
+  const upcomingProfManualDates = useMemo(
+    () => (isOwnerCalendar ? [] : getUpcomingOpenDateOverrides(effectiveSchedule.dateOverrides, todayKey)),
+    [isOwnerCalendar, effectiveSchedule.dateOverrides, todayKey]
+  );
+  const nonOwnerMissingPublicHours = Boolean(
+    !isOwnerCalendar &&
+      activeProfessional &&
+      activeProfessional.active !== false &&
+      !hasProfessionalAnyConfiguredAvailability(activeProfessional, todayKey)
+  );
   const dayAppointments = scopedAppointments
     .filter(a => a.status !== 'cancelado' && areDatesEqual(a.date, selectedDayLabel))
     .sort((a, b) => String(a.time || '').localeCompare(String(b.time || '')));
@@ -589,6 +701,32 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
         </div>
       )}
 
+      {nonOwnerMissingPublicHours && activeProfessional && (
+        <div className="p-4 rounded-2xl bg-amber-50 border-2 border-amber-300 text-amber-950 font-jakarta text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+          <div className="flex items-start gap-2.5">
+            <span className="material-symbols-outlined text-amber-700 text-[22px] shrink-0 mt-0.5">event_busy</span>
+            <div>
+              <strong className="font-syne text-sm block text-amber-950">
+                {activeProfessional.shortName} está sem horários liberados no site
+              </strong>
+              <p className="mt-0.5 text-[11px] text-amber-900 leading-relaxed">
+                Todos os dias da semana de {activeProfessional.shortName} estão marcados como fechados e nenhuma data específica foi liberada ainda, por isso as clientes não conseguem escolher data/horário online. Selecione uma data no calendário abaixo e clique em <strong>&ldquo;Liberar horários nesta data&rdquo;</strong> para controlar os horários reduzidos dela manualmente.
+              </p>
+            </div>
+          </div>
+          {canManageManualProfDate && !isSelectedDayPast && (
+            <button
+              type="button"
+              onClick={() => openManualDateEditorForDay(selectedDayLabel)}
+              className="px-4 py-2.5 rounded-full bg-[#D4AF37] hover:bg-[#E5C158] text-[#3C2F00] font-bold text-xs shrink-0 cursor-pointer inline-flex items-center justify-center gap-1.5 shadow-xs"
+            >
+              <span className="material-symbols-outlined text-[16px]">event_available</span>
+              <span>Liberar horários em {selectedDate.toLocaleDateString('pt-BR')}</span>
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Real Status Legend */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
         <div className="flex items-center gap-2 px-3 py-2 bg-[#FFFFFF] rounded-xl border border-[#E8D9B5] shadow-xs">
@@ -652,8 +790,18 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                   const badgeCount = dayBlocksCount + dayCombosCount;
                   const allDayBlocked = items.some(a => isAllDayCalendarBlock(a));
                   const partialBlocked = !allDayBlocked && items.some(a => isPartialCalendarBlock(a));
-                  return <button key={i} type="button" disabled={!day} onClick={() => { if (day) { handleSelectDay(date); } }} title={isPastDay ? 'Dia anterior — clique para visualizar ou editar' : undefined} className={`min-h-14 rounded-lg border flex flex-col items-center justify-center gap-1 transition-colors ${!day ? 'border-transparent' : date === selectedDayLabel ? 'bg-[#FBF2D5] border-[#D4AF37] font-bold text-[#3C2F00] cursor-pointer' : date === todayKey ? 'bg-emerald-50 border-emerald-400 font-bold cursor-pointer' : isPastDay ? 'bg-[#F9F6F2] text-[#786C63] border-[#E8DFD3] hover:bg-[#F3EBE0] cursor-pointer' : 'border-[#E8D9B5] hover:bg-[#F7EFEA] cursor-pointer'}`}>
-                    {day || ''}{badgeCount > 0 && <span className={`text-[10px] rounded-full px-1.5 ${allDayBlocked ? 'bg-red-100 text-red-800' : partialBlocked ? 'bg-amber-100 text-amber-900' : 'bg-[#D4AF37] text-[#3C2F00]'}`}>{badgeCount}{allDayBlocked ? ' 🔒' : ''}</span>}
+                  const cellOverride = !isOwnerCalendar && date
+                    ? findDateScheduleOverride(effectiveSchedule.dateOverrides, date)
+                    : undefined;
+                  const hasManualOpenOverride = Boolean(cellOverride && cellOverride.isOpen && cellOverride.intervals.length > 0);
+                  return <button key={i} type="button" disabled={!day} onClick={() => { if (day) { handleSelectDay(date); } }} title={isPastDay ? 'Dia anterior — clique para visualizar ou editar' : hasManualOpenOverride ? `Horário liberado manualmente: ${formatDateOverrideIntervals(cellOverride!.intervals)}` : undefined} className={`min-h-14 rounded-lg border flex flex-col items-center justify-center gap-0.5 transition-colors ${!day ? 'border-transparent' : date === selectedDayLabel ? 'bg-[#FBF2D5] border-[#D4AF37] font-bold text-[#3C2F00] cursor-pointer' : hasManualOpenOverride && !isPastDay ? 'bg-emerald-50 border-emerald-400 text-emerald-950 font-bold hover:bg-emerald-100/70 cursor-pointer' : date === todayKey ? 'bg-emerald-50/70 border-emerald-300 font-bold cursor-pointer' : isPastDay ? 'bg-[#F9F6F2] text-[#786C63] border-[#E8DFD3] hover:bg-[#F3EBE0] cursor-pointer' : 'border-[#E8D9B5] hover:bg-[#F7EFEA] cursor-pointer'}`}>
+                    <span>{day || ''}</span>
+                    {hasManualOpenOverride && !isPastDay && (
+                      <span className="text-[9px] leading-none rounded-full px-1.5 py-0.5 bg-emerald-600 text-white font-bold">
+                        aberto
+                      </span>
+                    )}
+                    {badgeCount > 0 && <span className={`text-[10px] rounded-full px-1.5 ${allDayBlocked ? 'bg-red-100 text-red-800' : partialBlocked ? 'bg-amber-100 text-amber-900' : 'bg-[#D4AF37] text-[#3C2F00]'}`}>{badgeCount}{allDayBlocked ? ' 🔒' : ''}</span>}
                   </button>;
                 })}
               </div>
@@ -678,6 +826,20 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                         <span>Agendar nesta data ({activeProfessional?.shortName})</span>
                       </button>
                     )}
+                    {canManageManualProfDate && !isSelectedDayPast && (
+                      <button
+                        type="button"
+                        onClick={() => openManualDateEditorForDay(selectedDayLabel)}
+                        className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer transition-colors"
+                      >
+                        <span className="material-symbols-outlined text-[15px]">event_available</span>
+                        <span>
+                          {selectedDayManualOverride?.isOpen
+                            ? `Editar horários liberados (${activeProfessional?.shortName})`
+                            : `Liberar horários nesta data (${activeProfessional?.shortName})`}
+                        </span>
+                      </button>
+                    )}
                     {!isSelectedDayPast && (
                       <button
                         type="button"
@@ -689,6 +851,159 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                     )}
                   </div>
                 </div>
+
+                {canManageManualProfDate && manualHoursEditorOpen && !isSelectedDayPast && (
+                  <div className="mb-3 p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-300 space-y-3 text-xs">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <strong className="font-syne text-sm text-emerald-950 block">
+                          Controle Manual — {activeProfessional?.shortName} em {formatIsoDateWithWeekdayBR(selectedDayLabel)}
+                        </strong>
+                        <p className="text-[11px] text-emerald-900 mt-0.5">
+                          Defina o(s) turno(s) exatos liberados para clientes agendarem online nesta data (sem mexer na agenda da Angélica).
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setManualHoursEditorOpen(false)}
+                        className="text-emerald-900 hover:text-emerald-950 p-1 cursor-pointer"
+                        aria-label="Fechar editor manual"
+                      >
+                        <span className="material-symbols-outlined text-[18px]">close</span>
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-3">
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer font-semibold text-emerald-950">
+                        <input
+                          type="radio"
+                          name="cal-manual-mode"
+                          checked={manualEditorIsOpen}
+                          onChange={() => setManualEditorIsOpen(true)}
+                          className="accent-emerald-700"
+                        />
+                        <span>Liberar atendimento nesta data</span>
+                      </label>
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer font-semibold text-emerald-950">
+                        <input
+                          type="radio"
+                          name="cal-manual-mode"
+                          checked={!manualEditorIsOpen}
+                          onChange={() => setManualEditorIsOpen(false)}
+                          className="accent-emerald-700"
+                        />
+                        <span>Fechar esta data (Folga)</span>
+                      </label>
+                    </div>
+
+                    {manualEditorIsOpen && (
+                      <div className="space-y-2">
+                        {manualEditorIntervals.map((interval, idx) => (
+                          <div key={`cal-ov-${idx}`} className="flex flex-wrap items-center gap-2">
+                            <input
+                              type="time"
+                              value={interval.openTime}
+                              onChange={e =>
+                                setManualEditorIntervals(curr =>
+                                  curr.map((item, i) => (i === idx ? { ...item, openTime: e.target.value } : item))
+                                )
+                              }
+                              className="px-2.5 py-1.5 rounded-lg bg-white border border-emerald-300 font-semibold text-[#49382E]"
+                            />
+                            <span className="text-emerald-900 font-semibold">às</span>
+                            <input
+                              type="time"
+                              value={interval.closeTime}
+                              onChange={e =>
+                                setManualEditorIntervals(curr =>
+                                  curr.map((item, i) => (i === idx ? { ...item, closeTime: e.target.value } : item))
+                                )
+                              }
+                              className="px-2.5 py-1.5 rounded-lg bg-white border border-emerald-300 font-semibold text-[#49382E]"
+                            />
+                            {manualEditorIntervals.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setManualEditorIntervals(curr => curr.filter((_, i) => i !== idx))
+                                }
+                                className="px-2 py-1 rounded-lg bg-red-50 text-red-700 border border-red-200 text-[11px] font-bold cursor-pointer"
+                              >
+                                Remover
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                        <button
+                          type="button"
+                          onClick={() => setManualEditorIntervals(curr => appendNextScheduleInterval(curr))}
+                          className="text-[11px] font-bold text-emerald-800 hover:text-emerald-950 cursor-pointer"
+                        >
+                          + Adicionar outro turno nesta data
+                        </button>
+                      </div>
+                    )}
+
+                    <input
+                      type="text"
+                      value={manualEditorLabel}
+                      onChange={e => setManualEditorLabel(e.target.value)}
+                      placeholder="Observação opcional (ex.: Horário reduzido da tarde)"
+                      className="w-full px-3 py-2 rounded-lg bg-white border border-emerald-300 text-xs text-[#49382E] focus:outline-none focus:border-emerald-600"
+                    />
+
+                    {manualEditorError && (
+                      <div className="p-2 rounded-lg bg-red-50 border border-red-200 text-red-800 text-[11px] font-semibold">
+                        {manualEditorError}
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={isSavingManualHours}
+                        onClick={() => void handleSaveManualProfDateOverride()}
+                        className="px-4 py-2 rounded-full bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs cursor-pointer disabled:opacity-50"
+                      >
+                        {isSavingManualHours ? 'Salvando...' : 'Salvar horários desta data'}
+                      </button>
+                      {selectedDayManualOverride && (
+                        <button
+                          type="button"
+                          disabled={isSavingManualHours}
+                          onClick={() => void handleRemoveManualProfDateOverride(selectedDayLabel)}
+                          className="px-3 py-2 rounded-full bg-white hover:bg-red-50 text-red-700 border border-red-200 font-bold text-xs cursor-pointer disabled:opacity-50"
+                        >
+                          Remover regra manual desta data
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {canManageManualProfDate && upcomingProfManualDates.length > 0 && (
+                  <div className="mb-3 p-2.5 rounded-xl bg-[#FDFBF9] border border-[#E8D9B5] space-y-1.5 text-[11px]">
+                    <span className="font-bold text-[#49382E] block">
+                      Próximas datas liberadas manualmente para {activeProfessional?.shortName}:
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {upcomingProfManualDates.map(item => (
+                        <button
+                          key={item.date}
+                          type="button"
+                          onClick={() => handleSelectDay(item.date)}
+                          className={`px-2.5 py-1 rounded-full border font-semibold cursor-pointer transition-colors ${
+                            item.date === selectedDayLabel
+                              ? 'bg-emerald-600 text-white border-emerald-600'
+                              : 'bg-emerald-50 text-emerald-950 border-emerald-200 hover:bg-emerald-100'
+                          }`}
+                        >
+                          {formatIsoDateWithWeekdayBR(item.date)} • {formatDateOverrideIntervals(item.intervals)}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
                 {dayTimelineEntries.length === 0 ? <p className="text-xs text-[#786C63]">Nenhum agendamento nesta data.</p> : dayTimelineEntries.map(entry => {
                   if (entry.kind === 'block') {
                     const a = entry.block;
@@ -947,9 +1262,22 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                 Dia inteiro bloqueado. Você pode editar/desbloquear ou fazer um encaixe pelo botão &ldquo;Encaixe Extraordinário&rdquo;.
               </p>
             ) : dayAvailability.isClosedDay ? (
-              <p className="font-jakarta text-xs text-[#786C63]">
-                Dia marcado como fechado no Horário Geral. Para encaixar uma cliente mesmo assim, use &ldquo;Agendar nesta data&rdquo;.
-              </p>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <p className="font-jakarta text-xs text-[#786C63]">
+                  {isOwnerCalendar
+                    ? 'Dia marcado como fechado no Horário Geral. Para encaixar uma cliente mesmo assim, use “Agendar nesta data”.'
+                    : `Dia fechado no expediente individual de ${activeProfessional?.shortName || 'esta profissional'}. Clique em “Liberar horários nesta data” para abrir horários online neste dia ou use “Agendar nesta data” para encaixe manual.`}
+                </p>
+                {canManageManualProfDate && !isSelectedDayPast && (
+                  <button
+                    type="button"
+                    onClick={() => openManualDateEditorForDay(selectedDayLabel)}
+                    className="shrink-0 px-3 py-1.5 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white font-jakarta text-[11px] font-bold cursor-pointer"
+                  >
+                    + Liberar horários nesta data
+                  </button>
+                )}
+              </div>
             ) : dayAvailability.freeWindows.length === 0 ? (
               <p className="font-jakarta text-xs text-[#786C63]">
                 Todos os horários dentro do expediente estão preenchidos neste dia.

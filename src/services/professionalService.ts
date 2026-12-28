@@ -6,6 +6,11 @@ import type {
   ProfessionalProfile,
   Service
 } from '../types.ts';
+import {
+  getDayConfigIntervals,
+  getUpcomingOpenDateOverrides,
+  normalizeDateOverrides
+} from './scheduleOverrideService.ts';
 
 export type PanelTabKey =
   | 'visao-geral'
@@ -277,7 +282,7 @@ export function normalizeProfessionalsList(rawList?: unknown): ProfessionalProfi
         Array.isArray(raw.daySchedules) && raw.daySchedules.length > 0
           ? raw.daySchedules
           : createDefaultDaySchedulesForProfessional(),
-      dateOverrides: Array.isArray(raw.dateOverrides) ? raw.dateOverrides : [],
+      dateOverrides: normalizeDateOverrides(raw.dateOverrides),
       googleCalendarId: typeof raw.googleCalendarId === 'string' ? raw.googleCalendarId.trim() : undefined,
       accessPin: typeof raw.accessPin === 'string' && raw.accessPin.trim() ? raw.accessPin.trim() : undefined,
       hasAccessPin: raw.hasAccessPin === true || Boolean(typeof raw.accessPin === 'string' && raw.accessPin.trim()),
@@ -309,6 +314,7 @@ export function createNewProfessionalProfile(
     serviceIds?: string[];
     googleCalendarId?: string;
     daySchedules?: DayScheduleConfig[];
+    dateOverrides?: DateScheduleOverride[];
     accessPin?: string;
     canViewOwnSummary?: boolean;
   },
@@ -363,7 +369,7 @@ export function createNewProfessionalProfile(
         Array.isArray(input.daySchedules) && input.daySchedules.length > 0
           ? input.daySchedules
           : createDefaultDaySchedulesForProfessional(),
-      dateOverrides: [],
+      dateOverrides: normalizeDateOverrides(input.dateOverrides),
       googleCalendarId: String(input.googleCalendarId || '').trim() || undefined,
       accessPin: String(input.accessPin || '').trim() || undefined,
       hasAccessPin: Boolean(String(input.accessPin || '').trim()),
@@ -437,8 +443,81 @@ export function getEffectiveScheduleForProfessional(
       prof?.daySchedules && prof.daySchedules.length > 0
         ? prof.daySchedules
         : createDefaultDaySchedulesForProfessional(),
-    dateOverrides: Array.isArray(prof?.dateOverrides) ? prof!.dateOverrides! : []
+    dateOverrides: normalizeDateOverrides(prof?.dateOverrides)
   };
+}
+
+/**
+ * Checks whether a non-owner professional has at least one open weekday
+ * (with valid intervals) OR at least one upcoming/today open manual date override.
+ */
+export function hasProfessionalAnyConfiguredAvailability(
+  prof: ProfessionalProfile | null | undefined,
+  todayIso: string
+): boolean {
+  if (!prof) return false;
+  if (prof.isOwner || normalizeProfessionalId(prof.id) === OWNER_PROFESSIONAL_ID) {
+    return true;
+  }
+  const hasOpenWeekday = Array.isArray(prof.daySchedules)
+    ? prof.daySchedules.some(day => day.isOpen && getDayConfigIntervals(day).length > 0)
+    : true;
+  if (hasOpenWeekday) return true;
+  return getUpcomingOpenDateOverrides(prof.dateOverrides, todayIso).length > 0;
+}
+
+/**
+ * Returns a new professionals list with a date-specific manual schedule override
+ * inserted or updated exclusively on the target non-owner professional.
+ * Never mutates the owner's (Angélica) official profile.
+ */
+export function upsertProfessionalDateOverride(
+  professionals: ProfessionalProfile[],
+  professionalId: string,
+  override: DateScheduleOverride
+): ProfessionalProfile[] {
+  const targetId = normalizeProfessionalId(professionalId);
+  if (targetId === OWNER_PROFESSIONAL_ID) return professionals;
+  const nowIso = new Date().toISOString();
+  return professionals.map(prof => {
+    if (normalizeProfessionalId(prof.id) !== targetId) return prof;
+    const existing = normalizeDateOverrides(prof.dateOverrides).filter(
+      item => item.date !== override.date
+    );
+    const nextOverrides = normalizeDateOverrides([...existing, override]);
+    return {
+      ...prof,
+      dateOverrides: nextOverrides,
+      updatedAt: nowIso
+    };
+  });
+}
+
+/**
+ * Returns a new professionals list with a date-specific manual schedule override
+ * removed exclusively from the target non-owner professional.
+ * Never mutates the owner's (Angélica) official profile.
+ */
+export function removeProfessionalDateOverride(
+  professionals: ProfessionalProfile[],
+  professionalId: string,
+  dateKey: string
+): ProfessionalProfile[] {
+  const targetId = normalizeProfessionalId(professionalId);
+  if (targetId === OWNER_PROFESSIONAL_ID) return professionals;
+  const cleanDate = String(dateKey || '').trim();
+  const nowIso = new Date().toISOString();
+  return professionals.map(prof => {
+    if (normalizeProfessionalId(prof.id) !== targetId) return prof;
+    const nextOverrides = normalizeDateOverrides(prof.dateOverrides).filter(
+      item => item.date !== cleanDate
+    );
+    return {
+      ...prof,
+      dateOverrides: nextOverrides,
+      updatedAt: nowIso
+    };
+  });
 }
 
 export function loadCachedProfessionals(): ProfessionalProfile[] | null {

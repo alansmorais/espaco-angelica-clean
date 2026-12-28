@@ -1,13 +1,32 @@
 import React, { useMemo, useState } from 'react';
-import { Appointment, DayScheduleConfig, ProfessionalProfile, Service } from '../../types';
+import {
+  Appointment,
+  DateScheduleOverride,
+  DayScheduleConfig,
+  ProfessionalProfile,
+  ScheduleInterval,
+  Service
+} from '../../types';
 import {
   canAddAnotherProfessional,
   createDefaultDaySchedulesForProfessional,
   createNewProfessionalProfile,
   filterAppointmentsByProfessional,
+  hasProfessionalAnyConfiguredAvailability,
   MAX_PROFESSIONALS,
   OWNER_PROFESSIONAL_ID
 } from '../../services/professionalService';
+import {
+  appendNextScheduleInterval,
+  formatDateOverrideIntervals,
+  formatIsoDateWithWeekdayBR,
+  getDayConfigIntervals,
+  getUpcomingOpenDateOverrides,
+  normalizeDateOverrides,
+  validateDateOverrideDraft,
+  validateIntervalsList
+} from '../../services/scheduleOverrideService';
+import { getTodaySaoPauloIso } from '../../services/manualBookingFormService';
 import { sortByTitlePtBr } from '../../services/addonService';
 import { uploadServicePhoto, listDrivePhotos, DrivePhoto } from '../../services/emailNotificationService';
 
@@ -113,6 +132,15 @@ export const TeamTab: React.FC<TeamTabProps> = ({
   const [formDaySchedules, setFormDaySchedules] = useState<DayScheduleConfig[]>(() =>
     createDefaultDaySchedulesForProfessional()
   );
+  const [formDateOverrides, setFormDateOverrides] = useState<DateScheduleOverride[]>([]);
+  const [overrideDate, setOverrideDate] = useState('');
+  const [overrideIsOpen, setOverrideIsOpen] = useState(true);
+  const [overrideLabel, setOverrideLabel] = useState('');
+  const [overrideIntervals, setOverrideIntervals] = useState<ScheduleInterval[]>([
+    { openTime: '14:00', closeTime: '18:00' }
+  ]);
+  const [editingOverrideDate, setEditingOverrideDate] = useState<string | null>(null);
+  const [overrideFormError, setOverrideFormError] = useState<string | null>(null);
   const [formGoogleCalendarId, setFormGoogleCalendarId] = useState('');
   const [formAccessPin, setFormAccessPin] = useState('');
   const [formCanViewOwnSummary, setFormCanViewOwnSummary] = useState(false);
@@ -163,6 +191,13 @@ export const TeamTab: React.FC<TeamTabProps> = ({
     setFormAllServices(false);
     setFormServiceIds([]);
     setFormDaySchedules(createDefaultDaySchedulesForProfessional());
+    setFormDateOverrides([]);
+    setOverrideDate(getTodaySaoPauloIso());
+    setOverrideIsOpen(true);
+    setOverrideLabel('');
+    setOverrideIntervals([{ openTime: '14:00', closeTime: '18:00' }]);
+    setEditingOverrideDate(null);
+    setOverrideFormError(null);
     setFormGoogleCalendarId('');
     setFormAccessPin('');
     setFormCanViewOwnSummary(false);
@@ -191,9 +226,28 @@ export const TeamTab: React.FC<TeamTabProps> = ({
     setFormServiceIds(Array.isArray(prof.serviceIds) ? prof.serviceIds : []);
     setFormDaySchedules(
       prof.daySchedules && prof.daySchedules.length > 0
-        ? JSON.parse(JSON.stringify(prof.daySchedules))
+        ? JSON.parse(JSON.stringify(prof.daySchedules)).map((day: DayScheduleConfig) => {
+            if (!day.isOpen) return { ...day, isOpen: false, intervals: [] };
+            const normalizedShifts = getDayConfigIntervals(day);
+            const fallbackShift = { openTime: day.openTime || '09:00', closeTime: day.closeTime || '19:00' };
+            const shifts = normalizedShifts.length > 0 ? normalizedShifts : [fallbackShift];
+            return {
+              ...day,
+              isOpen: true,
+              openTime: shifts[0].openTime,
+              closeTime: shifts[shifts.length - 1].closeTime,
+              intervals: shifts
+            };
+          })
         : createDefaultDaySchedulesForProfessional()
     );
+    setFormDateOverrides(normalizeDateOverrides(prof.dateOverrides));
+    setOverrideDate(getTodaySaoPauloIso());
+    setOverrideIsOpen(true);
+    setOverrideLabel('');
+    setOverrideIntervals([{ openTime: '14:00', closeTime: '18:00' }]);
+    setEditingOverrideDate(null);
+    setOverrideFormError(null);
     setFormGoogleCalendarId(prof.googleCalendarId || '');
     setFormAccessPin(prof.accessPin || '');
     setFormCanViewOwnSummary(prof.canViewOwnSummary === true);
@@ -292,27 +346,145 @@ export const TeamTab: React.FC<TeamTabProps> = ({
     );
   };
 
-  const updateDaySchedule = (dayKey: string, patch: Partial<DayScheduleConfig>) => {
+  const toggleDayOpen = (dayKey: string, isOpen: boolean) => {
     setFormDaySchedules(prev =>
       prev.map(day => {
         if (day.dayKey !== dayKey) return day;
-        const next: DayScheduleConfig = { ...day, ...patch };
-        if (next.isOpen) {
-          const openTime = next.openTime || '09:00';
-          const closeTime = next.closeTime || '19:00';
-          next.openTime = openTime;
-          next.closeTime = closeTime;
-          if (!next.intervals || next.intervals.length === 0) {
-            next.intervals = [{ openTime, closeTime }];
-          } else {
-            next.intervals = [{ openTime, closeTime }, ...next.intervals.slice(1)];
-          }
-        } else {
-          next.intervals = [];
+        if (!isOpen) {
+          return { ...day, isOpen: false, intervals: [] };
         }
-        return next;
+        const openTime = day.openTime || '09:00';
+        const closeTime = day.closeTime || '19:00';
+        const existingShifts = getDayConfigIntervals({ ...day, isOpen: true });
+        const shifts = existingShifts.length > 0 ? existingShifts : [{ openTime, closeTime }];
+        return {
+          ...day,
+          isOpen: true,
+          openTime: shifts[0].openTime,
+          closeTime: shifts[shifts.length - 1].closeTime,
+          intervals: shifts
+        };
       })
     );
+  };
+
+  const updateDayShift = (
+    dayKey: string,
+    shiftIndex: number,
+    field: 'openTime' | 'closeTime',
+    value: string
+  ) => {
+    setFormDaySchedules(prev =>
+      prev.map(day => {
+        if (day.dayKey !== dayKey) return day;
+        const currentShifts =
+          Array.isArray(day.intervals) && day.intervals.length > 0
+            ? day.intervals.map(item => ({ ...item }))
+            : [{ openTime: day.openTime || '09:00', closeTime: day.closeTime || '19:00' }];
+        if (!currentShifts[shiftIndex]) return day;
+        currentShifts[shiftIndex][field] = value;
+        return {
+          ...day,
+          isOpen: true,
+          openTime: currentShifts[0].openTime,
+          closeTime: currentShifts[currentShifts.length - 1].closeTime,
+          intervals: currentShifts
+        };
+      })
+    );
+  };
+
+  const addDayShift = (dayKey: string) => {
+    setFormDaySchedules(prev =>
+      prev.map(day => {
+        if (day.dayKey !== dayKey) return day;
+        const currentShifts =
+          Array.isArray(day.intervals) && day.intervals.length > 0
+            ? day.intervals
+            : [{ openTime: day.openTime || '09:00', closeTime: day.closeTime || '19:00' }];
+        const nextShifts = appendNextScheduleInterval(currentShifts);
+        return {
+          ...day,
+          isOpen: true,
+          openTime: nextShifts[0].openTime,
+          closeTime: nextShifts[nextShifts.length - 1].closeTime,
+          intervals: nextShifts
+        };
+      })
+    );
+  };
+
+  const removeDayShift = (dayKey: string, shiftIndex: number) => {
+    setFormDaySchedules(prev =>
+      prev.map(day => {
+        if (day.dayKey !== dayKey) return day;
+        const currentShifts = Array.isArray(day.intervals)
+          ? day.intervals.filter((_, idx) => idx !== shiftIndex)
+          : [];
+        if (currentShifts.length === 0) return day;
+        return {
+          ...day,
+          openTime: currentShifts[0].openTime,
+          closeTime: currentShifts[currentShifts.length - 1].closeTime,
+          intervals: currentShifts
+        };
+      })
+    );
+  };
+
+  const closeAllWeeklyDaysForManualControl = () => {
+    setFormDaySchedules(prev => prev.map(day => ({ ...day, isOpen: false, intervals: [] })));
+  };
+
+  const resetOverrideDraft = () => {
+    setOverrideDate(getTodaySaoPauloIso());
+    setOverrideIsOpen(true);
+    setOverrideLabel('');
+    setOverrideIntervals([{ openTime: '14:00', closeTime: '18:00' }]);
+    setEditingOverrideDate(null);
+    setOverrideFormError(null);
+  };
+
+  const handleApplyDateOverride = () => {
+    setOverrideFormError(null);
+    const validation = validateDateOverrideDraft({
+      date: overrideDate,
+      isOpen: overrideIsOpen,
+      intervals: overrideIsOpen ? overrideIntervals : [],
+      label: overrideLabel
+    });
+    if (!validation.valid || !validation.normalized) {
+      setOverrideFormError(validation.error || 'Verifique a data e os horários do turno.');
+      return;
+    }
+    const entry = validation.normalized;
+    setFormDateOverrides(prev =>
+      normalizeDateOverrides([
+        ...prev.filter(item => item.date !== entry.date && item.date !== editingOverrideDate),
+        entry
+      ])
+    );
+    resetOverrideDraft();
+  };
+
+  const handleEditFormDateOverride = (entry: DateScheduleOverride) => {
+    setOverrideDate(entry.date);
+    setOverrideIsOpen(entry.isOpen);
+    setOverrideLabel(entry.label || '');
+    setOverrideIntervals(
+      entry.isOpen && entry.intervals.length > 0
+        ? entry.intervals.map(item => ({ ...item }))
+        : [{ openTime: '14:00', closeTime: '18:00' }]
+    );
+    setEditingOverrideDate(entry.date);
+    setOverrideFormError(null);
+  };
+
+  const handleDeleteFormDateOverride = (targetDate: string) => {
+    setFormDateOverrides(prev => prev.filter(item => item.date !== targetDate));
+    if (editingOverrideDate === targetDate) {
+      resetOverrideDraft();
+    }
   };
 
   const handleSaveForm = async (e: React.FormEvent) => {
@@ -324,12 +496,31 @@ export const TeamTab: React.FC<TeamTabProps> = ({
       return;
     }
 
+    const validatedDaySchedules: DayScheduleConfig[] = [];
     for (const day of formDaySchedules) {
-      if (day.isOpen && day.openTime >= day.closeTime) {
-        setFormError(`Em ${day.dayLabel}, o horário de encerramento deve ser posterior ao de abertura.`);
+      if (!day.isOpen) {
+        validatedDaySchedules.push({ ...day, isOpen: false, intervals: [] });
+        continue;
+      }
+      const rawShifts =
+        Array.isArray(day.intervals) && day.intervals.length > 0
+          ? day.intervals
+          : [{ openTime: day.openTime, closeTime: day.closeTime }];
+      const check = validateIntervalsList(rawShifts, day.dayLabel);
+      if (!check.valid || !check.normalized) {
+        setFormError(check.error || `Horários inválidos em ${day.dayLabel}.`);
         return;
       }
+      validatedDaySchedules.push({
+        ...day,
+        isOpen: true,
+        openTime: check.normalized[0].openTime,
+        closeTime: check.normalized[check.normalized.length - 1].closeTime,
+        intervals: check.normalized
+      });
     }
+
+    const normalizedOverrides = normalizeDateOverrides(formDateOverrides);
 
     let nextList: ProfessionalProfile[];
     if (isAddingNew) {
@@ -341,7 +532,8 @@ export const TeamTab: React.FC<TeamTabProps> = ({
           photoUrl: formPhotoUrl,
           allServices: formAllServices,
           serviceIds: formServiceIds,
-          daySchedules: formDaySchedules,
+          daySchedules: validatedDaySchedules,
+          dateOverrides: normalizedOverrides,
           googleCalendarId: formGoogleCalendarId,
           accessPin: formAccessPin.trim() || undefined,
           canViewOwnSummary: formCanViewOwnSummary
@@ -369,7 +561,8 @@ export const TeamTab: React.FC<TeamTabProps> = ({
         active: formActive,
         allServices: formAllServices,
         serviceIds: formAllServices ? [] : formServiceIds,
-        daySchedules: formDaySchedules,
+        daySchedules: validatedDaySchedules,
+        dateOverrides: normalizedOverrides,
         googleCalendarId: formGoogleCalendarId.trim() || undefined,
         accessPin: formAccessPin.trim() || undefined,
         hasAccessPin: Boolean(formAccessPin.trim()) || editingProf.hasAccessPin === true,
@@ -507,7 +700,11 @@ export const TeamTab: React.FC<TeamTabProps> = ({
           const enabledServicesCount = prof.allServices
             ? activeCatalogServices.length
             : (prof.serviceIds || []).filter(id => activeCatalogServices.some(s => s.id === id)).length;
-          const openDays = (prof.daySchedules || []).filter(d => d.isOpen);
+          const openDays = (prof.daySchedules || []).filter(d => d.isOpen && getDayConfigIntervals(d).length > 0);
+          const todayIso = getTodaySaoPauloIso();
+          const upcomingManualDates = getUpcomingOpenDateOverrides(prof.dateOverrides, todayIso);
+          const missingPublicHours =
+            !isOwner && prof.active !== false && !hasProfessionalAnyConfiguredAvailability(prof, todayIso);
 
           return (
             <div
@@ -575,14 +772,18 @@ export const TeamTab: React.FC<TeamTabProps> = ({
                         : `${enabledServicesCount} selecionado(s)`}
                     </strong>
                   </div>
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="text-[#786C63]">Expediente:</span>
-                    <strong className="text-[#49382E]">
+                    <strong className={`text-right ${missingPublicHours ? 'text-amber-800' : 'text-[#49382E]'}`}>
                       {isOwner
                         ? 'Horário Geral Oficial'
+                        : openDays.length > 0 && upcomingManualDates.length > 0
+                        ? `${openDays.length} dia(s)/sem + ${upcomingManualDates.length} data(s) manual(is)`
                         : openDays.length > 0
                         ? `${openDays.length} dia(s)/sem`
-                        : 'Configurar horários'}
+                        : upcomingManualDates.length > 0
+                        ? `Manual: ${upcomingManualDates.length} data(s) liberada(s)`
+                        : 'Sem horários liberados'}
                     </strong>
                   </div>
                   <div className="flex items-center justify-between">
@@ -601,6 +802,15 @@ export const TeamTab: React.FC<TeamTabProps> = ({
                     </div>
                   )}
                 </div>
+
+                {missingPublicHours && (
+                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 font-jakarta text-[11px] leading-relaxed flex items-start gap-2">
+                    <span className="material-symbols-outlined text-[17px] text-amber-700 shrink-0 mt-0.5">warning</span>
+                    <span>
+                      <strong>Nenhum horário liberado para clientes:</strong> todos os dias da semana estão fechados e não há datas específicas abertas. Clique em <strong>Configurar</strong> ou abra o calendário dela para liberar datas/horários manuais.
+                    </span>
+                  </div>
+                )}
 
                 {!isOwner && !prof.allServices && (prof.serviceIds || []).length > 0 && (
                   <div className="flex flex-wrap gap-1">
@@ -950,54 +1160,286 @@ export const TeamTab: React.FC<TeamTabProps> = ({
 
               {/* Horários Semanais Individuais */}
               <div className="p-4 rounded-2xl bg-white border border-[#E8D9B5] space-y-3">
-                <div>
-                  <h4 className="font-syne text-sm font-bold text-[#49382E]">
-                    Horários Semanais Individuais
-                  </h4>
-                  <p className="text-[11px] text-[#786C63]">
-                    Totalmente independentes do Horário Geral da Angélica.
-                  </p>
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <h4 className="font-syne text-sm font-bold text-[#49382E]">
+                      Horários Semanais Individuais (Fixos)
+                    </h4>
+                    <p className="text-[11px] text-[#786C63]">
+                      Totalmente independentes do Horário Geral da Angélica. Para profissionais com agenda reduzida controlada manualmente, deixe todos fechados e libere apenas as datas exatas na seção abaixo.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={closeAllWeeklyDaysForManualControl}
+                    className="px-3 py-1.5 rounded-lg bg-[#F7EFEA] hover:bg-[#E8D3C7] border border-[#E8D9B5] text-[11px] font-bold text-[#49382E] cursor-pointer shrink-0"
+                  >
+                    Fechar todos (só controle manual)
+                  </button>
                 </div>
 
                 <div className="space-y-2">
-                  {formDaySchedules.map(day => (
-                    <div
-                      key={day.dayKey}
-                      className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-[#FDFBF9] border border-[#E8D9B5]"
-                    >
-                      <label className="flex items-center gap-2 min-w-[130px] cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={day.isOpen}
-                          onChange={e => updateDaySchedule(day.dayKey, { isOpen: e.target.checked })}
-                          className="w-4 h-4 accent-[#D4AF37]"
-                        />
-                        <span className={`font-bold ${day.isOpen ? 'text-[#49382E]' : 'text-[#A39A90]'}`}>
-                          {day.dayLabel}
-                        </span>
-                      </label>
-                      {day.isOpen ? (
-                        <div className="flex items-center gap-2">
+                  {formDaySchedules.map(day => {
+                    const shifts =
+                      Array.isArray(day.intervals) && day.intervals.length > 0
+                        ? day.intervals
+                        : [{ openTime: day.openTime || '09:00', closeTime: day.closeTime || '19:00' }];
+                    return (
+                      <div
+                        key={day.dayKey}
+                        className="flex flex-col sm:flex-row sm:items-start justify-between gap-2 p-2.5 rounded-xl bg-[#FDFBF9] border border-[#E8D9B5]"
+                      >
+                        <label className="flex items-center gap-2 min-w-[130px] pt-1 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={day.isOpen}
+                            onChange={e => toggleDayOpen(day.dayKey, e.target.checked)}
+                            className="w-4 h-4 accent-[#D4AF37]"
+                          />
+                          <span className={`font-bold ${day.isOpen ? 'text-[#49382E]' : 'text-[#A39A90]'}`}>
+                            {day.dayLabel}
+                          </span>
+                        </label>
+                        {day.isOpen ? (
+                          <div className="flex flex-col items-end gap-1.5">
+                            {shifts.map((shift, shiftIndex) => (
+                              <div key={`${day.dayKey}-shift-${shiftIndex}`} className="flex flex-wrap items-center gap-1.5">
+                                <input
+                                  type="time"
+                                  value={shift.openTime}
+                                  onChange={e => updateDayShift(day.dayKey, shiftIndex, 'openTime', e.target.value)}
+                                  className="px-2.5 py-1 rounded-lg bg-white border border-[#E8D9B5] font-semibold"
+                                />
+                                <span className="text-[#786C63]">às</span>
+                                <input
+                                  type="time"
+                                  value={shift.closeTime}
+                                  onChange={e => updateDayShift(day.dayKey, shiftIndex, 'closeTime', e.target.value)}
+                                  className="px-2.5 py-1 rounded-lg bg-white border border-[#E8D9B5] font-semibold"
+                                />
+                                {shifts.length > 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => removeDayShift(day.dayKey, shiftIndex)}
+                                    title="Remover turno"
+                                    className="px-2 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 text-[10px] font-bold cursor-pointer"
+                                  >
+                                    ✕
+                                  </button>
+                                )}
+                              </div>
+                            ))}
+                            <button
+                              type="button"
+                              onClick={() => addDayShift(day.dayKey)}
+                              className="text-[11px] font-bold text-[#9A7410] hover:text-[#49382E] cursor-pointer"
+                            >
+                              + Adicionar 2º turno
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="text-[11px] text-[#A39A90] font-semibold pt-1">Folga / Fechado</span>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Datas Específicas / Controle Manual (Horários Reduzidos) */}
+              <div className="p-4 rounded-2xl bg-white border border-[#D4AF37]/70 space-y-3">
+                <div className="flex items-start gap-2">
+                  <span className="material-symbols-outlined text-[20px] text-[#D4AF37] shrink-0 mt-0.5">event_available</span>
+                  <div>
+                    <h4 className="font-syne text-sm font-bold text-[#49382E]">
+                      Datas Específicas / Controle Manual (Horários Reduzidos)
+                    </h4>
+                    <p className="text-[11px] text-[#786C63] leading-relaxed">
+                      Ideal quando a profissional tem horários reduzidos ou variáveis: mesmo com todos os dias fixos da semana fechados acima, <strong>toda data liberada aqui aparece imediatamente para as clientes no site</strong> (com 1 ou mais turnos). Também permite fechar uma data específica.
+                    </p>
+                  </div>
+                </div>
+
+                {formActive &&
+                  formDaySchedules.every(d => !d.isOpen) &&
+                  getUpcomingOpenDateOverrides(formDateOverrides, getTodaySaoPauloIso()).length === 0 && (
+                    <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-[11px] leading-relaxed">
+                      <strong>Atenção:</strong> todos os dias fixos da semana estão fechados e nenhuma data específica futura foi liberada abaixo. Adicione pelo menos 1 data abaixo (ou abra algum dia fixo) para que as clientes vejam horários disponíveis no site.
+                    </div>
+                  )}
+
+                <div className="p-3 rounded-xl bg-[#FDFBF9] border border-[#E8D9B5] space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <label className="block font-bold text-[#49382E]">
+                      Data específica
+                      <input
+                        type="date"
+                        value={overrideDate}
+                        onChange={e => setOverrideDate(e.target.value)}
+                        className="mt-1 w-full px-3 py-2 rounded-xl bg-white border border-[#E8D9B5] font-semibold focus:outline-none focus:border-[#D4AF37]"
+                      />
+                    </label>
+                    <label className="block font-bold text-[#49382E]">
+                      Rótulo / observação (opcional)
+                      <input
+                        type="text"
+                        value={overrideLabel}
+                        onChange={e => setOverrideLabel(e.target.value)}
+                        placeholder="Ex.: Horário reduzido / Plantão tarde"
+                        className="mt-1 w-full px-3 py-2 rounded-xl bg-white border border-[#E8D9B5] font-normal focus:outline-none focus:border-[#D4AF37]"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-3">
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer font-semibold">
+                      <input
+                        type="radio"
+                        name="prof-override-mode"
+                        checked={overrideIsOpen}
+                        onChange={() => setOverrideIsOpen(true)}
+                        className="accent-[#D4AF37]"
+                      />
+                      <span>Liberar atendimento nesta data</span>
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer font-semibold">
+                      <input
+                        type="radio"
+                        name="prof-override-mode"
+                        checked={!overrideIsOpen}
+                        onChange={() => setOverrideIsOpen(false)}
+                        className="accent-[#D4AF37]"
+                      />
+                      <span>Fechar esta data (Folga)</span>
+                    </label>
+                  </div>
+
+                  {overrideIsOpen && (
+                    <div className="space-y-2">
+                      <span className="block font-bold text-[#49382E]">Turnos liberados nesta data:</span>
+                      {overrideIntervals.map((interval, idx) => (
+                        <div key={`ov-shift-${idx}`} className="flex flex-wrap items-center gap-2">
                           <input
                             type="time"
-                            value={day.openTime}
-                            onChange={e => updateDaySchedule(day.dayKey, { openTime: e.target.value })}
-                            className="px-2.5 py-1 rounded-lg bg-white border border-[#E8D9B5] font-semibold"
+                            value={interval.openTime}
+                            onChange={e =>
+                              setOverrideIntervals(curr =>
+                                curr.map((item, i) => (i === idx ? { ...item, openTime: e.target.value } : item))
+                              )
+                            }
+                            className="px-2.5 py-1.5 rounded-lg bg-white border border-[#E8D9B5] font-semibold"
                           />
                           <span className="text-[#786C63]">às</span>
                           <input
                             type="time"
-                            value={day.closeTime}
-                            onChange={e => updateDaySchedule(day.dayKey, { closeTime: e.target.value })}
-                            className="px-2.5 py-1 rounded-lg bg-white border border-[#E8D9B5] font-semibold"
+                            value={interval.closeTime}
+                            onChange={e =>
+                              setOverrideIntervals(curr =>
+                                curr.map((item, i) => (i === idx ? { ...item, closeTime: e.target.value } : item))
+                              )
+                            }
+                            className="px-2.5 py-1.5 rounded-lg bg-white border border-[#E8D9B5] font-semibold"
                           />
+                          {overrideIntervals.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setOverrideIntervals(curr => curr.filter((_, i) => i !== idx))
+                              }
+                              className="px-2 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 text-[11px] font-bold cursor-pointer"
+                            >
+                              Remover
+                            </button>
+                          )}
                         </div>
-                      ) : (
-                        <span className="text-[11px] text-[#A39A90] font-semibold">Folga / Fechado</span>
-                      )}
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() => setOverrideIntervals(curr => appendNextScheduleInterval(curr))}
+                        className="text-[11px] font-bold text-[#9A7410] hover:text-[#49382E] cursor-pointer"
+                      >
+                        + Adicionar outro turno nesta data
+                      </button>
                     </div>
-                  ))}
+                  )}
+
+                  {overrideFormError && (
+                    <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-800 text-[11px] font-semibold">
+                      {overrideFormError}
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleApplyDateOverride}
+                      className="px-4 py-2 rounded-full bg-[#49382E] hover:bg-[#3C2F00] text-white font-bold text-xs cursor-pointer inline-flex items-center gap-1.5"
+                    >
+                      <span className="material-symbols-outlined text-[15px]">add_circle</span>
+                      <span>{editingOverrideDate ? 'Atualizar data na lista' : 'Adicionar data liberada / exceção'}</span>
+                    </button>
+                    {editingOverrideDate && (
+                      <button
+                        type="button"
+                        onClick={resetOverrideDraft}
+                        className="px-3 py-2 rounded-full bg-white border border-[#E8D9B5] text-[#786C63] font-semibold text-xs cursor-pointer"
+                      >
+                        Cancelar edição da data
+                      </button>
+                    )}
+                  </div>
                 </div>
+
+                {formDateOverrides.length > 0 ? (
+                  <div className="space-y-1.5">
+                    <span className="block text-[11px] font-bold text-[#49382E]">
+                      Datas configuradas ({formDateOverrides.length}) — clique em &ldquo;Salvar Configurações&rdquo; abaixo para gravar na planilha:
+                    </span>
+                    <div className="max-h-48 overflow-y-auto space-y-1.5 pr-1">
+                      {formDateOverrides.map(entry => (
+                        <div
+                          key={entry.date}
+                          className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl border text-xs ${
+                            entry.isOpen
+                              ? 'bg-emerald-50/70 border-emerald-200 text-emerald-950'
+                              : 'bg-red-50/70 border-red-200 text-red-900'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <strong className="font-bold">{formatIsoDateWithWeekdayBR(entry.date)}</strong>
+                            {' • '}
+                            {entry.isOpen ? (
+                              <span>{formatDateOverrideIntervals(entry.intervals)}</span>
+                            ) : (
+                              <span className="font-semibold">Fechado / Folga</span>
+                            )}
+                            {entry.label && <span className="text-[#786C63]"> — {entry.label}</span>}
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => handleEditFormDateOverride(entry)}
+                              className="px-2.5 py-1 rounded-lg bg-white border border-[#E8D9B5] text-[#49382E] text-[11px] font-bold cursor-pointer"
+                            >
+                              Editar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteFormDateOverride(entry.date)}
+                              className="px-2.5 py-1 rounded-lg bg-white border border-red-200 text-red-700 text-[11px] font-bold cursor-pointer"
+                            >
+                              Remover
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-[#786C63] italic">
+                    Nenhuma data específica adicionada ainda. Você também pode liberar datas direto na aba &ldquo;Agenda e Bloqueios&rdquo; no calendário da profissional.
+                  </p>
+                )}
               </div>
 
               {/* Acesso Individual & Privacidade Financeira */}

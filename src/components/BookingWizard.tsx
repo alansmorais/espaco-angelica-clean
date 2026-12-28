@@ -6,7 +6,8 @@ import {
   getProfessionalsForService,
   filterAppointmentsByProfessional,
   getEffectiveScheduleForProfessional,
-  getProfessionalShortName
+  getProfessionalShortName,
+  normalizeProfessionalsList
 } from '../services/professionalService';
 import {
   buildOfficialWhatsAppUrl,
@@ -37,7 +38,8 @@ import {
   findDateScheduleOverride,
   resolveOperatingHoursForDate,
   doesIntervalFitOperatingHours,
-  formatDateOverrideIntervals
+  formatDateOverrideIntervals,
+  formatIsoDateWithWeekdayBR
 } from '../services/scheduleOverrideService';
 import {
   formatBookingDateBR,
@@ -164,13 +166,15 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
     if (initialProfessionalId && eligibleProfessionals.some(p => p.id === initialProfessionalId)) {
       setSelectedProfessionalId(initialProfessionalId);
       setSelectedTime('');
-      return;
     }
+  }, [selectedService.id, initialProfessionalId]);
+
+  useEffect(() => {
     if (!eligibleProfessionals.some(p => p.id === selectedProfessionalId)) {
       setSelectedProfessionalId(eligibleProfessionals[0]?.id || OWNER_PROFESSIONAL_ID);
       setSelectedTime('');
     }
-  }, [selectedService.id, initialProfessionalId, activeProfessionals]);
+  }, [selectedService.id, activeProfessionals, selectedProfessionalId]);
 
   const selectedProfessional =
     eligibleProfessionals.find(p => p.id === selectedProfessionalId) ||
@@ -200,7 +204,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
           setActiveBlockedDatesByProfessional(res.blockedDatesByProfessional);
         }
         if (Array.isArray(res.professionals) && res.professionals.length > 0) {
-          setActiveProfessionals(res.professionals.filter(p => p.active !== false));
+          setActiveProfessionals(normalizeProfessionalsList(res.professionals).filter(p => p.active !== false));
         }
         if (res.weeklySchedule && Array.isArray(res.weeklySchedule.dateOverrides)) {
           setActiveDateOverrides(normalizeDateOverrides(res.weeklySchedule.dateOverrides));
@@ -323,15 +327,8 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
   const isAllDayBlock = (value: string) => ['dia inteiro', 'dia todo', 'all day'].includes(String(value || '').trim().toLowerCase());
   const isDateBlocked = (dateStr: string): boolean => {
     if (profBlockedDates.some(bd => areDatesEqual(bd, dateStr))) return true;
-    const dateOverride = findDateScheduleOverride(effectiveDateOverrides, dateStr);
-    if (dateOverride) {
-      if (!dateOverride.isOpen || dateOverride.intervals.length === 0) return true;
-    } else if (effectiveDaySchedules && effectiveDaySchedules.length > 0) {
-      const date = new Date(`${dateStr}T12:00:00`);
-      const keys = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sab'];
-      const dayConfig = effectiveDaySchedules.find(day => day.dayKey === keys[date.getDay()]);
-      if (dayConfig && !dayConfig.isOpen) return true;
-    }
+    const operating = resolveOperatingHoursForDate(dateStr, effectiveDaySchedules, effectiveDateOverrides);
+    if (!operating.isOpen || operating.intervals.length === 0) return true;
     return profAppointments.some(a => a.status === 'bloqueado' && areDatesEqual(a.date, dateStr) && isAllDayBlock(a.time));
   };
   const timeToMinutes = (value: string): number | null => {
@@ -468,7 +465,9 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
       return generated.sort((a, b) => (timeToMinutes(a.time) ?? 0) - (timeToMinutes(b.time) ?? 0));
     }
 
-    if (configuredActiveSlots.length > 0) return configuredActiveSlots;
+    if (selectedProfessional.id === OWNER_PROFESSIONAL_ID && configuredActiveSlots.length > 0) {
+      return configuredActiveSlots;
+    }
 
     const operating = resolveOperatingHoursForDate(dateKey, effectiveDaySchedules, effectiveDateOverrides);
     if (!operating.isOpen || operating.intervals.length === 0) return [];
@@ -490,6 +489,48 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
   };
 
   const generatedTimeSlots: TimeSlotConfig[] = getCandidateSlotsForDate(selectedDate);
+
+  const hasAnyBookableSlotOnDate = (dateKey: string): boolean => {
+    if (!dateKey || !isDurationValid || !procedureDuration.totalMinutes) return false;
+    if (isDateBlocked(dateKey)) return false;
+    const candidateSlots = getCandidateSlotsForDate(dateKey);
+    return candidateSlots.some(
+      slot => slot.active && slot.status === 'disponivel' && !isSlotUnavailable(slot.time, dateKey)
+    );
+  };
+
+  const todayKey = toDateKey(today);
+  const upcomingAvailableDates = (() => {
+    const dates: string[] = [];
+    if (!isDurationValid || !procedureDuration.totalMinutes) return dates;
+    const base = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 12, 0, 0);
+    for (let offset = 0; offset <= 120 && dates.length < 8; offset++) {
+      const candidate = new Date(base);
+      candidate.setDate(base.getDate() + offset);
+      const key = toDateKey(candidate);
+      if (hasAnyBookableSlotOnDate(key)) {
+        dates.push(key);
+      }
+    }
+    return dates;
+  })();
+
+  const firstAvailableDateKey = upcomingAvailableDates[0] || '';
+  const isSelectedDateBookable = Boolean(
+    selectedDate && selectedDate >= todayKey && hasAnyBookableSlotOnDate(selectedDate)
+  );
+
+  useEffect(() => {
+    if (!firstAvailableDateKey) return;
+    if (!isSelectedDateBookable && selectedDate !== firstAvailableDateKey) {
+      setSelectedDate(firstAvailableDateKey);
+      setSelectedTime('');
+      const [ny, nm] = firstAvailableDateKey.split('-').map(Number);
+      if (ny && nm) {
+        setVisibleMonth(new Date(ny, nm - 1, 1));
+      }
+    }
+  }, [firstAvailableDateKey, isSelectedDateBookable, selectedDate, selectedProfessional.id]);
 
   const nextAvailableSuggestion = (() => {
     const selectedDaySlots = generatedTimeSlots
@@ -528,7 +569,13 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
   const isDateUnavailable = (date: Date) => {
     const key = toDateKey(date);
     const sameDayAppointments = profAppointments.filter(a => areDatesEqual(a.date, key) && !['cancelado', 'teste_sistema'].includes(a.status));
-    return isDateBlocked(key) || (sameDayAppointments.length > 0 && sameDayAppointments.every(a => a.status === 'bloqueado' && isAllDayBlock(a.time)));
+    if (
+      isDateBlocked(key) ||
+      (sameDayAppointments.length > 0 && sameDayAppointments.every(a => a.status === 'bloqueado' && isAllDayBlock(a.time)))
+    ) {
+      return true;
+    }
+    return !hasAnyBookableSlotOnDate(key);
   };
 
   // Price calculations (40% deposit or 100% full prepayment of selected procedure's official price)
@@ -1354,6 +1401,83 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                   })}
                 </div>
                 <p className="font-jakarta text-[11px] text-[#786C63]">Selecione uma data disponível. A agenda mostra o mês atual e até quatro meses à frente.</p>
+
+                {upcomingAvailableDates.length > 0 && selectedProfessional.id !== OWNER_PROFESSIONAL_ID && (
+                  <div className="rounded-xl border border-[#E8D9B5] bg-[#FDFBF9] p-3 space-y-2">
+                    <span className="block font-jakarta text-[11px] font-bold text-[#49382E]">
+                      Próximas datas disponíveis com {getProfessionalShortName(selectedProfessional)}:
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {upcomingAvailableDates.map(dateKey => {
+                        const isPicked = selectedDate === dateKey;
+                        return (
+                          <button
+                            key={dateKey}
+                            type="button"
+                            onClick={() => {
+                              setSelectedDate(dateKey);
+                              setSelectedTime('');
+                              const [ny, nm] = dateKey.split('-').map(Number);
+                              if (ny && nm) setVisibleMonth(new Date(ny, nm - 1, 1));
+                              void refreshAvailability();
+                            }}
+                            className={`px-3 py-1.5 rounded-full text-[11px] font-bold border transition-colors cursor-pointer ${
+                              isPicked
+                                ? 'bg-[#D4AF37] text-[#3C2F00] border-[#D4AF37]'
+                                : 'bg-white text-[#49382E] border-[#E8D9B5] hover:border-[#D4AF37]'
+                            }`}
+                          >
+                            {formatIsoDateWithWeekdayBR(dateKey)}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {isDurationValid && upcomingAvailableDates.length === 0 && (
+                  <div className="rounded-xl border border-amber-300 bg-amber-50/90 p-4 space-y-2.5 text-center">
+                    <div className="flex items-center justify-center gap-1.5 font-syne text-sm font-bold text-amber-950">
+                      <span className="material-symbols-outlined text-[19px] text-amber-700">calendar_clock</span>
+                      <span>
+                        Sem horários liberados online com {getProfessionalShortName(selectedProfessional)} no momento
+                      </span>
+                    </div>
+                    <p className="font-jakarta text-xs text-amber-900 leading-relaxed">
+                      A agenda online de <strong>{selectedProfessional.name}</strong> ainda não possui horários disponíveis para este procedimento
+                      {procedureDuration.formatted ? ` (${procedureDuration.formatted})` : ''}.
+                    </p>
+                    <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                      {eligibleProfessionals
+                        .filter(p => p.id !== selectedProfessional.id)
+                        .map(altProf => (
+                          <button
+                            key={altProf.id}
+                            type="button"
+                            onClick={() => {
+                              setSelectedProfessionalId(altProf.id);
+                              setSelectedTime('');
+                              setSubmissionError(null);
+                            }}
+                            className="px-4 py-2 rounded-full bg-[#D4AF37] hover:bg-[#E5C158] text-[#3C2F00] font-jakarta text-xs font-bold cursor-pointer"
+                          >
+                            Ver horários com {getProfessionalShortName(altProf)}
+                          </button>
+                        ))}
+                      {String(studioWhatsApp || '').replace(/\D/g, '').length >= 10 && (
+                        <a
+                          href={`https://wa.me/${String(studioWhatsApp || '').replace(/\D/g, '').startsWith('55') ? String(studioWhatsApp || '').replace(/\D/g, '') : `55${String(studioWhatsApp || '').replace(/\D/g, '')}`}?text=${encodeURIComponent(`Olá! Gostaria de verificar horários disponíveis com ${selectedProfessional.name} para ${selectedService.title}.`)}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="px-4 py-2 rounded-full bg-white border border-amber-400 text-amber-950 hover:bg-amber-100 font-jakarta text-xs font-bold inline-flex items-center gap-1.5"
+                        >
+                          <span className="material-symbols-outlined text-[15px]">chat</span>
+                          <span>Consultar pelo WhatsApp</span>
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {<div className="flex flex-wrap gap-2 pt-2"><button type="button" onClick={() => { setSelectedTime(''); setBookingStep(1); setShowAddAnotherPrompt(false); setShowAdditionalServices(false); }} className="rounded-full border border-[#D4AF37] px-4 py-2.5 text-xs font-bold text-[#49382E] hover:bg-[#FBF2D5]">← Voltar aos procedimentos</button><button type="button" onClick={() => { setSelectedTime(''); setBookingStep(3); }} className="rounded-full border border-[#E8D9B5] px-4 py-2.5 text-xs font-semibold text-[#786C63] hover:bg-[#FDFBF9]">Escolher outra data</button></div>
@@ -1398,17 +1522,24 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                         <button type="button" onClick={() => { setSelectedDate(nextAvailableSuggestion.date); setSelectedTime(nextAvailableSuggestion.time); const [ny, nm] = nextAvailableSuggestion.date.split('-').map(Number); setVisibleMonth(new Date(ny, (nm || 1) - 1, 1)); setSubmissionError(null); }} className="mt-2 rounded-full bg-[#D4AF37] px-4 py-2 text-xs font-bold text-[#3C2F00]">Escolher {nextAvailableSuggestion.time}</button>
                       </div>
                     ) : <p className="font-jakarta text-xs text-[#786C63]">Não encontramos horários configurados nos próximos 120 dias. Entre em contato com o Espaço para combinar um horário.</p>}
-                    <button type="button" onClick={() => { setSelectedTime(''); setBookingStep(2); }} className="rounded-full border border-[#D4AF37] px-4 py-2 text-xs font-bold text-[#49382E]">Ver outras datas</button>
+                    <button type="button" onClick={() => { setSelectedTime(''); setBookingStep(3); }} className="rounded-full border border-[#D4AF37] px-4 py-2 text-xs font-bold text-[#49382E]">Ver outras datas</button>
                   </div>
                 ) : isDateBlocked(selectedDate) ? (
-                  <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-800 text-center space-y-1">
+                  <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-800 text-center space-y-2">
                     <div className="flex items-center justify-center gap-1.5 text-red-700 font-syne text-xs sm:text-sm font-bold">
                       <span className="material-symbols-outlined text-[18px]">event_busy</span>
-                      <span>Esta data está temporariamente bloqueada para atendimentos</span>
+                      <span>Esta data não está disponível para atendimentos com {getProfessionalShortName(selectedProfessional)}</span>
                     </div>
                     <p className="font-jakarta text-[11px] text-red-600">
-                      Por favor, selecione outra data disponível no calendário acima para prosseguir com seu agendamento.
+                      Por favor, selecione outra data disponível no calendário para prosseguir com seu agendamento.
                     </p>
+                    <button
+                      type="button"
+                      onClick={() => { setSelectedTime(''); setBookingStep(3); }}
+                      className="rounded-full border border-red-300 bg-white px-4 py-1.5 text-xs font-bold text-red-800 hover:bg-red-100 cursor-pointer"
+                    >
+                      Escolher outra data
+                    </button>
                   </div>
                 ) : (
                   <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 sm:gap-2.5">
@@ -1456,7 +1587,25 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                   ⚠️ {procedureDuration.error || OFFICIAL_DURATION_MISSING_ERROR}
                 </div>
               )}
-              {bookingStep === 3 && <button type="button" onClick={() => { setSubmissionError(null); setSelectedTime(''); void refreshAvailability(); setBookingStep(4); }} className="w-full rounded-full bg-[#D4AF37] px-5 py-3 font-bold text-[#3C2F00]">Continuar para escolher o horário</button>}
+              {bookingStep === 3 && (
+                <button
+                  type="button"
+                  disabled={!isDurationValid || !isSelectedDateBookable}
+                  onClick={() => {
+                    if (!isDurationValid || !isSelectedDateBookable) {
+                      setSubmissionError(`Não há horários disponíveis para ${getProfessionalShortName(selectedProfessional)} na data selecionada. Escolha uma data disponível ou outra profissional.`);
+                      return;
+                    }
+                    setSubmissionError(null);
+                    setSelectedTime('');
+                    void refreshAvailability();
+                    setBookingStep(4);
+                  }}
+                  className="w-full rounded-full bg-[#D4AF37] disabled:opacity-50 disabled:cursor-not-allowed px-5 py-3 font-bold text-[#3C2F00]"
+                >
+                  Continuar para escolher o horário
+                </button>
+              )}
               {bookingStep === 4 && <button type="button" disabled={!isDurationValid} onClick={() => { if (!isDurationValid) { setSubmissionError(procedureDuration.error || OFFICIAL_DURATION_MISSING_ERROR); return; } if (selectedTime && isSlotBlockedByMinLeadTime(selectedTime, selectedDate)) { setSelectedTime(''); setSubmissionError(leadTimeErrorMessage); return; } if (!selectedTime || isSlotUnavailable(selectedTime) || isDateBlocked(selectedDate)) { setSubmissionError('Esse horário não está disponível. Por favor, escolha outro horário ou outra data.'); return; } setSubmissionError(null); setBookingStep(5); }} className="w-full rounded-full bg-[#D4AF37] disabled:opacity-50 disabled:cursor-not-allowed px-5 py-3 font-bold text-[#3C2F00]">Continuar para revisão</button>}
             </div>
 

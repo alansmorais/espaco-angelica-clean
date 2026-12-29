@@ -1,8 +1,17 @@
-import React, { useState, useEffect } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   EspacoBillingStatusResponse,
-  createEspacoBillingCharge
+  reportEspacoDirectPixPayment
 } from '../../services/saasBillingService';
+import {
+  DIRECT_PIX_KEY,
+  DIRECT_PIX_KEY_FORMATTED,
+  DIRECT_PIX_KEY_TYPE,
+  DIRECT_PIX_RECIPIENT_CITY,
+  DIRECT_PIX_RECIPIENT_NAME,
+  buildDirectPixBrCode,
+  renderDirectPixQrDataUri
+} from '../../utils/directPixQr';
 
 interface SaasMonthlyPixNoticeProps {
   status: EspacoBillingStatusResponse;
@@ -19,28 +28,52 @@ export const SaasMonthlyPixNotice: React.FC<SaasMonthlyPixNoticeProps> = ({
   onStatusUpdated,
   onRefreshStatus
 }) => {
-  const { cycle, asaas } = status;
+  const { cycle } = status;
   const [expanded, setExpanded] = useState(true);
-  const [payerName, setPayerName] = useState(asaas.payerName || 'Espaço Angélica do Carmo');
-  const [cpfCnpj, setCpfCnpj] = useState('');
-  const [mobilePhone, setMobilePhone] = useState('');
-  const [isGenerating, setIsGenerating] = useState(false);
+  const [isReporting, setIsReporting] = useState(false);
+  const [reportedLocal, setReportedLocal] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState(false);
   const [copiedPix, setCopiedPix] = useState(false);
 
-  useEffect(() => {
-    if (asaas.payerName) {
-      setPayerName(current => current || asaas.payerName);
-    }
-  }, [asaas.payerName]);
+  const directPix = useMemo(() => {
+    const key = status.pix?.key || DIRECT_PIX_KEY;
+    const keyFormatted = status.pix?.keyFormatted || DIRECT_PIX_KEY_FORMATTED;
+    const keyType = status.pix?.keyType || DIRECT_PIX_KEY_TYPE;
+    const recipientName = status.pix?.recipientName || DIRECT_PIX_RECIPIENT_NAME;
+    const recipientCity = status.pix?.recipientCity || DIRECT_PIX_RECIPIENT_CITY;
+    const amountMinor = status.pix?.amountMinor || status.amountMinor || 15000;
+    const amountFormatted = status.pix?.amountFormatted || status.amountFormatted || 'R$ 150,00';
+    const txid = status.pix?.txid || `ANGELICA${String(cycle.cycleMonth || '2027-01').replace('-', '')}`;
+    const brCode =
+      status.pix?.brCode ||
+      buildDirectPixBrCode({
+        key,
+        name: recipientName,
+        city: recipientCity,
+        amountMinor,
+        txid
+      });
+    const qrDataUri = renderDirectPixQrDataUri(brCode, 192);
+    return {
+      key,
+      keyFormatted,
+      keyType,
+      recipientName,
+      amountMinor,
+      amountFormatted,
+      txid,
+      brCode,
+      qrDataUri
+    };
+  }, [status, cycle.cycleMonth]);
 
   if (!cycle.showNotice) return null;
 
   const isLocked = cycle.locked;
   const isGrace = cycle.phase === 'grace_period';
-  const amountLabel = status.amountFormatted || asaas.pendingPayment?.amountFormatted || 'R$ 150,00';
-  const pendingPayment = asaas.pendingPayment;
+  const isPendingReview = status.paymentStatus === 'pending_review' || reportedLocal;
 
   const containerClasses = isLocked
     ? 'rounded-2xl border-2 border-red-300 bg-white shadow-lg overflow-hidden'
@@ -48,11 +81,15 @@ export const SaasMonthlyPixNotice: React.FC<SaasMonthlyPixNoticeProps> = ({
     ? 'mb-6 rounded-2xl border-2 border-red-300 bg-red-50/70 shadow-sm overflow-hidden'
     : 'mb-6 rounded-2xl border-2 border-[#D4AF37] bg-[#FDFBF9] shadow-sm overflow-hidden';
 
-  const badgeClasses = isLocked || isGrace
+  const badgeClasses = isPendingReview
+    ? 'bg-blue-100 text-blue-800 border border-blue-200'
+    : isLocked || isGrace
     ? 'bg-red-100 text-red-800 border border-red-200'
     : 'bg-[#FBF2D5] text-[#3C2F00] border border-[#E8D9B5]';
 
-  const badgeText = isLocked
+  const badgeText = isPendingReview
+    ? 'Pix avisado · Aguardando conferência'
+    : isLocked
     ? 'Acesso bloqueado · Pix pendente'
     : isGrace
     ? cycle.graceDaysRemaining === 1
@@ -60,13 +97,24 @@ export const SaasMonthlyPixNotice: React.FC<SaasMonthlyPixNoticeProps> = ({
       : `Prazo extra: restam ${cycle.graceDaysRemaining} dias`
     : cycle.phase === 'due_today'
     ? 'Vence hoje · Dia 10'
-    : `Fechamento do mês · Vence dia 10`;
+    : 'Fechamento do mês · Vence dia 10';
+
+  const handleCopyKey = async () => {
+    try {
+      await navigator.clipboard.writeText(directPix.key);
+      setCopiedKey(true);
+      setErrorMessage(null);
+      setTimeout(() => setCopiedKey(false), 2600);
+    } catch {
+      setErrorMessage(`Copie manualmente a chave Pix (${directPix.keyType}): ${directPix.key}`);
+    }
+  };
 
   const handleCopyPix = async () => {
-    if (!pendingPayment?.pixPayload) return;
     try {
-      await navigator.clipboard.writeText(pendingPayment.pixPayload);
+      await navigator.clipboard.writeText(directPix.brCode);
       setCopiedPix(true);
+      setErrorMessage(null);
       setTimeout(() => setCopiedPix(false), 2600);
     } catch {
       setErrorMessage('Não foi possível copiar automaticamente. Selecione o código acima e copie manualmente.');
@@ -80,33 +128,33 @@ export const SaasMonthlyPixNotice: React.FC<SaasMonthlyPixNoticeProps> = ({
     if (updated?.cycle?.paid || !updated?.cycle?.showNotice) {
       return;
     }
-    setInfoMessage('Pagamento ainda aguardando confirmação do Asaas. Se você acabou de fazer o Pix, aguarde alguns segundos e clique novamente.');
+    setInfoMessage(
+      'Pagamento ainda aguardando conferência manual. Assim que for confirmado, este aviso desaparece automaticamente.'
+    );
   };
 
-  const handleGeneratePix = async (event: React.FormEvent) => {
-    event.preventDefault();
+  const handleReportPix = async () => {
     setErrorMessage(null);
     setInfoMessage(null);
-    setIsGenerating(true);
+    setIsReporting(true);
     try {
-      const result = await createEspacoBillingCharge(adminSessionToken, {
-        payerName: payerName.trim(),
-        cpfCnpj: cpfCnpj.trim() || undefined,
-        mobilePhone: mobilePhone.trim() || undefined
+      const result = await reportEspacoDirectPixPayment(adminSessionToken, {
+        payerName: 'Espaço Angélica do Carmo',
+        note: `Pix direto mensalidade ${cycle.cycleLabel}`
       });
-      if (!result.ok) {
-        setErrorMessage(result.error);
-        return;
+      if (result.ok) {
+        onStatusUpdated(result.data);
+        if (result.data.alreadyPaid || result.data.cycle.paid) {
+          setInfoMessage('Pagamento já confirmado! Acesso liberado.');
+          return;
+        }
       }
-      onStatusUpdated(result.data);
-      if (result.data.alreadyPaid || result.data.cycle.paid) {
-        setInfoMessage('Pagamento já confirmado no Asaas!');
-      } else {
-        setCpfCnpj('');
-        setInfoMessage('QR Code Pix gerado pelo Asaas! Assim que o banco confirmar o pagamento, a liberação acontece automaticamente.');
-      }
+      setReportedLocal(true);
+      setInfoMessage(
+        'Aviso registrado! Vamos conferir o seu Pix manualmente e liberar o ciclo assim que o recebimento for confirmado.'
+      );
     } finally {
-      setIsGenerating(false);
+      setIsReporting(false);
     }
   };
 
@@ -140,7 +188,7 @@ export const SaasMonthlyPixNotice: React.FC<SaasMonthlyPixNoticeProps> = ({
             </p>
             <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 font-jakarta text-[11px] text-[#786C63]">
               <span>
-                <strong className="text-[#49382E]">Valor mensal:</strong> {amountLabel}
+                <strong className="text-[#49382E]">Valor mensal:</strong> {directPix.amountFormatted}
               </span>
               <span>
                 <strong className="text-[#49382E]">Referência:</strong> {cycle.cycleLabel}
@@ -171,7 +219,7 @@ export const SaasMonthlyPixNotice: React.FC<SaasMonthlyPixNoticeProps> = ({
         )}
       </div>
 
-      {/* Payment Details Body */}
+      {/* Direct Pix Payment Details Body */}
       {(isLocked || expanded) && (
         <div className="p-4 sm:p-6 bg-white space-y-4">
           {errorMessage && (
@@ -184,186 +232,115 @@ export const SaasMonthlyPixNotice: React.FC<SaasMonthlyPixNoticeProps> = ({
               {infoMessage}
             </div>
           )}
+          {isPendingReview && (
+            <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 text-blue-900 font-jakarta text-xs flex items-start gap-2">
+              <span className="material-symbols-outlined text-[18px] text-blue-700 shrink-0">schedule</span>
+              <span>
+                <strong>Pagamento avisado!</strong> Estamos conferindo o seu Pix manualmente. Assim que for confirmado, este aviso desaparece automaticamente.
+              </span>
+            </div>
+          )}
 
-          {pendingPayment && pendingPayment.pixPayload ? (
-            <div className="grid grid-cols-1 md:grid-cols-[220px_1fr] gap-5 items-start">
-              {/* QR Code Column */}
-              <div className="flex flex-col items-center justify-center p-4 rounded-2xl border border-[#E8D9B5] bg-[#FDFBF9]">
-                {pendingPayment.encodedImage ? (
-                  <img
-                    src={`data:image/png;base64,${pendingPayment.encodedImage}`}
-                    alt="QR Code Pix Asaas"
-                    className="w-48 h-48 object-contain rounded-lg bg-white p-1 border border-[#E8D9B5]"
-                  />
-                ) : (
-                  <div className="w-48 h-48 flex flex-col items-center justify-center rounded-lg bg-white border border-dashed border-[#D4AF37] text-center p-4">
-                    <span className="material-symbols-outlined text-[36px] text-[#D4AF37] mb-2">qr_code_2</span>
-                    <span className="font-jakarta text-xs text-[#786C63]">
-                      Use o código Pix Copia e Cola ao lado ou abra a fatura Asaas.
-                    </span>
-                  </div>
-                )}
-                <span className="mt-2 font-jakarta text-[11px] text-[#786C63] text-center">
-                  Escaneie com o app do seu banco
-                </span>
+          <div className="grid grid-cols-1 md:grid-cols-[220px_1fr] gap-5 items-start">
+            {/* QR Code Column */}
+            <div className="flex flex-col items-center justify-center p-4 rounded-2xl border border-[#E8D9B5] bg-[#FDFBF9]">
+              {directPix.qrDataUri ? (
+                <img
+                  src={directPix.qrDataUri}
+                  alt="QR Code Pix Direto"
+                  className="w-48 h-48 object-contain rounded-lg bg-white p-1 border border-[#E8D9B5]"
+                />
+              ) : (
+                <div className="w-48 h-48 flex flex-col items-center justify-center rounded-lg bg-white border border-dashed border-[#D4AF37] text-center p-4">
+                  <span className="material-symbols-outlined text-[36px] text-[#D4AF37] mb-2">qr_code_2</span>
+                  <span className="font-jakarta text-xs text-[#786C63]">
+                    Use a chave Pix ou o código Copia e Cola ao lado.
+                  </span>
+                </div>
+              )}
+              <span className="mt-2 font-jakarta text-[11px] text-[#786C63] text-center">
+                Escaneie no app do seu banco
+              </span>
+            </div>
+
+            {/* Key, Copy-and-Paste & Manual Report Column */}
+            <div className="space-y-3 min-w-0">
+              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 font-jakarta text-[11px] font-bold">
+                <span className="material-symbols-outlined text-[15px]">verified</span>
+                <span>Pix Direto · Conferência Manual · {directPix.amountFormatted}</span>
               </div>
 
-              {/* Copy-and-Paste & Actions Column */}
-              <div className="space-y-3 min-w-0">
-                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 font-jakarta text-[11px] font-bold">
-                  <span className="material-symbols-outlined text-[15px]">verified</span>
-                  <span>Assinatura Mensal Recorrente · Asaas Pix (Liberação automática)</span>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-jakarta text-xs text-[#6B5B4E]">
+              <div className="p-3 rounded-xl bg-[#FDFBF9] border border-[#E8D9B5] space-y-1.5 font-jakarta text-xs text-[#6B5B4E]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span>
-                    <strong className="text-[#49382E]">Cobrança:</strong>{' '}
-                    <code className="px-1.5 py-0.5 rounded bg-[#F7EFEA] text-[#49382E] text-[11px]">
-                      {pendingPayment.paymentId || '—'}
+                    <strong className="text-[#49382E]">Chave Pix ({directPix.keyType}):</strong>{' '}
+                    <code className="px-1.5 py-0.5 rounded bg-white border border-[#E8D9B5] text-[#49382E] font-mono text-[11px]">
+                      {directPix.keyFormatted}
                     </code>
                   </span>
-                  <span>
-                    <strong className="text-[#49382E]">Valor:</strong> {pendingPayment.amountFormatted || amountLabel}
-                  </span>
-                  {pendingPayment.dueDateBr && (
-                    <span>
-                      <strong className="text-[#49382E]">Vencimento fatura:</strong> {pendingPayment.dueDateBr}
-                    </span>
-                  )}
-                </div>
-
-                <div>
-                  <label className="block font-jakarta text-xs font-bold text-[#49382E] mb-1">
-                    Pix Copia e Cola (Asaas)
-                  </label>
-                  <textarea
-                    readOnly
-                    rows={3}
-                    value={pendingPayment.pixPayload}
-                    className="w-full rounded-xl border border-[#E8D9B5] bg-[#FDFBF9] p-2.5 font-mono text-[11px] text-[#49382E] focus:outline-none"
-                  />
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2.5">
                   <button
                     type="button"
-                    onClick={() => void handleCopyPix()}
-                    className="px-4 py-2.5 rounded-full bg-[#D4AF37] hover:bg-[#E5C158] text-[#3C2F00] font-jakarta text-xs font-bold flex items-center gap-1.5 shadow-xs cursor-pointer"
+                    onClick={() => void handleCopyKey()}
+                    className="px-3 py-1 rounded-full bg-white hover:bg-[#F7EFEA] border border-[#E8D9B5] text-[#49382E] font-jakarta text-[11px] font-bold flex items-center gap-1 cursor-pointer"
                   >
-                    <span className="material-symbols-outlined text-[16px]">
-                      {copiedPix ? 'check' : 'content_copy'}
+                    <span className="material-symbols-outlined text-[14px]">
+                      {copiedKey ? 'check' : 'content_copy'}
                     </span>
-                    <span>{copiedPix ? 'Pix copiado!' : 'Copiar Pix Copia e Cola'}</span>
+                    <span>{copiedKey ? 'Chave copiada!' : 'Copiar chave Pix'}</span>
                   </button>
-
-                  <button
-                    type="button"
-                    onClick={() => void handleCheckPayment()}
-                    disabled={isChecking}
-                    className="px-4 py-2.5 rounded-full bg-[#49382E] hover:bg-[#3C2F00] text-white font-jakarta text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-                  >
-                    <span className={`material-symbols-outlined text-[16px] ${isChecking ? 'animate-spin' : ''}`}>
-                      {isChecking ? 'sync' : 'verified_user'}
-                    </span>
-                    <span>{isChecking ? 'Verificando no Asaas...' : 'Já paguei · verificar agora'}</span>
-                  </button>
-
-                  {pendingPayment.invoiceUrl && (
-                    <a
-                      href={pendingPayment.invoiceUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="px-4 py-2.5 rounded-full bg-white hover:bg-[#F7EFEA] border border-[#E8D9B5] text-[#49382E] font-jakarta text-xs font-semibold flex items-center gap-1.5"
-                    >
-                      <span>Abrir fatura Asaas</span>
-                      <span className="material-symbols-outlined text-[15px]">open_in_new</span>
-                    </a>
-                  )}
                 </div>
-
-                <p className="font-jakarta text-[11px] text-[#786C63]">
-                  Assim que o banco confirmar o Pix, o Asaas avisa o sistema automaticamente e este aviso desaparece na hora.
-                </p>
-              </div>
-            </div>
-          ) : (
-            <form onSubmit={handleGeneratePix} className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h3 className="font-syne text-sm font-bold text-[#49382E]">
-                    Gerar QR Code Pix Automático (Asaas · {amountLabel}/mês)
-                  </h3>
-                  <p className="font-jakarta text-xs text-[#786C63] mt-0.5">
-                    Mesmo fluxo do SaaS: informe seu CPF/CNPJ apenas na primeira emissão para ativar a cobrança mensal do dia 10 com liberação automática.
-                  </p>
+                  <strong className="text-[#49382E]">Favorecido:</strong> {directPix.recipientName}
                 </div>
-                <span className="px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 font-jakarta text-[11px] font-bold">
-                  Asaas Pix
-                </span>
+                <div>
+                  <strong className="text-[#49382E]">Valor:</strong> {directPix.amountFormatted} &nbsp;·&nbsp;{' '}
+                  <strong className="text-[#49382E]">Identificador:</strong>{' '}
+                  <code className="px-1.5 py-0.5 rounded bg-white border border-[#E8D9B5] text-[#49382E] text-[11px]">
+                    {directPix.txid}
+                  </code>
+                </div>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                <div>
-                  <label className="block font-jakarta text-xs font-semibold text-[#49382E] mb-1">
-                    Nome completo ou Razão Social
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    minLength={2}
-                    maxLength={100}
-                    value={payerName}
-                    onChange={e => setPayerName(e.target.value)}
-                    placeholder="Espaço Angélica do Carmo"
-                    className="w-full rounded-xl border border-[#E8D9B5] bg-[#FDFBF9] px-3 py-2 font-jakarta text-xs text-[#49382E] focus:outline-none focus:border-[#D4AF37]"
-                  />
-                </div>
-
-                <div>
-                  <label className="block font-jakarta text-xs font-semibold text-[#49382E] mb-1">
-                    CPF ou CNPJ (obrigatório Asaas)
-                  </label>
-                  <input
-                    type="text"
-                    required={!asaas.hasCpfCnpj}
-                    maxLength={18}
-                    inputMode="numeric"
-                    value={cpfCnpj}
-                    onChange={e => setCpfCnpj(e.target.value)}
-                    placeholder={
-                      asaas.cpfCnpjMasked
-                        ? `Salvo: ${asaas.cpfCnpjMasked} (opcional alterar)`
-                        : 'Somente números (11 ou 14 dígitos)'
-                    }
-                    className="w-full rounded-xl border border-[#E8D9B5] bg-[#FDFBF9] px-3 py-2 font-jakarta text-xs text-[#49382E] focus:outline-none focus:border-[#D4AF37]"
-                  />
-                </div>
-
-                <div>
-                  <label className="block font-jakarta text-xs font-semibold text-[#49382E] mb-1">
-                    WhatsApp / Celular (opcional)
-                  </label>
-                  <input
-                    type="tel"
-                    maxLength={20}
-                    value={mobilePhone}
-                    onChange={e => setMobilePhone(e.target.value)}
-                    placeholder="(12) 99999-9999"
-                    className="w-full rounded-xl border border-[#E8D9B5] bg-[#FDFBF9] px-3 py-2 font-jakarta text-xs text-[#49382E] focus:outline-none focus:border-[#D4AF37]"
-                  />
-                </div>
+              <div>
+                <label className="block font-jakarta text-xs font-bold text-[#49382E] mb-1">
+                  Pix Copia e Cola
+                </label>
+                <textarea
+                  readOnly
+                  rows={2}
+                  value={directPix.brCode}
+                  className="w-full rounded-xl border border-[#E8D9B5] bg-[#FDFBF9] p-2.5 font-mono text-[11px] text-[#49382E] focus:outline-none"
+                />
               </div>
 
               <div className="flex flex-wrap items-center gap-2.5">
                 <button
-                  type="submit"
-                  disabled={isGenerating || !asaas.enabled}
-                  className="px-5 py-2.5 rounded-full bg-[#D4AF37] hover:bg-[#E5C158] text-[#3C2F00] font-jakarta text-xs font-bold flex items-center gap-1.5 shadow-xs cursor-pointer disabled:opacity-60"
+                  type="button"
+                  onClick={() => void handleCopyPix()}
+                  className="px-4 py-2.5 rounded-full bg-[#D4AF37] hover:bg-[#E5C158] text-[#3C2F00] font-jakarta text-xs font-bold flex items-center gap-1.5 shadow-xs cursor-pointer"
                 >
-                  <span className="material-symbols-outlined text-[17px]">
-                    {isGenerating ? 'sync' : 'qr_code_2'}
+                  <span className="material-symbols-outlined text-[16px]">
+                    {copiedPix ? 'check' : 'content_copy'}
                   </span>
-                  <span>{isGenerating ? 'Gerando Pix no Asaas...' : 'Gerar QR Code Pix Automático'}</span>
+                  <span>{copiedPix ? 'Pix copiado!' : 'Copiar Pix Copia e Cola'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handleReportPix()}
+                  disabled={isReporting}
+                  className="px-4 py-2.5 rounded-full bg-[#49382E] hover:bg-[#3C2F00] text-white font-jakarta text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  <span className={`material-symbols-outlined text-[16px] ${isReporting ? 'animate-spin' : ''}`}>
+                    {isReporting ? 'sync' : 'send'}
+                  </span>
+                  <span>
+                    {isReporting
+                      ? 'Enviando aviso...'
+                      : isPendingReview
+                      ? 'Avisar novamente'
+                      : 'Já fiz o Pix · Avisar'}
+                  </span>
                 </button>
 
                 <button
@@ -375,15 +352,16 @@ export const SaasMonthlyPixNotice: React.FC<SaasMonthlyPixNoticeProps> = ({
                   <span className={`material-symbols-outlined text-[16px] ${isChecking ? 'animate-spin' : ''}`}>
                     refresh
                   </span>
-                  <span>{isChecking ? 'Verificando...' : 'Já paguei · verificar agora'}</span>
+                  <span>{isChecking ? 'Verificando...' : 'Verificar liberação'}</span>
                 </button>
               </div>
 
               <p className="font-jakarta text-[11px] text-[#786C63]">
-                Pagamento processado com segurança via <strong>Asaas</strong>. Nos próximos meses, a cobrança Pix do dia 10 aparece pronta automaticamente entre os dias 7 e 10. Nenhum dado da agenda é perdido durante bloqueios.
+                Após fazer o Pix direto para a chave <strong>{directPix.keyFormatted}</strong>, clique em{' '}
+                <strong>Já fiz o Pix · Avisar</strong>. Assim que o pagamento for conferido manualmente, o aviso some automaticamente. Nenhum dado da agenda é perdido durante bloqueios.
               </p>
-            </form>
-          )}
+            </div>
+          </div>
         </div>
       )}
     </section>

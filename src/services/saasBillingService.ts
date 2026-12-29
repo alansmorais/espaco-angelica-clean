@@ -29,18 +29,16 @@ export interface EspacoBillingCycle {
   message: string;
 }
 
-export interface EspacoAsaasPendingPayment {
-  paymentId: string;
-  status: string;
-  planId: string;
+export interface EspacoDirectPixInfo {
+  key: string;
+  keyFormatted?: string;
+  keyType?: string;
+  recipientName: string;
+  recipientCity?: string;
   amountMinor: number;
   amountFormatted: string;
-  dueDate: string;
-  dueDateBr: string;
-  invoiceUrl: string;
-  pixPayload: string;
-  encodedImage: string;
-  expirationDate: string;
+  txid: string;
+  brCode: string;
 }
 
 export interface EspacoBillingStatusResponse {
@@ -55,22 +53,16 @@ export interface EspacoBillingStatusResponse {
   billingDay?: number;
   noticeStartDay?: number;
   graceDays?: number;
+  paymentMode?: 'direct_pix' | string;
+  paymentStatus?: 'none' | 'pending_review' | 'approved' | string;
+  paymentReportedAt?: string | null;
   cycle: EspacoBillingCycle;
-  asaas: {
-    enabled: boolean;
-    environment: 'production' | 'sandbox' | string;
-    subscriptionId: string;
-    hasCpfCnpj: boolean;
-    cpfCnpjMasked: string;
-    payerName: string;
-    pendingPayment: EspacoAsaasPendingPayment | null;
-  };
+  pix?: EspacoDirectPixInfo;
 }
 
-export interface EspacoBillingChargePayload {
+export interface EspacoDirectPixReportPayload {
   payerName?: string;
-  cpfCnpj?: string;
-  mobilePhone?: string;
+  note?: string;
 }
 
 export async function fetchEspacoBillingStatus(
@@ -104,9 +96,9 @@ export async function fetchEspacoBillingStatus(
   }
 }
 
-export async function createEspacoBillingCharge(
+export async function reportEspacoDirectPixPayment(
   adminSessionToken: string,
-  input: EspacoBillingChargePayload
+  input: EspacoDirectPixReportPayload = {}
 ): Promise<{ ok: true; data: EspacoBillingStatusResponse } | { ok: false; error: string }> {
   const token = String(adminSessionToken || '').trim();
   if (!token) {
@@ -121,20 +113,19 @@ export async function createEspacoBillingCharge(
         Authorization: `Bearer ${token}`
       },
       body: JSON.stringify({
-        payerName: input.payerName || undefined,
-        cpfCnpj: input.cpfCnpj || undefined,
-        mobilePhone: input.mobilePhone || undefined
+        payerName: input.payerName || 'Espaço Angélica do Carmo',
+        note: input.note || undefined
       })
     });
     const payload = await response.json().catch(() => null);
     if (!response.ok || !payload || payload.ok !== true || !payload.cycle) {
       return {
         ok: false,
-        error: payload?.error?.message || 'Não foi possível gerar o Pix no Asaas. Verifique os dados e tente novamente.'
+        error: payload?.error?.message || 'Não foi possível registrar o aviso de pagamento agora. Tente novamente.'
       };
     }
     return { ok: true, data: payload as EspacoBillingStatusResponse };
   } catch {
-    return { ok: false, error: 'Falha de conexão com o Asaas. Tente novamente em instantes.' };
+    return { ok: false, error: 'Falha de rede ao registrar o aviso de pagamento. Tente novamente em instantes.' };
   }
 }

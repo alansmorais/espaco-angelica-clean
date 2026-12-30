@@ -21,6 +21,9 @@ import {
   getUpcomingOpenDateOverrides,
   resolveOperatingHoursForDate
 } from '../../src/services/scheduleOverrideService.ts';
+import { mergeAndExpandAppointments } from '../../src/services/clientReconciliationService.ts';
+import { expandRecurringAppointments } from '../../src/services/recurrenceService.ts';
+import { groupAppointmentsIntoCombos } from '../../src/services/appointmentComboService.ts';
 
 const ROOT = process.cwd();
 const CODE_GS_PATH = path.join(ROOT, 'apps-script', 'Code.gs');
@@ -458,4 +461,127 @@ test('3. Wiring: TeamTab, CalendarTab, App e BookingWizard possuem controle manu
     false,
     'Botão Ver outras datas na etapa 4 não deve voltar para a etapa 2 (dados)'
   );
+  assert.ok(calendarSource.includes("activeView !== 'mes'"), 'CalendarTab renderiza agendamentos também nas visões Dia e Semana');
+  assert.ok(appSource.includes('setSelectedCalendarProfessionalId(savedProfId)'), 'App foca na profissional recém-agendada após salvamento manual');
+});
+
+test('4. Regressão ao vivo (30/12 e 31/12): mergeAndExpandAppointments, expandRecurringAppointments e groupAppointmentsIntoCombos nunca apagam nem misturam agendamentos da Cibele com Angélica mesmo com mesmo telefone/horário', () => {
+  const liveRows = [
+    {
+      id: 'apt-1798550891037',
+      clientName: 'priscila ferraz',
+      clientPhone: '11982011728',
+      serviceTitle: 'Manicure Tradicional (Mão)',
+      serviceDuration: '45 min',
+      date: '2026-12-31',
+      time: '14:15',
+      status: 'confirmado',
+      depositAmount: 16,
+      professionalId: 'angelica',
+      professionalName: 'Angélica do Carmo'
+    },
+    {
+      id: 'apt-1798551473169',
+      clientName: 'Fátima Corrêa',
+      clientPhone: '11982011728',
+      serviceTitle: 'Manicure Tradicional (Mão)',
+      serviceDuration: '45 min',
+      date: '2026-12-31',
+      time: '14:00',
+      status: 'confirmado',
+      depositAmount: 16,
+      professionalId: 'angelica',
+      professionalName: 'Angélica do Carmo'
+    },
+    {
+      id: 'apt-1798571015750',
+      clientName: 'priscila ferraz',
+      clientPhone: '11982011728',
+      serviceTitle: 'Manicure Tradicional (Mão)',
+      serviceDuration: '45 min',
+      date: '2026-12-31',
+      time: '14:00',
+      status: 'confirmado',
+      depositAmount: 16,
+      professionalId: 'prof-cibele-feria',
+      professionalName: 'Cibele Faria'
+    },
+    {
+      id: 'apt-1798588817352',
+      clientName: 'Daniela Gomes',
+      clientPhone: '11982161018',
+      serviceTitle: 'Manicure e Pedicure Tradicional',
+      serviceDuration: '70 min',
+      date: '2026-12-30',
+      time: '09:00',
+      status: 'pendente_pix',
+      depositAmount: 28,
+      professionalId: 'prof-cibele-feria',
+      professionalName: 'Cibele Faria'
+    },
+    {
+      id: 'apt-1798588941982',
+      clientName: 'Roberta Devides',
+      clientPhone: '11982161018',
+      serviceTitle: 'Pedicure Tradicional (Pé)',
+      serviceDuration: '45 min',
+      date: '2026-12-30',
+      time: '09:00',
+      status: 'confirmado',
+      depositAmount: 16,
+      professionalId: 'angelica',
+      professionalName: 'Angélica do Carmo'
+    },
+    {
+      id: 'apt-1798589697939',
+      clientName: 'Daniela Gomes',
+      clientPhone: '11982161018',
+      serviceTitle: 'Manicure e Pedicure Tradicional',
+      serviceDuration: '70 min',
+      date: '2026-12-30',
+      time: '09:00',
+      status: 'confirmado',
+      depositAmount: 28,
+      professionalId: 'prof-cibele-feria',
+      professionalName: 'Cibele Faria'
+    }
+  ];
+
+  const merged = mergeAndExpandAppointments(liveRows);
+  // 5 distinct real bookings:
+  // - 30/12 09:00 Roberta Devides (angelica)
+  // - 30/12 09:00 Daniela Gomes (prof-cibele-feria, confirmado preferred over duplicate pendente_pix)
+  // - 31/12 14:00 Fátima Corrêa (angelica)
+  // - 31/12 14:00 priscila ferraz (prof-cibele-feria)
+  // - 31/12 14:15 priscila ferraz (angelica)
+  assert.equal(merged.length, 5, JSON.stringify(merged.map(a => `${a.date} ${a.time} ${a.professionalId} ${a.clientName} ${a.status}`)));
+
+  const danielaCibele = merged.find(a => a.professionalId === 'prof-cibele-feria' && a.date === '2026-12-30');
+  assert.ok(danielaCibele, 'Daniela Gomes (Cibele 30/12 09:00) deve aparecer na agenda da Cibele');
+  assert.equal(danielaCibele.status, 'confirmado', 'Deve preferir o agendamento confirmado sobre a duplicata pendente_pix');
+  assert.equal(danielaCibele.id, 'apt-1798589697939');
+
+  const robertaAngelica = merged.find(a => a.professionalId === 'angelica' && a.date === '2026-12-30');
+  assert.ok(robertaAngelica, 'Roberta Devides (Angélica 30/12 09:00) deve ser preservada');
+
+  const fatimaAngelica = merged.find(a => a.professionalId === 'angelica' && a.clientName === 'Fátima Corrêa');
+  assert.ok(fatimaAngelica, 'Fátima Corrêa (Angélica 31/12 14:00) deve ser preservada');
+
+  const priscilaCibele = merged.find(a => a.professionalId === 'prof-cibele-feria' && a.date === '2026-12-31');
+  assert.ok(priscilaCibele, 'priscila ferraz (Cibele 31/12 14:00) deve ser preservada');
+
+  // Same client at exact same date & time on two DIFFERENT professionals must both survive expandRecurringAppointments
+  const sameClientTwoProfs = expandRecurringAppointments([
+    { id: 'apt-a', clientName: 'Ana Souza', date: '2027-01-05', time: '10:00', status: 'confirmado', professionalId: 'angelica' },
+    { id: 'apt-b', clientName: 'Ana Souza', date: '2027-01-05', time: '10:00', status: 'confirmado', professionalId: 'prof-cibele-feria' }
+  ]);
+  assert.equal(sameClientTwoProfs.length, 2);
+
+  // Combos must never merge appointments from different professionals (priscila ferraz 14:00 Cibele vs 14:15 Angélica)
+  const dec31Groups = groupAppointmentsIntoCombos(
+    merged.filter(a => a.date === '2026-12-31'),
+    [],
+    []
+  );
+  assert.equal(dec31Groups.length, 3, 'Fátima (Angélica 14:00), Priscila (Cibele 14:00) e Priscila (Angélica 14:15) devem ficar separados');
 });

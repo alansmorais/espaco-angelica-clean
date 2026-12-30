@@ -14,6 +14,7 @@ import {
 } from './durationService.ts';
 import { resolveAppointmentFinancialSummary } from './appointmentPriceService.ts';
 import { normalizeClientPhoneKey } from './clientReconciliationService.ts';
+import { resolveAppointmentProfessionalId } from './professionalService.ts';
 
 export interface ComboProcedureItem {
   appointment: Appointment;
@@ -387,7 +388,8 @@ export function groupAppointmentsIntoCombos(
       passthrough.push(apt);
       continue;
     }
-    const key = `${dateIso}::${getComboStatusBucket(apt)}`;
+    const profKey = resolveAppointmentProfessionalId(apt);
+    const key = `${profKey}::${dateIso}::${getComboStatusBucket(apt)}`;
     const list = buckets.get(key) || [];
     list.push(apt);
     buckets.set(key, list);

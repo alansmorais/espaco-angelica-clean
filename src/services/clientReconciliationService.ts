@@ -1,5 +1,10 @@
 import type { ClientProfile, Appointment } from '../types.ts';
 import { expandRecurringAppointments } from './recurrenceService.ts';
+import { resolveAppointmentProfessionalId } from './professionalService.ts';
+import {
+  normalizeCanonicalAppointmentDate,
+  normalizeCanonicalAppointmentTime
+} from './notificationTemplates.ts';
 
 export const OFFICIAL_CLIENT_FULL_NAMES: Record<string, string> = {
   kristine: 'Kristine Sorensen',
@@ -192,38 +197,67 @@ export function mergeAndExpandAppointments(remote: Appointment[]): Appointment[]
     }
   }
 
-  // Deduplicação secundária: se existem dois agendamentos no mesmo horário/dia/serviço
-  // onde um possui nome incompleto ("Kristine") e outro nome completo ("Kristine Sorensen")
+  // Deduplicação secundária (somente dentro da MESMA profissional e MESMA pessoa):
+  // unifica duplicatas reais do mesmo horário/dia (ex.: "Kristine" vs "Kristine Sorensen"
+  // ou pré-agendamento pendente_pix duplicado após confirmação manual), mas NUNCA apaga
+  // agendamentos em profissionais diferentes (ex.: Angélica vs Cibele) nem pessoas distintas
+  // que compartilham o mesmo telefone de contato no mesmo horário.
+  const normalizeIdentityName = (value?: string) =>
+    String(value || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const isSamePersonIdentity = (nameA: string, nameB: string): boolean => {
+    const a = normalizeIdentityName(nameA);
+    const b = normalizeIdentityName(nameB);
+    if (!a || !b) return false;
+    if (a === b) return true;
+    if (a.includes('kristine') && b.includes('kristine')) return true;
+    if (a.includes('josefina') && b.includes('josefina')) return true;
+    const tokensA = a.split(' ');
+    const tokensB = b.split(' ');
+    if (tokensA.length === 1 && tokensB.length > 1 && tokensB[0] === tokensA[0]) return true;
+    if (tokensB.length === 1 && tokensA.length > 1 && tokensA[0] === tokensB[0]) return true;
+    return false;
+  };
+
+  const getAppointmentPriorityScore = (item: Appointment): number => {
+    let score = 0;
+    if (item.status === 'concluido') score += 400;
+    else if (item.status === 'confirmado') score += 300;
+    else if (item.status === 'pendente_pix') score += 200;
+    else if (item.status === 'bloqueado') score += 100;
+    if (item.id.startsWith('apt-1')) score += 50;
+    score += Math.min(40, String(item.clientName || '').trim().length);
+    return score;
+  };
+
   const uniqueList: Appointment[] = [];
   for (const apt of map.values()) {
+    const aptProfId = resolveAppointmentProfessionalId(apt);
+    const aptDateKey = normalizeCanonicalAppointmentDate(apt.date) || String(apt.date || '').trim();
+    const aptTimeKey = normalizeCanonicalAppointmentTime(apt.time) || String(apt.time || '').trim();
+
     const isDuplicate = uniqueList.some((existing, idx) => {
-      const sameDate = String(existing.date).trim() === String(apt.date).trim();
-      const sameTime = String(existing.time).trim() === String(apt.time).trim();
-      const sameService =
-        String(existing.serviceTitle).trim().toLowerCase() ===
-        String(apt.serviceTitle).trim().toLowerCase();
-      const phoneA = normalizeClientPhoneKey(existing.clientPhone || '');
-      const phoneB = normalizeClientPhoneKey(apt.clientPhone || '');
-      const samePhone =
-        phoneA && phoneB && (phoneA === phoneB || phoneA.slice(-8) === phoneB.slice(-8));
-
-      const nameA = existing.clientName.toLowerCase();
-      const nameB = apt.clientName.toLowerCase();
-      const sameIdentity =
-        nameA === nameB ||
-        (nameA.includes('kristine') && nameB.includes('kristine')) ||
-        (nameA.includes('josefina') && nameB.includes('josefina'));
-
-      if (sameDate && sameTime && (samePhone || sameIdentity)) {
-        if (
-          apt.clientName.length > existing.clientName.length ||
-          (apt.id.startsWith('apt-1') && !existing.id.startsWith('apt-1'))
-        ) {
-          uniqueList[idx] = apt;
-        }
-        return true;
+      if (resolveAppointmentProfessionalId(existing) !== aptProfId) {
+        return false;
       }
-      return false;
+      const existingDateKey = normalizeCanonicalAppointmentDate(existing.date) || String(existing.date || '').trim();
+      const existingTimeKey = normalizeCanonicalAppointmentTime(existing.time) || String(existing.time || '').trim();
+      const sameDate = Boolean(existingDateKey && aptDateKey && existingDateKey === aptDateKey);
+      const sameTime = Boolean(existingTimeKey && aptTimeKey && existingTimeKey === aptTimeKey);
+      if (!sameDate || !sameTime) return false;
+
+      const sameIdentity = isSamePersonIdentity(existing.clientName, apt.clientName);
+      if (!sameIdentity) return false;
+
+      if (getAppointmentPriorityScore(apt) > getAppointmentPriorityScore(existing)) {
+        uniqueList[idx] = apt;
+      }
+      return true;
     });
 
     if (!isDuplicate) {

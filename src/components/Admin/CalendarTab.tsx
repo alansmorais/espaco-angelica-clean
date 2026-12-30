@@ -1116,12 +1116,16 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
           {/* Day Selector Buttons */}
           <div className="grid grid-cols-5 gap-2 pb-4 border-b border-[#E8D9B5] mb-4">
             {daysHeader.map(d => {
-              const dayAllDayBlocked = scopedAppointments.some(
-                a => isAllDayCalendarBlock(a) && areDatesEqual(a.date, d.full)
+              const dayItems = scopedAppointments.filter(
+                a => a.status !== 'cancelado' && areDatesEqual(a.date, d.full)
               );
-              const dayPartialBlocked = !dayAllDayBlocked && scopedAppointments.some(
-                a => isPartialCalendarBlock(a) && areDatesEqual(a.date, d.full)
-              );
+              const dayAllDayBlocked = dayItems.some(a => isAllDayCalendarBlock(a));
+              const dayPartialBlocked = !dayAllDayBlocked && dayItems.some(a => isPartialCalendarBlock(a));
+              const dayBookingsCount = groupAppointmentsIntoCombos(
+                dayItems.filter(a => a.status !== 'bloqueado'),
+                services,
+                addons
+              ).length;
               return (
                 <button
                   key={d.full}
@@ -1151,10 +1155,102 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                   )}
                   <span className="font-jakarta text-[10px] uppercase font-bold">{d.label}</span>
                   <span className="font-syne text-base font-bold">{d.num}</span>
+                  {dayBookingsCount > 0 && (
+                    <span className="mt-0.5 px-1.5 py-0.5 rounded-full bg-[#D4AF37] text-[#3C2F00] font-jakarta text-[9px] font-bold leading-none">
+                      {dayBookingsCount}
+                    </span>
+                  )}
                 </button>
               );
             })}
           </div>
+
+          {activeView !== 'mes' && (
+            <section className="mb-4 rounded-2xl border border-[#E8D9B5] bg-[#FDFBF9] p-4 space-y-2.5" aria-label="Agendamentos do dia selecionado">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <strong className="font-syne text-sm text-[#49382E]">
+                    Agendamentos de {selectedDate.toLocaleDateString('pt-BR')} — {activeProfessional?.shortName || 'Profissional'}
+                  </strong>
+                  <span className="rounded-full bg-[#FBF2D5] border border-[#D4AF37]/60 px-2 py-0.5 text-[10px] font-bold text-[#3C2F00]">
+                    {dayBookingGroups.length} atendimento(s)
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {onOpenManualBookingForDate && !isSelectedDayPast && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenManualBookingForDate(selectedDayLabel, undefined, activeProfessionalId)}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#D4AF37] hover:bg-[#E5C158] text-[#3C2F00] text-xs font-bold cursor-pointer transition-colors"
+                    >
+                      <span className="material-symbols-outlined text-[15px]">add_circle</span>
+                      <span>Agendar nesta data ({activeProfessional?.shortName})</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+              {dayBookingGroups.length === 0 ? (
+                <p className="text-xs text-[#786C63]">Nenhum atendimento agendado nesta data.</p>
+              ) : (
+                <div className="space-y-2">
+                  {dayBookingGroups.map(group => {
+                    const singleFinancial = !group.isCombo ? resolveAppointmentFinancialSummary(group.primary, services, addons) : null;
+                    const totalFormatted = group.isCombo ? group.totalPriceFormatted : singleFinancial?.totalFormatted;
+                    const hasDiscount = group.isCombo ? group.hasDiscount : Boolean(singleFinancial?.hasDiscount);
+                    const discountFormatted = group.isCombo ? group.discountFormatted : singleFinancial?.discountFormatted;
+                    const isSelected = selectedComboGroup?.id === group.id;
+                    return (
+                      <div
+                        key={group.id}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => setSelectedSlotKey(group.id)}
+                        onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSelectedSlotKey(group.id); } }}
+                        className={`w-full text-left p-3 rounded-xl border text-xs transition-colors cursor-pointer bg-white ${
+                          isSelected
+                            ? 'border-[#D4AF37] bg-[#FBF2D5]'
+                            : 'border-[#E8D9B5] hover:border-[#D4AF37]'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="flex flex-wrap items-center gap-1.5">
+                            <strong>{group.timeRangeLabel}{group.totalDurationFormatted ? ` (${group.totalDurationFormatted})` : ''} · {group.clientName}</strong>
+                            {group.isCombo && (
+                              <span className="rounded-full bg-[#FBF2D5] border border-[#D4AF37]/60 px-2 py-0.5 text-[10px] font-bold text-[#6B5000]">
+                                Combo • {group.procedureCount} proc.
+                              </span>
+                            )}
+                            <span>— {group.combinedServiceTitle}</span>
+                            {!hideFinancialAmounts && totalFormatted && (
+                              <strong className="text-[#9A7410]">
+                                • Total: {totalFormatted}
+                                {hasDiscount && discountFormatted ? ` (Desc. -${discountFormatted})` : ''}
+                              </strong>
+                            )}
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <span className="rounded-full px-2 py-0.5 text-[10px] font-bold bg-[#F7EFEA] text-[#49382E]">
+                              {group.status}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={e => {
+                                e.stopPropagation();
+                                setEditingAppointment(group.primary);
+                              }}
+                              className="rounded-full bg-white border border-[#E8D9B5] px-2 py-0.5 text-[10px] font-bold text-[#49382E] hover:border-[#D4AF37] cursor-pointer"
+                            >
+                              Editar
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
 
           {selectedDayBlocks.length > 0 && activeView !== 'mes' && (
             <section className="mb-4 rounded-xl border border-amber-200 bg-amber-50/70 p-3.5" aria-label="Bloqueios do dia selecionado">
@@ -1365,6 +1461,8 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
             );
           })()}
 
+          {timeSlots.some(s => s.active) && (
+            <>
           <div className="text-xs text-[#786C63] mb-3 font-jakarta flex items-center justify-between">
             <span>Visualizando grade de: <strong className="text-[#49382E]">{selectedDayLabel}</strong></span>
             <span className="text-[#D4AF37] font-semibold">Clique em um agendamento para ver detalhes</span>
@@ -1579,6 +1677,8 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
               );
             })}
           </div>
+            </>
+          )}
         </div>
 
         {/* Dossier Right Panel (4 cols) */}

@@ -1404,6 +1404,14 @@ export default function App() {
     if (READ_ONLY_PREVIEW) { window.alert('Agendamentos manuais desativados na pré-visualização.'); return; }
     // Mark admin-created manual booking as already seen so it does not trigger the incoming-booking alarm.
     if (newApt.id) seenNotificationIdsRef.current.add(String(newApt.id));
+    const savedProfId = resolveAppointmentProfessionalId(newApt);
+    const savedDateIso = normalizeCanonicalAppointmentDate(String(newApt.date || ''));
+    if (!isProfessionalRestricted) {
+      setSelectedCalendarProfessionalId(savedProfId);
+    }
+    if (savedDateIso && /^\d{4}-\d{2}-\d{2}$/.test(savedDateIso)) {
+      setSelectedCalendarDate(savedDateIso);
+    }
     // 1. Atualiza lista local imediatamente expandindo a recorrência e evitando duplicações
     setAppointments(prev => {
       const merged = [newApt, ...prev.filter(a => a.id !== newApt.id)];
@@ -1413,9 +1421,12 @@ export default function App() {
     // Client profiles are read from the official Clientes sheet after the booking is saved.
 
     // 3. Re-sincroniza imediatamente com a planilha oficial do Google Sheets (fonte da verdade)
-    await refreshRemoteAppointments();
-    const clientsResult = await fetchRemoteClients(adminSessionToken);
-    if (clientsResult.success) setClients(mergeClients(clientsResult.clients));
+    const shouldSyncGoogleCalendar = !isProfessionalRestricted && savedProfId === OWNER_PROFESSIONAL_ID;
+    await refreshRemoteAppointments(shouldSyncGoogleCalendar);
+    if (!isProfessionalRestricted) {
+      const clientsResult = await fetchRemoteClients(adminSessionToken);
+      if (clientsResult.success) setClients(mergeClients(clientsResult.clients));
+    }
 
     if (newApt.whatsappStatus === 'enviado' || newApt.whatsappStatus === 'simulado') {
       setWaGlobalToast({

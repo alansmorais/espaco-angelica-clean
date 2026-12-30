@@ -561,33 +561,48 @@ export function validateRecurringOccurrences(params: RecurrenceValidationParams)
 export function expandRecurringAppointments(appointments: Appointment[]): Appointment[] {
   if (!Array.isArray(appointments) || appointments.length === 0) return [];
 
-  // Deduplica primeiro a lista de entrada por ID e por combinação cliente|data|hora
+  // Deduplica primeiro a lista de entrada por ID e por combinação profissional|cliente|data|hora
   const uniqueAppointments: Appointment[] = [];
   const seenInputIds = new Set<string>();
-  const seenInputSlots = new Set<string>();
+  const seenInputSlotIndex = new Map<string, number>();
+
+  const getStatusRank = (item: Appointment): number => {
+    if (item.status === 'concluido') return 4;
+    if (item.status === 'confirmado') return 3;
+    if (item.status === 'pendente_pix') return 2;
+    if (item.status === 'bloqueado') return 1;
+    return 0;
+  };
 
   for (const apt of appointments) {
     if (!apt || !apt.id) continue;
     if (seenInputIds.has(apt.id)) continue;
 
+    const profKey = String(apt.professionalId || 'angelica').trim().toLowerCase() || 'angelica';
     const clientKey = String(apt.clientName || '').toLowerCase().trim();
     const dateKey = normalizeToISODate(apt.date);
     const timeKey = String(apt.time || '').trim();
-    const slotKey = `${clientKey}|${dateKey}|${timeKey}`;
+    const slotKey = `${profKey}|${clientKey}|${dateKey}|${timeKey}`;
 
-    if (clientKey && dateKey && timeKey && seenInputSlots.has(slotKey)) {
+    if (clientKey && dateKey && timeKey && seenInputSlotIndex.has(slotKey)) {
+      const existingIdx = seenInputSlotIndex.get(slotKey)!;
+      const existingApt = uniqueAppointments[existingIdx];
+      if (existingApt && getStatusRank(apt) > getStatusRank(existingApt)) {
+        uniqueAppointments[existingIdx] = apt;
+        seenInputIds.add(apt.id);
+      }
       continue;
     }
 
     seenInputIds.add(apt.id);
-    if (clientKey && dateKey && timeKey) seenInputSlots.add(slotKey);
+    if (clientKey && dateKey && timeKey) seenInputSlotIndex.set(slotKey, uniqueAppointments.length);
     uniqueAppointments.push(apt);
   }
 
   const result: Appointment[] = [...uniqueAppointments];
   const existingKeys = new Set<string>(seenInputIds);
   const existingSeriesSessions = new Set<string>();
-  for (const k of seenInputSlots) {
+  for (const k of seenInputSlotIndex.keys()) {
     existingKeys.add(k);
   }
   for (const item of uniqueAppointments) {
@@ -621,8 +636,9 @@ export function expandRecurringAppointments(appointments: Appointment[]): Appoin
     futureDates.forEach((futureDate, index) => {
       const sessionNumber = index + 2;
       const subId = `${apt.id}-rec-${sessionNumber}`;
+      const profKey = String(apt.professionalId || 'angelica').trim().toLowerCase() || 'angelica';
       const clientKey = String(apt.clientName || '').toLowerCase().trim();
-      const duplicateKey = `${clientKey}|${futureDate}|${String(apt.time || '').trim()}`;
+      const duplicateKey = `${profKey}|${clientKey}|${futureDate}|${String(apt.time || '').trim()}`;
       const seriesSessionKey = seriesId ? `${String(seriesId).toLowerCase()}|${sessionNumber}` : '';
 
       if (

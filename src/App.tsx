@@ -134,6 +134,10 @@ import { parseBlockTimeRange } from './services/calendarBlockFormatting';
 import { isOnOrAfterAccountingCutoff } from './services/financialSummaryService';
 import { groupAppointmentsIntoCombos } from './services/appointmentComboService';
 import {
+  extractPendingPixClientNames,
+  getPendingPixGroups
+} from './services/pendingPixSummaryService';
+import {
   expandRecurringAppointments,
   updateRecurringSeries,
   updateSingleRecurringOccurrence,
@@ -1574,18 +1578,9 @@ export default function App() {
       .catch(() => {});
   };
 
-  const pendingPixCount = groupAppointmentsIntoCombos(
-    appointments.filter(
-      a =>
-        a.status !== 'cancelado' &&
-        a.status !== 'bloqueado' &&
-        a.status !== 'teste_sistema' &&
-        isOnOrAfterAccountingCutoff(a.date) &&
-        (a.status === 'pendente_pix' || a.depositStatus === 'pendente')
-    ),
-    services,
-    finishingAddons
-  ).length;
+  const pendingPixGroups = getPendingPixGroups(appointments, services, finishingAddons);
+  const pendingPixCount = pendingPixGroups.length;
+  const pendingPixClientNames = extractPendingPixClientNames(pendingPixGroups);
 
   if (publicAnamneseRoute) {
     return (
@@ -1875,6 +1870,7 @@ export default function App() {
             isOpenMobile={mobileSidebarOpen}
             onCloseMobile={() => setMobileSidebarOpen(false)}
             pendingPixCount={isProfessionalRestricted ? 0 : pendingPixCount}
+            pendingPixClientNames={isProfessionalRestricted ? [] : pendingPixClientNames}
             professionalsCount={professionals.length}
             maxProfessionals={MAX_PROFESSIONALS}
             sessionRole={effectiveSessionRole}

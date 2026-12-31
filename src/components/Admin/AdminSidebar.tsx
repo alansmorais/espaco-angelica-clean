@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { BRAND_ASSETS } from '../../data/mockData';
 import { AdminSessionRole, ProfessionalProfile } from '../../types';
 import { canAccessTabForRole } from '../../services/professionalService';
+import { formatPendingPixClientNamesSummary } from '../../services/pendingPixSummaryService';
 
 export type AdminTab =
   | 'visao-geral'
@@ -19,6 +20,7 @@ interface AdminSidebarProps {
   onSwitchToPublic: () => void;
   onLogout?: () => void;
   pendingPixCount?: number;
+  pendingPixClientNames?: string[];
   professionalsCount?: number;
   maxProfessionals?: number;
   sessionRole?: AdminSessionRole;
@@ -36,6 +38,7 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
   onSwitchToPublic,
   onLogout,
   pendingPixCount = 0,
+  pendingPixClientNames = [],
   professionalsCount = 2,
   maxProfessionals = 3,
   sessionRole = 'owner',
@@ -49,7 +52,10 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
   const [studioOpen, setStudioOpen] = useState(true);
   const isProfessionalMode = sessionRole === 'professional';
 
-  const allNavItems: { id: AdminTab; label: string; icon: string; badge?: string; badgeColor?: string }[] = isProfessionalMode
+  const pendingPixNamesSummary =
+    pendingPixCount > 0 ? formatPendingPixClientNamesSummary(pendingPixClientNames, 2) : '';
+
+  const allNavItems: { id: AdminTab; label: string; icon: string; badge?: string; badgeColor?: string; subtitle?: string }[] = isProfessionalMode
     ? [
         { id: 'agenda-bloqueios', label: 'Minha Agenda & Bloqueios', icon: 'calendar_today' },
         ...(canViewOwnSummary
@@ -71,7 +77,8 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
           label: 'Confirmação Sinais Pix',
           icon: 'payments',
           badge: pendingPixCount > 0 ? `${pendingPixCount} Pendente${pendingPixCount > 1 ? 's' : ''}` : undefined,
-          badgeColor: 'bg-[#93000a] text-[#ffdad6]'
+          badgeColor: 'bg-[#93000a] text-[#ffdad6]',
+          subtitle: pendingPixNamesSummary || undefined
         },
         {
           id: 'gestao-clientes',
@@ -197,11 +204,21 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
                       : 'text-[#786C63] hover:bg-[#F7EFEA] hover:text-[#49382E]'
                   }`}
                 >
-                  <div className="flex items-center gap-3">
-                    <span className={`material-symbols-outlined text-[20px] ${isActive ? 'text-[#D4AF37]' : 'text-[#786C63]'}`}>
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span className={`material-symbols-outlined text-[20px] shrink-0 ${isActive ? 'text-[#D4AF37]' : 'text-[#786C63]'}`}>
                       {item.icon}
                     </span>
-                    <span>{item.label}</span>
+                    <div className="flex flex-col text-left min-w-0">
+                      <span className="truncate">{item.label}</span>
+                      {item.subtitle && (
+                        <span
+                          className="text-[10px] font-medium text-[#93000a] truncate mt-0.5"
+                          title={`Pix pendente: ${pendingPixClientNames.join(', ')}`}
+                        >
+                          {item.subtitle}
+                        </span>
+                      )}
+                    </div>
                   </div>
 
                   {item.badge && (

@@ -15,6 +15,7 @@ import {
   resolveAppointmentProfessionalId,
   resolveProfessionalName
 } from '../../services/professionalService';
+import { formatPendingPixClientNamesSummary } from '../../services/pendingPixSummaryService';
 
 interface FinancialTabProps {
   readOnlyPreview?: boolean;
@@ -682,9 +683,33 @@ export const FinancialTab: React.FC<FinancialTabProps> = ({
               R$ {formatBRL(financialSummary.pendingTotalRevenue)}
             </span>
           </div>
-          <span className="font-jakarta text-[11px] text-[#786C63]">
-            {financialSummary.pendingCount} pendente(s) • Sinais: R$ {formatBRL(financialSummary.pendingDepositsRevenue)}
-          </span>
+          <div className="flex flex-col gap-0.5 font-jakarta text-[11px] text-[#786C63]">
+            <span>
+              {financialSummary.pendingCount} pendente(s) • Sinais: R$ {formatBRL(financialSummary.pendingDepositsRevenue)}
+            </span>
+            {(() => {
+              const seenNames = new Set<string>();
+              const pendingNames: string[] = [];
+              for (const item of financialSummary.items) {
+                if (!item.isPendingPix) continue;
+                const clean = String(item.appointment?.clientName || '').trim();
+                const key = clean.toLowerCase();
+                if (clean && !seenNames.has(key)) {
+                  seenNames.add(key);
+                  pendingNames.push(clean);
+                }
+              }
+              if (pendingNames.length === 0) return null;
+              return (
+                <span
+                  className="font-semibold text-[#9A7410] truncate"
+                  title={`Clientes com Pix pendente: ${pendingNames.join(', ')}`}
+                >
+                  Cliente{pendingNames.length > 1 ? 's' : ''}: {formatPendingPixClientNamesSummary(pendingNames, 3)}
+                </span>
+              );
+            })()}
+          </div>
         </div>
 
         <div className="p-5 rounded-2xl bg-[#FFFFFF] border border-[#E8D9B5] shadow-xs flex flex-col justify-between">

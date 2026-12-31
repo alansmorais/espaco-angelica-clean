@@ -19,6 +19,7 @@ import {
   AppointmentComboGroup,
   groupAppointmentsIntoCombos
 } from '../../services/appointmentComboService';
+import { getPendingPixGroups } from '../../services/pendingPixSummaryService';
 import {
   computeDayAvailabilitySummary,
   computeNextUpcomingAppointmentCountdown,
@@ -262,9 +263,13 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
       : null;
   const selectedAppointment = selectedBlock || selectedComboGroup?.primary || null;
 
-  // Real counts derived from actual data (combos counted once)
+  // Real counts derived from actual data (combos counted once; pending Pix respects 01/12/2026 cutoff)
   const confirmedCount = allBookingCombos.filter(g => g.status === 'confirmado').length;
-  const pendingCount = allBookingCombos.filter(g => g.status === 'pendente_pix').length;
+  const pendingPixGroups = useMemo(
+    () => getPendingPixGroups(scopedAppointments, services, addons),
+    [scopedAppointments, services, addons]
+  );
+  const pendingCount = pendingPixGroups.length;
   const completedCount = allBookingCombos.filter(g => g.status === 'concluido').length;
 
   const handleFinalizeCombo = async (group: AppointmentComboGroup) => {
@@ -737,11 +742,40 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 px-3 py-2 bg-[#FFFFFF] rounded-xl border border-[#E8D9B5] shadow-xs">
-          <div className="w-2.5 h-2.5 rounded-full bg-[#D4AF37]" />
-          <div className="flex flex-col font-jakarta">
+        <div className="flex items-start gap-2 px-3 py-2 bg-[#FFFFFF] rounded-xl border border-[#E8D9B5] shadow-xs min-w-0">
+          <div className="w-2.5 h-2.5 rounded-full bg-[#D4AF37] mt-1 shrink-0" />
+          <div className="flex flex-col font-jakarta min-w-0 flex-1">
             <span className="text-[10px] text-[#786C63] uppercase font-bold">Aguardando Pix</span>
-            <span className="text-xs text-[#49382E] font-bold">{pendingCount} pendentes</span>
+            <span className="text-xs text-[#49382E] font-bold">
+              {pendingCount} {pendingCount === 1 ? 'pendente' : 'pendentes'}
+            </span>
+            {pendingPixGroups.length > 0 && (
+              <div className="mt-1 flex flex-wrap gap-1">
+                {pendingPixGroups.slice(0, 3).map(group => (
+                  <button
+                    key={group.id}
+                    type="button"
+                    onClick={() => {
+                      if (group.dateIso) {
+                        handleSelectDay(group.dateIso);
+                        const [py, pm] = group.dateIso.split('-').map(Number);
+                        if (py && pm) setVisibleMonth(new Date(py, pm - 1, 1));
+                      }
+                      setSelectedSlotKey(group.id);
+                    }}
+                    title={`Ir para ${group.clientName} (${group.date} às ${group.startTime})`}
+                    className="max-w-full truncate rounded-full bg-[#FBF2D5] hover:bg-[#F3E2AE] border border-[#D4AF37]/60 px-2 py-0.5 text-[10px] font-bold text-[#3C2F00] cursor-pointer"
+                  >
+                    {group.clientName}
+                  </button>
+                ))}
+                {pendingPixGroups.length > 3 && (
+                  <span className="text-[10px] font-semibold text-[#9A7410]">
+                    +{pendingPixGroups.length - 3}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
         </div>
 

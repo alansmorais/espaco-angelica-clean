@@ -5,6 +5,11 @@ import { resolveAppointmentFinancialSummary } from '../../services/appointmentPr
 import { computeFinancialSummary, DEFAULT_FINANCIAL_PERIOD } from '../../services/financialSummaryService';
 import { groupAppointmentsIntoCombos } from '../../services/appointmentComboService';
 import {
+  extractPendingPixClientNames,
+  formatPendingPixClientNamesSummary,
+  getPendingPixGroups
+} from '../../services/pendingPixSummaryService';
+import {
   filterAppointmentsByProfessional,
   getProfessionalShortName,
   resolveAppointmentProfessionalId
@@ -64,16 +69,28 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
   const confirmedAppointments = scopedTodayAppointments.filter(
     a => a.status === 'confirmado' || a.status === 'concluido' || a.depositStatus === 'liquidado'
   );
-  const pendingPixAppointments = scopedTodayAppointments.filter(
+  const todayPendingPixAppointments = scopedTodayAppointments.filter(
     a => a.status === 'pendente_pix' || a.depositStatus === 'pendente'
   );
   const confirmedGroups = useMemo(
     () => groupAppointmentsIntoCombos(confirmedAppointments, services, addons),
     [confirmedAppointments, services, addons]
   );
+  const todayPendingPixGroups = useMemo(
+    () => groupAppointmentsIntoCombos(todayPendingPixAppointments, services, addons),
+    [todayPendingPixAppointments, services, addons]
+  );
   const pendingPixGroups = useMemo(
-    () => groupAppointmentsIntoCombos(pendingPixAppointments, services, addons),
-    [pendingPixAppointments, services, addons]
+    () => getPendingPixGroups(allAppointments, services, addons, selectedProfFilter),
+    [allAppointments, services, addons, selectedProfFilter]
+  );
+  const pendingPixClientNames = useMemo(
+    () => extractPendingPixClientNames(pendingPixGroups),
+    [pendingPixGroups]
+  );
+  const pendingPixNamesSummary = useMemo(
+    () => formatPendingPixClientNamesSummary(pendingPixClientNames, 3),
+    [pendingPixClientNames]
   );
 
   const totalDayRealRevenue = confirmedAppointments.reduce((acc, a) => {
@@ -127,7 +144,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
             <p className="font-jakarta text-xs sm:text-sm text-[#786C63] max-w-xl">
               {todayGroups.length === 0
                 ? 'Nenhum agendamento ativo na grade de hoje. Novos horários agendados pelo site aparecerão aqui.'
-                : `${todayGroups.length} agendamento(s) registrado(s) hoje. ${confirmedGroups.length} confirmado(s) e ${pendingPixGroups.length} aguardando validação de sinal Pix.`}
+                : `${todayGroups.length} agendamento(s) registrado(s) hoje. ${confirmedGroups.length} confirmado(s) e ${todayPendingPixGroups.length} aguardando validação de sinal Pix.`}
             </p>
           </div>
 
@@ -219,7 +236,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
               </span>
               <span className="text-[#786C63] shrink-0">•</span>
               <span className="text-[#D4AF37] font-semibold shrink-0">
-                {pendingPixGroups.length} pendente(s)
+                {todayPendingPixGroups.length} pendente(s)
               </span>
             </div>
           </div>
@@ -248,9 +265,20 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
               <span className="text-[#D4AF37] font-bold truncate">
                 R$ {pendingPixSum.toFixed(2).replace('.', ',')}
               </span>
-              <span className="text-[#786C63] text-[11px] leading-tight break-words">
-                aguardando conferência bancária
-              </span>
+              {pendingPixGroups.length > 0 && pendingPixNamesSummary ? (
+                <button
+                  type="button"
+                  onClick={() => onNavigateToTab('confirmacao-sinais-pix')}
+                  title={`Clientes com Pix pendente: ${pendingPixClientNames.join(', ')}`}
+                  className="text-left text-[#49382E] hover:text-[#9A7410] font-semibold text-[11px] leading-snug break-words cursor-pointer underline decoration-[#D4AF37]/60 underline-offset-2"
+                >
+                  Cliente{pendingPixClientNames.length > 1 ? 's' : ''}: {pendingPixNamesSummary}
+                </button>
+              ) : (
+                <span className="text-[#786C63] text-[11px] leading-tight break-words">
+                  aguardando conferência bancária
+                </span>
+              )}
             </div>
           </div>
         </div>
@@ -466,7 +494,9 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
               </div>
             ) : (
               <div className="space-y-3">
-                {pendingPixGroups.map(group => (
+                {pendingPixGroups.map(group => {
+                  const pendingProf = profById.get(resolveAppointmentProfessionalId(group.primary));
+                  return (
                   <div
                     key={group.id}
                     className="p-3.5 rounded-xl bg-[#FDFBF9] border border-[#E8D9B5] flex items-center justify-between gap-3 shadow-xs"
@@ -476,6 +506,12 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                         <span className="font-syne text-xs sm:text-sm font-bold text-[#49382E] truncate">
                           {group.clientName}
                         </span>
+                        {showProfBadges && pendingProf && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white border border-[#E8D9B5] font-jakarta text-[10px] font-bold text-[#49382E] shrink-0">
+                            <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: pendingProf.avatarColor || '#D4AF37' }} />
+                            {getProfessionalShortName(pendingProf)}
+                          </span>
+                        )}
                         {group.isCombo && (
                           <span className="px-1.5 py-0.5 rounded-full bg-[#FBF2D5] text-[#6B5000] border border-[#D4AF37]/50 text-[9px] font-bold shrink-0">
                             Combo • {group.procedureCount} proc.
@@ -499,7 +535,8 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                       Conferir
                     </button>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

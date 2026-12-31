@@ -9,6 +9,10 @@ import {
   buildRescheduledComboAppointments,
   groupAppointmentsIntoCombos
 } from '../../services/appointmentComboService';
+import {
+  extractPendingPixClientNames,
+  formatPendingPixClientNamesSummary
+} from '../../services/pendingPixSummaryService';
 
 interface PixReconciliationTabProps {
   appointments?: Appointment[];
@@ -70,6 +74,10 @@ export const PixReconciliationTab: React.FC<PixReconciliationTabProps> = ({
   const pendingGroups = useMemo(
     () => groupAppointmentsIntoCombos(pendingList, services, addons),
     [pendingList, services, addons]
+  );
+  const pendingClientNames = useMemo(
+    () => extractPendingPixClientNames(pendingGroups),
+    [pendingGroups]
   );
 
   const liquidatedGroups = useMemo(
@@ -352,6 +360,14 @@ export const PixReconciliationTab: React.FC<PixReconciliationTabProps> = ({
                 (R$ {formatBRL(totalPendingAmount)})
               </span>
             </div>
+            {pendingClientNames.length > 0 && (
+              <span
+                className="font-jakarta text-[10px] font-semibold text-[#49382E] truncate mt-0.5"
+                title={`Clientes pendentes: ${pendingClientNames.join(', ')}`}
+              >
+                {formatPendingPixClientNamesSummary(pendingClientNames, 2)}
+              </span>
+            )}
           </div>
 
           <div className="p-3.5 rounded-xl bg-[#FFFFFF] border border-[#E8D9B5] shadow-xs flex flex-col justify-between">
